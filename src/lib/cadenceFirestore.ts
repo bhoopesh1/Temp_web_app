@@ -1,0 +1,724 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  CADENCE_LIMITS,
+  type JournalEntryItem,
+  type JournalMood,
+  type SubtaskItem,
+  type TaskItem,
+  type TaskPriority,
+  type TimeBlockItem,
+} from '../types/cadence';
+import type { SyncPayloadDto } from './lanSyncProtocol';
+
+function cleanStr(val: string, maxLen: number): string {
+  return val.trim().slice(0, maxLen);
+}
+
+function cleanCategory(val: string): string {
+  const trimmed = cleanStr(val, CADENCE_LIMITS.CATEGORY_MAX);
+  return trimmed || 'Personal';
+}
+
+function cleanTags(tags: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of tags) {
+    const t = raw.trim().replace(/^#/, '').slice(0, CADENCE_LIMITS.TAG_LEN_MAX);
+    if (t && !seen.has(t.toLowerCase())) {
+      seen.add(t.toLowerCase());
+      result.push(t);
+    }
+    if (result.length >= CADENCE_LIMITS.TAGS_MAX) break;
+  }
+  return result;
+}
+
+export function cleanSubtasks(subtasks?: SubtaskItem[]): SubtaskItem[] {
+  if (!Array.isArray(subtasks) || subtasks.length === 0) return [];
+  const out: SubtaskItem[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < subtasks.length && out.length < CADENCE_LIMITS.SUBTASKS_MAX; i++) {
+    const s = subtasks[i];
+    const title = cleanStr(s?.title ?? '', CADENCE_LIMITS.SUBTASK_TITLE_MAX);
+    if (!title) continue;
+    const rawId = cleanStr(s?.id ?? '', CADENCE_LIMITS.SUBTASK_ID_MAX).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const id = rawId || `sub_${i + 1}_${Date.now()}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      title,
+      completed: Boolean(s?.completed),
+    });
+  }
+  return out;
+}
+
+// ==========================================
+// TASKS (/users/{userId}/tasks/{taskId})
+// ==========================================
+
+export interface TaskPayloadInput {
+  title: string;
+  notes?: string;
+  priority: TaskPriority;
+  category: string;
+  dueAtMillis?: number | null;
+  reminderEnabled: boolean;
+  dailyReminderEnabled?: boolean;
+  dailyReminderHour?: number;
+  dailyReminderMinute?: number;
+  subtasks?: SubtaskItem[];
+}
+
+export async function createCadenceTask(
+  userId: string,
+  input: TaskPayloadInput,
+): Promise<string> {
+  const title = cleanStr(input.title, CADENCE_LIMITS.TITLE_MAX);
+  if (!title) throw new Error('Task title is required.');
+
+  const taskRef = doc(collection(db, 'users', userId, 'tasks'));
+  const path = `users/${userId}/tasks/${taskRef.id}`;
+
+  const payload: Record<string, unknown> = {
+    userId,
+    title,
+    notes: cleanStr(input.notes ?? '', CADENCE_LIMITS.NOTES_MAX),
+    priority: input.priority,
+    category: cleanCategory(input.category),
+    reminderEnabled: Boolean(input.reminderEnabled),
+    completed: false,
+    subtasks: cleanSubtasks(input.subtasks),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (input.dueAtMillis != null && input.dueAtMillis >= 0) {
+    payload.dueAtMillis = Math.round(input.dueAtMillis);
+  }
+  if (input.dailyReminderEnabled !== undefined) {
+    payload.dailyReminderEnabled = Boolean(input.dailyReminderEnabled);
+    payload.dailyReminderHour = Math.max(0, Math.min(23, Math.round(input.dailyReminderHour ?? 9)));
+    payload.dailyReminderMinute = Math.max(
+      0,
+      Math.min(59, Math.round(input.dailyReminderMinute ?? 0)),
+    );
+  }
+
+  try {
+    await setDoc(taskRef, payload);
+    return taskRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function toggleCadenceTaskCompleted(
+  userId: string,
+  task: TaskItem,
+): Promise<void> {
+  const nextCompleted = !task.completed;
+  const path = `users/${userId}/tasks/${task.id}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'tasks', task.id), {
+      completed: nextCompleted,
+      completedAtMillis: nextCompleted ? Date.now() : null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCadenceTaskSubtasks(
+  userId: string,
+  taskId: string,
+  subtasks: SubtaskItem[],
+): Promise<void> {
+  const path = `users/${userId}/tasks/${taskId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'tasks', taskId), {
+      subtasks: cleanSubtasks(subtasks),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCadenceTask(
+  userId: string,
+  taskId: string,
+  input: TaskPayloadInput & { completed: boolean; completedAtMillis?: number | null },
+): Promise<void> {
+  const title = cleanStr(input.title, CADENCE_LIMITS.TITLE_MAX);
+  if (!title) return;
+
+  const path = `users/${userId}/tasks/${taskId}`;
+  const patch: Record<string, unknown> = {
+    title,
+    notes: cleanStr(input.notes ?? '', CADENCE_LIMITS.NOTES_MAX),
+    priority: input.priority,
+    category: cleanCategory(input.category),
+    dueAtMillis: input.dueAtMillis != null && input.dueAtMillis >= 0 ? Math.round(input.dueAtMillis) : null,
+    reminderEnabled: Boolean(input.reminderEnabled),
+    dailyReminderEnabled: Boolean(input.dailyReminderEnabled),
+    dailyReminderHour: Math.max(0, Math.min(23, Math.round(input.dailyReminderHour ?? 9))),
+    dailyReminderMinute: Math.max(0, Math.min(59, Math.round(input.dailyReminderMinute ?? 0))),
+    completed: Boolean(input.completed),
+    completedAtMillis: input.completed ? (input.completedAtMillis ?? Date.now()) : null,
+    subtasks: cleanSubtasks(input.subtasks),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await updateDoc(doc(db, 'users', userId, 'tasks', taskId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCadenceTask(userId: string, taskId: string): Promise<void> {
+  const path = `users/${userId}/tasks/${taskId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'tasks', taskId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function restoreCadenceTask(userId: string, task: TaskItem): Promise<void> {
+  const path = `users/${userId}/tasks/${task.id}`;
+  const payload: Record<string, unknown> = {
+    userId,
+    title: cleanStr(task.title, CADENCE_LIMITS.TITLE_MAX),
+    notes: cleanStr(task.notes, CADENCE_LIMITS.NOTES_MAX),
+    priority: task.priority,
+    category: cleanCategory(task.category),
+    reminderEnabled: task.reminderEnabled,
+    completed: task.completed,
+    subtasks: cleanSubtasks(task.subtasks),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (task.dueAtMillis != null) payload.dueAtMillis = task.dueAtMillis;
+  if (task.completedAtMillis != null) payload.completedAtMillis = task.completedAtMillis;
+  if (task.dailyReminderEnabled !== undefined) {
+    payload.dailyReminderEnabled = task.dailyReminderEnabled;
+    payload.dailyReminderHour = task.dailyReminderHour ?? 9;
+    payload.dailyReminderMinute = task.dailyReminderMinute ?? 0;
+  }
+
+  try {
+    await setDoc(doc(db, 'users', userId, 'tasks', task.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// ==========================================
+// TIME BLOCKS (/users/{userId}/timeBlocks/{blockId})
+// ==========================================
+
+export interface TimeBlockInput {
+  title: string;
+  notes?: string;
+  dayKey: string;
+  startMinuteOfDay: number;
+  durationMinutes: number;
+  priority: TaskPriority;
+  category: string;
+  linkedTaskId?: string | null;
+}
+
+export async function createTimeBlock(
+  userId: string,
+  input: TimeBlockInput,
+): Promise<string> {
+  const title = cleanStr(input.title, CADENCE_LIMITS.TITLE_MAX);
+  if (!title) throw new Error('Block title is required.');
+
+  const blockRef = doc(collection(db, 'users', userId, 'timeBlocks'));
+  const path = `users/${userId}/timeBlocks/${blockRef.id}`;
+
+  const payload: Record<string, unknown> = {
+    userId,
+    title,
+    notes: cleanStr(input.notes ?? '', CADENCE_LIMITS.NOTES_MAX),
+    dayKey: input.dayKey,
+    startMinuteOfDay: Math.max(0, Math.min(1439, Math.round(input.startMinuteOfDay))),
+    durationMinutes: Math.max(
+      CADENCE_LIMITS.DURATION_MIN,
+      Math.min(CADENCE_LIMITS.DURATION_MAX, Math.round(input.durationMinutes)),
+    ),
+    priority: input.priority,
+    category: cleanCategory(input.category),
+    completed: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.linkedTaskId) {
+    payload.linkedTaskId = input.linkedTaskId.slice(0, 128);
+  }
+
+  try {
+    await setDoc(blockRef, payload);
+    return blockRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateTimeBlock(
+  userId: string,
+  blockId: string,
+  input: TimeBlockInput & { completed: boolean },
+): Promise<void> {
+  const title = cleanStr(input.title, CADENCE_LIMITS.TITLE_MAX);
+  if (!title) return;
+
+  const path = `users/${userId}/timeBlocks/${blockId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'timeBlocks', blockId), {
+      title,
+      notes: cleanStr(input.notes ?? '', CADENCE_LIMITS.NOTES_MAX),
+      dayKey: input.dayKey,
+      startMinuteOfDay: Math.max(0, Math.min(1439, Math.round(input.startMinuteOfDay))),
+      durationMinutes: Math.max(
+        CADENCE_LIMITS.DURATION_MIN,
+        Math.min(CADENCE_LIMITS.DURATION_MAX, Math.round(input.durationMinutes)),
+      ),
+      priority: input.priority,
+      category: cleanCategory(input.category),
+      linkedTaskId: input.linkedTaskId ? input.linkedTaskId.slice(0, 128) : null,
+      completed: Boolean(input.completed),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleTimeBlockCompleted(
+  userId: string,
+  block: TimeBlockItem,
+): Promise<void> {
+  const path = `users/${userId}/timeBlocks/${block.id}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'timeBlocks', block.id), {
+      completed: !block.completed,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function combineTwoTimeBlocks(
+  userId: string,
+  first: TimeBlockItem,
+  second: TimeBlockItem,
+): Promise<void> {
+  const ordered = [first, second].sort((a, b) => a.startMinuteOfDay - b.startMinuteOfDay);
+  const primary = ordered[0];
+  const secondary = ordered[1];
+
+  const combinedDuration = Math.min(
+    CADENCE_LIMITS.DURATION_MAX,
+    primary.durationMinutes + secondary.durationMinutes,
+  );
+  const combinedTitle = cleanStr(
+    `${primary.title} + ${secondary.title}`,
+    CADENCE_LIMITS.TITLE_MAX,
+  );
+  const combinedNotes = cleanStr(
+    [primary.notes, secondary.notes].filter(Boolean).join('\n'),
+    CADENCE_LIMITS.NOTES_MAX,
+  );
+
+  const path = `users/${userId}/timeBlocks/${primary.id}`;
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'users', userId, 'timeBlocks', primary.id), {
+    title: combinedTitle,
+    notes: combinedNotes,
+    dayKey: primary.dayKey,
+    startMinuteOfDay: primary.startMinuteOfDay,
+    durationMinutes: combinedDuration,
+    priority: primary.priority,
+    category: primary.category,
+    linkedTaskId: primary.linkedTaskId ?? secondary.linkedTaskId ?? null,
+    completed: primary.completed && secondary.completed,
+    updatedAt: serverTimestamp(),
+  });
+  batch.delete(doc(db, 'users', userId, 'timeBlocks', secondary.id));
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteTimeBlock(userId: string, blockId: string): Promise<void> {
+  const path = `users/${userId}/timeBlocks/${blockId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'timeBlocks', blockId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ==========================================
+// JOURNAL ENTRIES (/users/{userId}/journalEntries/{entryId})
+// ==========================================
+
+export interface JournalEntryInput {
+  dayKey: string;
+  title: string;
+  content: string;
+  mood: JournalMood;
+  energyLevel: number;
+  gratitude: string;
+  promptQuestion: string;
+  promptAnswer: string;
+  tags: string[];
+  pinned: boolean;
+}
+
+export async function createJournalEntry(
+  userId: string,
+  input: JournalEntryInput,
+): Promise<string> {
+  const title = cleanStr(input.title, CADENCE_LIMITS.TITLE_MAX);
+  if (!title) throw new Error('Journal entry title is required.');
+
+  const entryRef = doc(collection(db, 'users', userId, 'journalEntries'));
+  const path = `users/${userId}/journalEntries/${entryRef.id}`;
+
+  try {
+    await setDoc(entryRef, {
+      userId,
+      dayKey: input.dayKey,
+      title,
+      content: cleanStr(input.content, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
+      mood: input.mood,
+      energyLevel: Math.max(1, Math.min(5, Math.round(input.energyLevel))),
+      gratitude: cleanStr(input.gratitude, CADENCE_LIMITS.GRATITUDE_MAX),
+      promptQuestion: cleanStr(input.promptQuestion, CADENCE_LIMITS.PROMPT_Q_MAX),
+      promptAnswer: cleanStr(input.promptAnswer, CADENCE_LIMITS.PROMPT_A_MAX),
+      tags: cleanTags(input.tags),
+      pinned: Boolean(input.pinned),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return entryRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateJournalEntry(
+  userId: string,
+  entryId: string,
+  input: JournalEntryInput,
+): Promise<void> {
+  const title = cleanStr(input.title, CADENCE_LIMITS.TITLE_MAX);
+  if (!title) return;
+
+  const path = `users/${userId}/journalEntries/${entryId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'journalEntries', entryId), {
+      dayKey: input.dayKey,
+      title,
+      content: cleanStr(input.content, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
+      mood: input.mood,
+      energyLevel: Math.max(1, Math.min(5, Math.round(input.energyLevel))),
+      gratitude: cleanStr(input.gratitude, CADENCE_LIMITS.GRATITUDE_MAX),
+      promptQuestion: cleanStr(input.promptQuestion, CADENCE_LIMITS.PROMPT_Q_MAX),
+      promptAnswer: cleanStr(input.promptAnswer, CADENCE_LIMITS.PROMPT_A_MAX),
+      tags: cleanTags(input.tags),
+      pinned: Boolean(input.pinned),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleJournalPin(
+  userId: string,
+  entry: JournalEntryItem,
+): Promise<void> {
+  const path = `users/${userId}/journalEntries/${entry.id}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'journalEntries', entry.id), {
+      pinned: !entry.pinned,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteJournalEntry(userId: string, entryId: string): Promise<void> {
+  const path = `users/${userId}/journalEntries/${entryId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'journalEntries', entryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function importCadenceTasksBatch(
+  userId: string,
+  rawTasks: Array<Partial<TaskItem> & { title?: string }>,
+): Promise<number> {
+  const valid = rawTasks
+    .filter((t) => typeof t?.title === 'string' && t.title.trim().length > 0)
+    .slice(0, 50);
+
+  if (valid.length === 0) return 0;
+
+  const path = `users/${userId}/tasks`;
+  const batch = writeBatch(db);
+  const priorities = new Set<TaskPriority>(['HIGH', 'MEDIUM', 'LOW']);
+
+  for (const t of valid) {
+    const ref = doc(collection(db, 'users', userId, 'tasks'));
+    const priority: TaskPriority =
+      typeof t.priority === 'string' && priorities.has(t.priority.toUpperCase() as TaskPriority)
+        ? (t.priority.toUpperCase() as TaskPriority)
+        : 'MEDIUM';
+
+    const docData: Record<string, unknown> = {
+      userId,
+      title: cleanStr(t.title ?? '', CADENCE_LIMITS.TITLE_MAX),
+      notes: cleanStr(typeof t.notes === 'string' ? t.notes : '', CADENCE_LIMITS.NOTES_MAX),
+      priority,
+      category: cleanCategory(typeof t.category === 'string' ? t.category : 'Personal'),
+      reminderEnabled: Boolean(t.reminderEnabled),
+      completed: Boolean(t.completed),
+      subtasks: cleanSubtasks(Array.isArray(t.subtasks) ? t.subtasks : []),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof t.dueAtMillis === 'number' && t.dueAtMillis >= 0) {
+      docData.dueAtMillis = Math.round(t.dueAtMillis);
+    }
+    if (t.completed && typeof t.completedAtMillis === 'number' && t.completedAtMillis >= 0) {
+      docData.completedAtMillis = Math.round(t.completedAtMillis);
+    }
+    batch.set(ref, docData);
+  }
+
+  try {
+    await batch.commit();
+    return valid.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Applies a merged LAN/Wi-Fi Host SyncPayloadDto into Firestore for an authenticated user.
+ */
+export async function applyMergedLanPayloadToFirestore(
+  userId: string,
+  currentTasks: TaskItem[],
+  currentBlocks: TimeBlockItem[],
+  currentJournal: JournalEntryItem[],
+  merged: SyncPayloadDto,
+): Promise<number> {
+  const existingTaskMap = new Map(currentTasks.map((t) => [t.id, t]));
+  const existingBlockMap = new Map(currentBlocks.map((b) => [b.id, b]));
+  const existingJournalMap = new Map(currentJournal.map((j) => [j.id, j]));
+
+  let batch = writeBatch(db);
+  let opCount = 0;
+  let totalMutations = 0;
+
+  const flushIfNeeded = async () => {
+    if (opCount >= 400) {
+      await batch.commit();
+      batch = writeBatch(db);
+      opCount = 0;
+    }
+  };
+
+  for (const t of merged.tasks) {
+    const existing = existingTaskMap.get(t.id);
+    const localUpdated = existing?.updatedAt?.toDate().getTime() ?? 0;
+    if (existing && t.updatedAtMillis <= localUpdated) continue;
+
+    const ref = doc(db, 'users', userId, 'tasks', t.id);
+    if (existing) {
+      batch.update(ref, {
+        title: cleanStr(t.title, CADENCE_LIMITS.TITLE_MAX),
+        notes: cleanStr(t.notes, CADENCE_LIMITS.NOTES_MAX),
+        priority: t.priority,
+        category: cleanCategory(t.category),
+        dueAtMillis: t.dueAtMillis ?? null,
+        reminderEnabled: Boolean(t.reminderEnabled),
+        dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
+        dailyReminderHour: t.dailyReminderHour ?? 9,
+        dailyReminderMinute: t.dailyReminderMinute ?? 0,
+        completed: Boolean(t.completed),
+        completedAtMillis: t.completed ? (t.completedAtMillis ?? Date.now()) : null,
+        subtasks: cleanSubtasks(t.subtasks),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const data: Record<string, unknown> = {
+        userId,
+        title: cleanStr(t.title, CADENCE_LIMITS.TITLE_MAX),
+        notes: cleanStr(t.notes, CADENCE_LIMITS.NOTES_MAX),
+        priority: t.priority,
+        category: cleanCategory(t.category),
+        reminderEnabled: Boolean(t.reminderEnabled),
+        dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
+        dailyReminderHour: t.dailyReminderHour ?? 9,
+        dailyReminderMinute: t.dailyReminderMinute ?? 0,
+        completed: Boolean(t.completed),
+        subtasks: cleanSubtasks(t.subtasks),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (t.dueAtMillis != null) data.dueAtMillis = t.dueAtMillis;
+      if (t.completed && t.completedAtMillis != null) data.completedAtMillis = t.completedAtMillis;
+      batch.set(ref, data);
+    }
+    opCount += 1;
+    totalMutations += 1;
+    await flushIfNeeded();
+  }
+
+  for (const id of Object.keys(merged.deletedTaskIds)) {
+    if (existingTaskMap.has(id)) {
+      batch.delete(doc(db, 'users', userId, 'tasks', id));
+      opCount += 1;
+      totalMutations += 1;
+      await flushIfNeeded();
+    }
+  }
+
+  for (const b of merged.timeBlocks) {
+    const existing = existingBlockMap.get(b.id);
+    const localUpdated = existing?.updatedAt?.toDate().getTime() ?? 0;
+    if (existing && b.updatedAtMillis <= localUpdated) continue;
+
+    const ref = doc(db, 'users', userId, 'timeBlocks', b.id);
+    if (existing) {
+      batch.update(ref, {
+        title: cleanStr(b.title, CADENCE_LIMITS.TITLE_MAX),
+        notes: cleanStr(b.notes, CADENCE_LIMITS.NOTES_MAX),
+        dayKey: b.dayKey,
+        startMinuteOfDay: b.startMinuteOfDay,
+        durationMinutes: b.durationMinutes,
+        priority: b.priority,
+        category: cleanCategory(b.category),
+        linkedTaskId: b.linkedTaskId ?? null,
+        completed: Boolean(b.completed),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const data: Record<string, unknown> = {
+        userId,
+        title: cleanStr(b.title, CADENCE_LIMITS.TITLE_MAX),
+        notes: cleanStr(b.notes, CADENCE_LIMITS.NOTES_MAX),
+        dayKey: b.dayKey,
+        startMinuteOfDay: b.startMinuteOfDay,
+        durationMinutes: b.durationMinutes,
+        priority: b.priority,
+        category: cleanCategory(b.category),
+        completed: Boolean(b.completed),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (b.linkedTaskId) data.linkedTaskId = b.linkedTaskId;
+      batch.set(ref, data);
+    }
+    opCount += 1;
+    totalMutations += 1;
+    await flushIfNeeded();
+  }
+
+  for (const id of Object.keys(merged.deletedBlockIds)) {
+    if (existingBlockMap.has(id)) {
+      batch.delete(doc(db, 'users', userId, 'timeBlocks', id));
+      opCount += 1;
+      totalMutations += 1;
+      await flushIfNeeded();
+    }
+  }
+
+  for (const j of merged.journalEntries) {
+    const existing = existingJournalMap.get(j.id);
+    const localUpdated = existing?.updatedAt?.toDate().getTime() ?? 0;
+    if (existing && j.updatedAtMillis <= localUpdated) continue;
+
+    const ref = doc(db, 'users', userId, 'journalEntries', j.id);
+    if (existing) {
+      batch.update(ref, {
+        dayKey: j.dayKey,
+        title: cleanStr(j.title, CADENCE_LIMITS.TITLE_MAX),
+        content: cleanStr(j.content, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
+        mood: j.mood,
+        energyLevel: j.energyLevel,
+        gratitude: cleanStr(j.gratitude, CADENCE_LIMITS.GRATITUDE_MAX),
+        promptQuestion: cleanStr(j.promptQuestion, CADENCE_LIMITS.PROMPT_Q_MAX),
+        promptAnswer: cleanStr(j.promptAnswer, CADENCE_LIMITS.PROMPT_A_MAX),
+        tags: cleanTags(j.tags),
+        pinned: Boolean(j.pinned),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(ref, {
+        userId,
+        dayKey: j.dayKey,
+        title: cleanStr(j.title, CADENCE_LIMITS.TITLE_MAX),
+        content: cleanStr(j.content, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
+        mood: j.mood,
+        energyLevel: j.energyLevel,
+        gratitude: cleanStr(j.gratitude, CADENCE_LIMITS.GRATITUDE_MAX),
+        promptQuestion: cleanStr(j.promptQuestion, CADENCE_LIMITS.PROMPT_Q_MAX),
+        promptAnswer: cleanStr(j.promptAnswer, CADENCE_LIMITS.PROMPT_A_MAX),
+        tags: cleanTags(j.tags),
+        pinned: Boolean(j.pinned),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    opCount += 1;
+    totalMutations += 1;
+    await flushIfNeeded();
+  }
+
+  for (const id of Object.keys(merged.deletedJournalIds)) {
+    if (existingJournalMap.has(id)) {
+      batch.delete(doc(db, 'users', userId, 'journalEntries', id));
+      opCount += 1;
+      totalMutations += 1;
+      await flushIfNeeded();
+    }
+  }
+
+  if (opCount > 0) {
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${userId}`);
+    }
+  }
+
+  return totalMutations;
+}

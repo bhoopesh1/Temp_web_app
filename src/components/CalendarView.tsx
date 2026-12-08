@@ -1,0 +1,664 @@
+import { useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, Clock, Plus } from 'lucide-react';
+import {
+  buildCalendarTasksByDay,
+  buildMonthGrid,
+  formatDayChipLabel,
+  formatDayKey,
+  formatRange,
+  getTodayDayKey,
+  parseDayKey,
+  shiftDayKey,
+  shiftMonthKey,
+} from '../lib/cadenceLogic';
+import {
+  CALENDAR_RANGES,
+  JOURNAL_MOOD_META,
+  type CalendarRange,
+  type JournalEntryItem,
+  type TaskItem,
+  type TimeBlockItem,
+} from '../types/cadence';
+
+interface CalendarViewProps {
+  tasks: TaskItem[];
+  blocks: TimeBlockItem[];
+  journalEntries: JournalEntryItem[];
+  onToggleTask: (task: TaskItem) => void;
+  onCreateTaskForDay: (dayKey: string) => void;
+  onOpenBlocksForDay: (dayKey: string) => void;
+  onOpenJournalForDay: (dayKey: string) => void;
+}
+
+const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+
+export function CalendarView({
+  tasks,
+  blocks,
+  journalEntries,
+  onToggleTask,
+  onCreateTaskForDay,
+  onOpenBlocksForDay,
+  onOpenJournalForDay,
+}: CalendarViewProps) {
+  const todayKey = getTodayDayKey();
+  const [range, setRange] = useState<CalendarRange>('1M');
+  const [selectedDayKey, setSelectedDayKey] = useState(todayKey);
+  const [cursorDayKey, setCursorDayKey] = useState(todayKey);
+
+  const cursorDate = useMemo(() => parseDayKey(cursorDayKey) ?? new Date(), [cursorDayKey]);
+  const cursorYear = cursorDate.getFullYear();
+  const cursorMonthIndex = cursorDate.getMonth();
+
+  const tasksByDay = useMemo(
+    () => buildCalendarTasksByDay(tasks, todayKey),
+    [tasks, todayKey],
+  );
+
+  const unscheduledTasks = useMemo(
+    () => tasks.filter((t) => !t.completed && t.dueAtMillis == null && !t.dailyReminderEnabled),
+    [tasks],
+  );
+
+  const blocksByDay = useMemo(() => {
+    const map: Record<string, TimeBlockItem[]> = {};
+    for (const b of blocks) {
+      if (!map[b.dayKey]) map[b.dayKey] = [];
+      map[b.dayKey].push(b);
+    }
+    return map;
+  }, [blocks]);
+
+  const journalByDay = useMemo(() => {
+    const map: Record<string, JournalEntryItem[]> = {};
+    for (const j of journalEntries) {
+      if (!map[j.dayKey]) map[j.dayKey] = [];
+      map[j.dayKey].push(j);
+    }
+    return map;
+  }, [journalEntries]);
+
+  function stepRange(direction: -1 | 1) {
+    switch (range) {
+      case '1D': {
+        const next = shiftDayKey(selectedDayKey, direction);
+        setSelectedDayKey(next);
+        setCursorDayKey(next);
+        break;
+      }
+      case '3D':
+        setCursorDayKey((prev) => shiftDayKey(prev, direction * 3));
+        break;
+      case '1W':
+        setCursorDayKey((prev) => shiftDayKey(prev, direction * 7));
+        break;
+      case '2W':
+        setCursorDayKey((prev) => shiftDayKey(prev, direction * 14));
+        break;
+      case '1M':
+        setCursorDayKey((prev) => shiftMonthKey(prev, direction));
+        break;
+      case '3M':
+        setCursorDayKey((prev) => shiftMonthKey(prev, direction * 3));
+        break;
+      case '6M':
+        setCursorDayKey((prev) => shiftMonthKey(prev, direction * 6));
+        break;
+      case '1Y':
+        setCursorDayKey((prev) => shiftMonthKey(prev, direction * 12));
+        break;
+    }
+  }
+
+  function jumpToday() {
+    setSelectedDayKey(todayKey);
+    setCursorDayKey(todayKey);
+  }
+
+  const headerTitle = useMemo(() => {
+    if (range === '1D') return formatDayChipLabel(selectedDayKey);
+    if (range === '3D' || range === '1W' || range === '2W') {
+      const span = range === '3D' ? 2 : range === '1W' ? 6 : 13;
+      const startDate = parseDayKey(cursorDayKey) ?? new Date();
+      const endDate = parseDayKey(shiftDayKey(cursorDayKey, span)) ?? startDate;
+      const s = startDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      const e = endDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+      return `${s} – ${e}`;
+    }
+    if (range === '1Y') {
+      return `${cursorYear}`;
+    }
+    if (range === '3M' || range === '6M') {
+      const count = range === '3M' ? 3 : 6;
+      const firstLabel = cursorDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+      const lastDate = new Date(cursorYear, cursorMonthIndex + count - 1, 1);
+      const lastLabel = lastDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+      return `${firstLabel} – ${lastLabel}`;
+    }
+    return cursorDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  }, [range, selectedDayKey, cursorDayKey, cursorDate, cursorYear, cursorMonthIndex]);
+
+  const multiDayKeys = useMemo(() => {
+    if (range === '1D') return [selectedDayKey];
+    if (range === '3D') return [0, 1, 2].map((d) => shiftDayKey(cursorDayKey, d));
+    if (range === '1W') {
+      const base = parseDayKey(cursorDayKey) ?? new Date();
+      const monOffset = (base.getDay() + 6) % 7;
+      const mondayKey = formatDayKey(new Date(base.getFullYear(), base.getMonth(), base.getDate() - monOffset));
+      return Array.from({ length: 7 }, (_, i) => shiftDayKey(mondayKey, i));
+    }
+    if (range === '2W') {
+      const base = parseDayKey(cursorDayKey) ?? new Date();
+      const monOffset = (base.getDay() + 6) % 7;
+      const mondayKey = formatDayKey(new Date(base.getFullYear(), base.getMonth(), base.getDate() - monOffset));
+      return Array.from({ length: 14 }, (_, i) => shiftDayKey(mondayKey, i));
+    }
+    return [];
+  }, [range, selectedDayKey, cursorDayKey]);
+
+  const monthCells = useMemo(
+    () => buildMonthGrid(cursorYear, cursorMonthIndex),
+    [cursorYear, cursorMonthIndex],
+  );
+
+  const multiMonthList = useMemo(() => {
+    if (range !== '3M' && range !== '6M' && range !== '1Y') return [];
+    const count = range === '3M' ? 3 : range === '6M' ? 6 : 12;
+    const startMonth = range === '1Y' ? 0 : cursorMonthIndex;
+    const startYear = cursorYear;
+    return Array.from({ length: count }, (_, idx) => {
+      const d = new Date(startYear, startMonth + idx, 1);
+      return {
+        key: `${d.getFullYear()}-${d.getMonth()}`,
+        title: d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
+        cells: buildMonthGrid(d.getFullYear(), d.getMonth()),
+      };
+    });
+  }, [range, cursorYear, cursorMonthIndex]);
+
+  const dayTasks = tasksByDay[selectedDayKey] ?? [];
+  const dayBlocks = [...(blocksByDay[selectedDayKey] ?? [])].sort(
+    (a, b) => a.startMinuteOfDay - b.startMinuteOfDay,
+  );
+  const dayJournal = journalByDay[selectedDayKey] ?? [];
+
+  return (
+    <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      {/* Main Multi-Range Calendar Panel */}
+      <section className="lg:col-span-8 bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-5">
+        {/* Range Switcher (1D–1Y matching CalendarScreen.kt) */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div
+            role="tablist"
+            aria-label="Calendar range"
+            className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#EDF0F7] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48]"
+          >
+            {CALENDAR_RANGES.map((r) => {
+              const active = range === r.id;
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setRange(r.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'bg-[#DDF5EC] dark:bg-[#0D4D3A] text-[#0A4D38] dark:text-[#C4FAEA]'
+                      : 'text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
+                  }`}
+                >
+                  {r.id}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={jumpToday}
+              className="px-3 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => stepRange(-1)}
+              aria-label="Previous period"
+              className="w-8 h-8 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] flex items-center justify-center text-[#1A1D24] dark:text-[#F2F4F8] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => stepRange(1)}
+              aria-label="Next period"
+              className="w-8 h-8 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] flex items-center justify-center text-[#1A1D24] dark:text-[#F2F4F8] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <h2 className="font-display text-lg font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+          {headerTitle}
+        </h2>
+
+        {/* 1D View */}
+        {range === '1D' && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] flex items-center justify-between">
+              <div>
+                <p className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                  {formatDayChipLabel(selectedDayKey)}
+                </p>
+                <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] mt-0.5 font-mono tabular-nums">
+                  {dayTasks.length} tasks · {dayBlocks.length} blocks · {dayJournal.length} journal
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onCreateTaskForDay(selectedDayKey)}
+                  className="px-3 py-1.5 rounded-lg bg-[#4772FA] text-white text-xs font-medium cursor-pointer"
+                >
+                  + Task
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenBlocksForDay(selectedDayKey)}
+                  className="px-3 py-1.5 rounded-lg bg-[#DDF5EC] dark:bg-[#0D4D3A] text-[#0A4D38] dark:text-[#C4FAEA] text-xs font-medium cursor-pointer"
+                >
+                  + Block
+                </button>
+              </div>
+            </div>
+
+            {dayBlocks.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                  Scheduled Time Blocks
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {dayBlocks.map((b) => (
+                    <div
+                      key={b.id}
+                      className="p-3 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-xs"
+                    >
+                      <p className="font-semibold text-[#1A1D24] dark:text-[#F2F4F8] truncate">
+                        {b.title}
+                      </p>
+                      <p className="text-[#5E6678] dark:text-[#A2ABB9] font-mono tabular-nums mt-0.5">
+                        {formatRange(b.startMinuteOfDay, b.durationMinutes)} · {b.category}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {dayTasks.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                  Tasks &amp; Daily Reminders
+                </p>
+                <div className="divide-y divide-[#E7ECF3] dark:divide-[#272C38] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl overflow-hidden">
+                  {dayTasks.map((t) => (
+                    <label
+                      key={t.id}
+                      className="px-4 py-2.5 flex items-center gap-3 bg-[#F6F7FB] dark:bg-[#181B22] text-xs cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={t.completed}
+                        onChange={() => onToggleTask(t)}
+                        className="w-4 h-4 accent-[#149E73]"
+                      />
+                      <span
+                        className={`flex-1 truncate font-medium ${
+                          t.completed
+                            ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                            : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                        }`}
+                      >
+                        {t.title}
+                      </span>
+                      <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                        {t.dailyReminderEnabled ? 'Daily' : t.category}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 3D / 1W / 2W Views */}
+        {(range === '3D' || range === '1W' || range === '2W') && (
+          <div
+            className={`grid gap-2.5 ${
+              range === '3D' ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-4 md:grid-cols-7'
+            }`}
+          >
+            {multiDayKeys.map((dk) => {
+              const d = parseDayKey(dk);
+              const isSelected = dk === selectedDayKey;
+              const isToday = dk === todayKey;
+              const dTasks = tasksByDay[dk] ?? [];
+              const dBlocks = blocksByDay[dk] ?? [];
+              const dJournal = journalByDay[dk] ?? [];
+              return (
+                <button
+                  key={dk}
+                  type="button"
+                  onClick={() => setSelectedDayKey(dk)}
+                  className={`min-h-[112px] p-3 rounded-xl border text-left flex flex-col justify-between transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E3272]/60'
+                      : isToday
+                        ? 'border-[#149E73] bg-[#DDF5EC]/60 dark:bg-[#0D4D3A]/50'
+                        : 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] hover:bg-white dark:hover:bg-[#232732]'
+                  }`}
+                >
+                  <div>
+                    <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                      {d?.toLocaleDateString('en-US', { weekday: 'short' })}
+                    </p>
+                    <p
+                      className={`text-sm font-mono tabular-nums font-semibold ${
+                        isToday ? 'text-[#149E73] dark:text-[#34D399]' : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                      }`}
+                    >
+                      {d?.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                    </p>
+                  </div>
+
+                  <div className="space-y-1 text-[11px]">
+                    {dTasks.slice(0, 2).map((t) => (
+                      <p
+                        key={t.id}
+                        className={`truncate ${
+                          t.completed ? 'line-through opacity-60' : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                        }`}
+                      >
+                        • {t.title}
+                      </p>
+                    ))}
+                    {dTasks.length > 2 && (
+                      <p className="text-[10px] font-mono text-[#5E6678] dark:text-[#A2ABB9]">
+                        +{dTasks.length - 2} more
+                      </p>
+                    )}
+                    <div className="flex items-center gap-2 font-mono text-[10px] text-[#5E6678] dark:text-[#A2ABB9] pt-0.5">
+                      {dBlocks.length > 0 && <span>{dBlocks.length}b</span>}
+                      {dJournal.length > 0 && (
+                        <span className="text-[#4772FA] dark:text-[#6C92FF]">Journal</span>
+                      )}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* 1M Standard Month Grid */}
+        {range === '1M' && (
+          <>
+            <div className="grid grid-cols-7 gap-2 text-center text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+              {WEEKDAY_LABELS.map((wd) => (
+                <div key={wd} className="py-1">
+                  {wd}
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-7 gap-2">
+              {monthCells.map((cell) => {
+                const isSelected = cell.dayKey === selectedDayKey;
+                const isToday = cell.dayKey === todayKey;
+                const tCount = tasksByDay[cell.dayKey]?.length ?? 0;
+                const bCount = blocksByDay[cell.dayKey]?.length ?? 0;
+                const jCount = journalByDay[cell.dayKey]?.length ?? 0;
+
+                return (
+                  <button
+                    key={cell.dayKey}
+                    type="button"
+                    onClick={() => setSelectedDayKey(cell.dayKey)}
+                    className={`min-h-[84px] p-2.5 rounded-xl border text-left flex flex-col justify-between transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E3272]/60'
+                        : isToday
+                          ? 'border-[#149E73] bg-[#DDF5EC]/60 dark:bg-[#0D4D3A]/50'
+                          : 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] hover:bg-white dark:hover:bg-[#232732]'
+                    } ${!cell.inCurrentMonth ? 'opacity-45' : ''}`}
+                  >
+                    <span
+                      className={`text-xs font-mono tabular-nums font-semibold ${
+                        isToday
+                          ? 'text-[#149E73] dark:text-[#34D399]'
+                          : isSelected
+                            ? 'text-[#153494] dark:text-[#DCE6FF]'
+                            : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                      }`}
+                    >
+                      {cell.dayNumber}
+                    </span>
+
+                    <div className="space-y-0.5 text-[10px] font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
+                      {tCount > 0 && <div>{tCount}t</div>}
+                      {bCount > 0 && <div>{bCount}b</div>}
+                      {jCount > 0 && (
+                        <div className="text-[#4772FA] dark:text-[#6C92FF]">Journal</div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {/* 3M / 6M / 1Y Multi-Month Overview */}
+        {(range === '3M' || range === '6M' || range === '1Y') && (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {multiMonthList.map((month) => (
+              <div
+                key={month.key}
+                className="p-3.5 rounded-xl border border-[#E7ECF3] dark:border-[#272C38] bg-[#F6F7FB] dark:bg-[#181B22] space-y-2"
+              >
+                <p className="text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                  {month.title}
+                </p>
+                <div className="grid grid-cols-7 gap-1 text-center text-[10px] text-[#5E6678] dark:text-[#A2ABB9]">
+                  {WEEKDAY_LABELS.map((wd) => (
+                    <span key={wd}>{wd[0]}</span>
+                  ))}
+                </div>
+                <div className="grid grid-cols-7 gap-1">
+                  {month.cells.map((cell) => {
+                    const isSelected = cell.dayKey === selectedDayKey;
+                    const isToday = cell.dayKey === todayKey;
+                    const hasActivity =
+                      (tasksByDay[cell.dayKey]?.length ?? 0) > 0 ||
+                      (blocksByDay[cell.dayKey]?.length ?? 0) > 0 ||
+                      (journalByDay[cell.dayKey]?.length ?? 0) > 0;
+
+                    return (
+                      <button
+                        key={cell.dayKey}
+                        type="button"
+                        onClick={() => setSelectedDayKey(cell.dayKey)}
+                        className={`h-7 rounded-md text-[10px] font-mono tabular-nums flex flex-col items-center justify-center cursor-pointer ${
+                          !cell.inCurrentMonth ? 'opacity-30' : ''
+                        } ${
+                          isSelected
+                            ? 'bg-[#4772FA] text-white font-semibold'
+                            : isToday
+                              ? 'bg-[#DDF5EC] dark:bg-[#0D4D3A] text-[#0A4D38] dark:text-[#C4FAEA] font-semibold'
+                              : hasActivity
+                                ? 'bg-white dark:bg-[#232732] text-[#1A1D24] dark:text-[#F2F4F8] border border-[#D5DCE6] dark:border-[#343A48]'
+                                : 'text-[#5E6678] dark:text-[#A2ABB9] hover:bg-white/60 dark:hover:bg-[#232732]'
+                        }`}
+                      >
+                        <span>{cell.dayNumber}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Selected Day Agenda + Unscheduled Active Tasks */}
+      <aside className="lg:col-span-4 space-y-5">
+        <div className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-5">
+          <div className="pb-3 border-b border-[#E7ECF3] dark:border-[#272C38] flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] font-mono tabular-nums">
+                {selectedDayKey}
+              </p>
+              <h3 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8] truncate">
+                {formatDayChipLabel(selectedDayKey)}
+              </h3>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onCreateTaskForDay(selectedDayKey)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#E7EEFF] dark:bg-[#1E326E] text-[#153494] dark:text-[#DCE6FF] text-xs font-medium cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Task</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenBlocksForDay(selectedDayKey)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#DDF5EC] dark:bg-[#0D4D3A] text-[#0A4D38] dark:text-[#C4FAEA] text-xs font-medium cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Block</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Tasks Due */}
+          <div className="space-y-2">
+            <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+              Tasks Due &amp; Daily ({dayTasks.length})
+            </span>
+            {dayTasks.length === 0 ? (
+              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">No tasks on this day.</p>
+            ) : (
+              <ul className="space-y-2">
+                {dayTasks.map((t) => (
+                  <li key={t.id} className="flex items-center gap-2.5 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={t.completed}
+                      onChange={() => onToggleTask(t)}
+                      className="accent-[#149E73] w-4 h-4 cursor-pointer"
+                    />
+                    <span
+                      className={`truncate flex-1 ${
+                        t.completed
+                          ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                          : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                      }`}
+                    >
+                      {t.title}
+                    </span>
+                    {t.dailyReminderEnabled && (
+                      <span className="text-[10px] font-mono text-[#4772FA] dark:text-[#6C92FF] shrink-0">
+                        Daily
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* Time Blocks */}
+          <div className="space-y-2 pt-3 border-t border-[#E7ECF3] dark:border-[#272C38]">
+            <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+              Time Blocks ({dayBlocks.length})
+            </span>
+            {dayBlocks.length === 0 ? (
+              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">No blocks scheduled.</p>
+            ) : (
+              <ul className="space-y-2">
+                {dayBlocks.map((b) => (
+                  <li
+                    key={b.id}
+                    className="p-2.5 rounded-xl bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] text-xs"
+                  >
+                    <p className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">{b.title}</p>
+                    <p className="font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9] mt-0.5 inline-flex items-center gap-1">
+                      <Clock className="w-3 h-3" />
+                      <span>{formatRange(b.startMinuteOfDay, b.durationMinutes)}</span>
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* Journal */}
+          <div className="space-y-2 pt-3 border-t border-[#E7ECF3] dark:border-[#272C38]">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                Journal ({dayJournal.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => onOpenJournalForDay(selectedDayKey)}
+                className="text-xs text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
+              >
+                {dayJournal.length > 0 ? 'View' : 'Write entry'}
+              </button>
+            </div>
+            {dayJournal.map((j) => (
+              <div
+                key={j.id}
+                className="p-2.5 rounded-xl bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] text-xs"
+              >
+                <p className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">{j.title}</p>
+                <p className={`mt-0.5 ${JOURNAL_MOOD_META[j.mood].toneClass}`}>
+                  {JOURNAL_MOOD_META[j.mood].label} · Energy {j.energyLevel}/5
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Unscheduled Tasks Queue */}
+        {unscheduledTasks.length > 0 && (
+          <div className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-5 space-y-2.5">
+            <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+              Unscheduled Active Tasks ({unscheduledTasks.length})
+            </span>
+            <ul className="space-y-2 max-h-48 overflow-y-auto">
+              {unscheduledTasks.map((t) => (
+                <li key={t.id} className="flex items-center gap-2.5 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={t.completed}
+                    onChange={() => onToggleTask(t)}
+                    className="accent-[#149E73] w-3.5 h-3.5 cursor-pointer"
+                  />
+                  <span className="truncate text-[#1A1D24] dark:text-[#F2F4F8]">{t.title}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </aside>
+    </div>
+  );
+}

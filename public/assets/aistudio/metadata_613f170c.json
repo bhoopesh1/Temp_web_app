@@ -1,0 +1,6 @@
+{
+  "name": "Cadence",
+  "description": "Calm editorial daily task and to-do planner with priority tiers, due-time reminders, morning digest notifications, progress dashboard, dark mode, and cross-platform cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

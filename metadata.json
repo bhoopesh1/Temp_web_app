@@ -1,0 +1,6 @@
+{
+  "name": "Dayleaf",
+  "description": "Minimalist warm-paper desktop daily task manager synchronized in real time with mobile via Firebase Firestore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

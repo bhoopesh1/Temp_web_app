@@ -1,0 +1,204 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export type TaskPriority = 'HIGH' | 'MEDIUM' | 'LOW';
+export type TaskFilterScope = 'TODAY' | 'UPCOMING' | 'OVERDUE' | 'ALL' | 'COMPLETED';
+export type CalendarRange = '1D' | '3D' | '1W' | '2W' | '1M' | '3M' | '6M' | '1Y';
+export type JournalMood =
+  | 'RADIANT'
+  | 'GOOD'
+  | 'CALM'
+  | 'REFLECTIVE'
+  | 'TIRED'
+  | 'STRESSED';
+export type IntervalNotificationMode = 'OFF' | 'SPECIFIED' | 'RANDOM';
+export type CadenceTab =
+  | 'dashboard'
+  | 'tasks'
+  | 'calendar'
+  | 'blocks'
+  | 'journal'
+  | 'settings';
+
+export interface SubtaskItem {
+  id: string;
+  title: string;
+  completed: boolean;
+}
+
+export interface TaskItem {
+  id: string;
+  userId: string;
+  title: string;
+  notes: string;
+  priority: TaskPriority;
+  category: string;
+  dueAtMillis?: number | null;
+  reminderEnabled: boolean;
+  dailyReminderEnabled?: boolean;
+  dailyReminderHour?: number;
+  dailyReminderMinute?: number;
+  completed: boolean;
+  completedAtMillis?: number | null;
+  subtasks?: SubtaskItem[];
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+  localCreatedAtMillis?: number;
+  localUpdatedAtMillis?: number;
+}
+
+export interface TimeBlockItem {
+  id: string;
+  userId: string;
+  title: string;
+  notes: string;
+  dayKey: string;
+  startMinuteOfDay: number;
+  durationMinutes: number;
+  priority: TaskPriority;
+  category: string;
+  linkedTaskId?: string | null;
+  completed: boolean;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+  localCreatedAtMillis?: number;
+  localUpdatedAtMillis?: number;
+}
+
+export interface JournalEntryItem {
+  id: string;
+  userId: string;
+  dayKey: string;
+  title: string;
+  content: string;
+  mood: JournalMood;
+  energyLevel: number;
+  gratitude: string;
+  promptQuestion: string;
+  promptAnswer: string;
+  tags: string[];
+  pinned: boolean;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+  localCreatedAtMillis?: number;
+  localUpdatedAtMillis?: number;
+}
+
+export interface TombstoneMapSnapshot {
+  deletedTasks: Record<string, number>;
+  deletedBlocks: Record<string, number>;
+  deletedJournalEntries: Record<string, number>;
+}
+
+export interface CadencePreferences {
+  darkMode: boolean;
+  dueTimeAlertsEnabled: boolean;
+  morningDigestEnabled: boolean;
+  digestHour: number;
+  digestMinute: number;
+  intervalNotificationsEnabled: boolean;
+  intervalNotificationMode: IntervalNotificationMode;
+  specifiedIntervalMinutes: number;
+  randomMinIntervalMinutes: number;
+  randomMaxIntervalMinutes: number;
+  intervalPauseOvernight: boolean;
+  timeBlockSlotMinutes: number;
+  timeBlockDefaultStartMinute: number;
+  timeBlockDayStartMinute: number;
+  timeBlockDayEndMinute: number;
+  wifiPhoneUrl: string;
+  wifiAutoSync: boolean;
+}
+
+export const DEFAULT_CADENCE_PREFERENCES: CadencePreferences = {
+  darkMode: false,
+  dueTimeAlertsEnabled: true,
+  morningDigestEnabled: true,
+  digestHour: 8,
+  digestMinute: 0,
+  intervalNotificationsEnabled: false,
+  intervalNotificationMode: 'OFF',
+  specifiedIntervalMinutes: 45,
+  randomMinIntervalMinutes: 20,
+  randomMaxIntervalMinutes: 60,
+  intervalPauseOvernight: true,
+  timeBlockSlotMinutes: 60,
+  timeBlockDefaultStartMinute: 540,
+  timeBlockDayStartMinute: 0,
+  timeBlockDayEndMinute: 1440,
+  wifiPhoneUrl: '',
+  wifiAutoSync: true,
+};
+
+export const PRESET_CATEGORIES = ['Work', 'Personal', 'Health', 'Errands', 'Focus'] as const;
+
+export const CALENDAR_RANGES: { id: CalendarRange; label: string }[] = [
+  { id: '1D', label: '1 Day' },
+  { id: '3D', label: '3 Days' },
+  { id: '1W', label: '1 Week' },
+  { id: '2W', label: '2 Weeks' },
+  { id: '1M', label: '1 Month' },
+  { id: '3M', label: '3 Months' },
+  { id: '6M', label: '6 Months' },
+  { id: '1Y', label: '1 Year' },
+];
+
+export const BLOCK_SIZE_PRESETS = [
+  { label: '5m', minutes: 5 },
+  { label: '10m', minutes: 10 },
+  { label: '15m', minutes: 15 },
+  { label: '30m', minutes: 30 },
+  { label: '1h', minutes: 60 },
+  { label: '2h', minutes: 120 },
+  { label: '3h', minutes: 180 },
+  { label: '6h', minutes: 360 },
+  { label: '12h', minutes: 720 },
+  { label: '1d', minutes: 1440 },
+] as const;
+
+export const JUMP_HOURS = [
+  { label: '6 AM', minute: 360 },
+  { label: '9 AM', minute: 540 },
+  { label: '12 PM', minute: 720 },
+  { label: '3 PM', minute: 900 },
+  { label: '6 PM', minute: 1080 },
+  { label: '9 PM', minute: 1260 },
+] as const;
+
+export const JOURNAL_MOOD_META: Record<
+  JournalMood,
+  { label: string; toneClass: string }
+> = {
+  RADIANT: { label: 'Radiant', toneClass: 'text-[#D97706] dark:text-[#FBBF24]' },
+  GOOD: { label: 'Good', toneClass: 'text-[#149E73] dark:text-[#34D399]' },
+  CALM: { label: 'Calm', toneClass: 'text-[#4772FA] dark:text-[#6C92FF]' },
+  REFLECTIVE: { label: 'Reflective', toneClass: 'text-[#5E6678] dark:text-[#A2ABB9]' },
+  TIRED: { label: 'Tired', toneClass: 'text-[#5E6678] dark:text-[#A2ABB9]' },
+  STRESSED: { label: 'Stressed', toneClass: 'text-[#E13B44] dark:text-[#FF6B72]' },
+};
+
+export const GUIDED_PROMPTS = [
+  'What gave you the most energy today?',
+  'What is one small win worth celebrating from today?',
+  'What felt heavy today, and what can you gently set down tonight?',
+  'Who or what made your day noticeably brighter?',
+  'Where did you spend your best focus, and how did it feel?',
+  'What single priority deserves your calm attention tomorrow?',
+  'What would make tomorrow feel lighter and more intentional?',
+] as const;
+
+export const CADENCE_LIMITS = {
+  TITLE_MAX: 140,
+  NOTES_MAX: 1000,
+  CATEGORY_MAX: 40,
+  SUBTASKS_MAX: 30,
+  SUBTASK_ID_MAX: 64,
+  SUBTASK_TITLE_MAX: 120,
+  JOURNAL_CONTENT_MAX: 5000,
+  GRATITUDE_MAX: 600,
+  PROMPT_Q_MAX: 220,
+  PROMPT_A_MAX: 1500,
+  TAGS_MAX: 10,
+  TAG_LEN_MAX: 24,
+  DURATION_MIN: 5,
+  DURATION_MAX: 2880,
+} as const;
