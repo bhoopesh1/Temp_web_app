@@ -20,7 +20,34 @@ import {
 
 const PRIMARY_PORT = Number(process.env.PORT) || 3000;
 const LAN_SYNC_PORT = Number(process.env.CADENCE_LAN_PORT) || DEFAULT_CADENCE_LAN_PORT;
-const STATE_FILE = path.resolve(process.cwd(), '.cadence-host-state.json');
+
+function resolveHostStateFilePath(): string {
+  const customDir = process.env.CADENCE_DATA_DIR?.trim();
+  if (customDir) {
+    try {
+      fs.mkdirSync(customDir, { recursive: true });
+      return path.join(customDir, 'cadence-state.json');
+    } catch {
+      // Fallback if CADENCE_DATA_DIR is invalid
+    }
+  }
+
+  const cwdCandidate = path.resolve(process.cwd(), '.cadence-host-state.json');
+  try {
+    fs.accessSync(path.dirname(cwdCandidate), fs.constants.W_OK);
+    return cwdCandidate;
+  } catch {
+    const homeDir = path.join(os.homedir(), '.cadence');
+    try {
+      fs.mkdirSync(homeDir, { recursive: true });
+    } catch {
+      // Ignore if directory cannot be created
+    }
+    return path.join(homeDir, 'cadence-state.json');
+  }
+}
+
+const STATE_FILE = resolveHostStateFilePath();
 
 interface PersistedHostState {
   pairingToken: string;
@@ -57,13 +84,15 @@ function loadHostState(): PersistedHostState {
 
 let hostState: PersistedHostState = loadHostState();
 let lanSyncPortBound = false;
+let writeChain: Promise<void> = Promise.resolve();
 
-function saveHostState() {
-  try {
-    fs.writeFileSync(STATE_FILE, JSON.stringify(hostState, null, 2), 'utf8');
-  } catch (err) {
-    console.warn('Failed writing Wi-Fi host state:', err);
-  }
+function saveHostState(): void {
+  const serialized = JSON.stringify(hostState, null, 2);
+  writeChain = writeChain
+    .then(() => fs.promises.writeFile(STATE_FILE, serialized, 'utf8'))
+    .catch((err) => {
+      console.warn('Failed writing desktop host state:', err);
+    });
 }
 
 function isTokenAuthorized(req: Request, expectedToken: string): boolean {
@@ -147,11 +176,12 @@ function buildStatusDto(): LanHostStatusDto {
     lastSyncAtMillis: hostState.lastSyncAtMillis,
     lastSyncSummary: hostState.lastSyncSummary,
     connectedBrowserClients: wsClients.size,
+    storageFilePath: STATE_FILE,
   };
 }
 
 function registerLanProtocolRoutes(targetApp: express.Express, reportedPort: number) {
-  targetApp.use(express.json({ limit: '2mb' }));
+  targetApp.use(express.json({ limit: '4mb' }));
 
   // Public health endpoint matching Android LanSyncServer.kt
   targetApp.get('/api/v1/health', (_req: Request, res: Response) => {
@@ -214,7 +244,7 @@ async function startServer() {
   const app = express();
   registerLanProtocolRoutes(app, PRIMARY_PORT);
 
-  // Web UI Wi-Fi Host management & phone proxy routes
+  // Web UI Wi-Fi Host & Desktop Local Disk Storage routes
   app.get('/api/v1/host/status', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(buildStatusDto());
@@ -225,6 +255,25 @@ async function startServer() {
     res.json({
       payload: hostState.payload,
       status: buildStatusDto(),
+    });
+  });
+
+  app.get('/api/v1/host/storage', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    let sizeBytes = 0;
+    try {
+      if (fs.existsSync(STATE_FILE)) {
+        sizeBytes = fs.statSync(STATE_FILE).size;
+      }
+    } catch {
+      // Ignore stat errors
+    }
+    res.json({
+      storageFilePath: STATE_FILE,
+      sizeBytes,
+      tasksCount: hostState.payload.tasks.length,
+      blocksCount: hostState.payload.timeBlocks.length,
+      journalCount: hostState.payload.journalEntries.length,
     });
   });
 
@@ -303,7 +352,6 @@ async function startServer() {
         return;
       }
 
-      // First merge any fresh snapshot submitted by the active browser tab
       if (req.body?.localPayload) {
         const clientPayload = normalizeSyncPayload(req.body.localPayload);
         hostState.payload = mergeSyncPayloads(
@@ -367,6 +415,10 @@ async function startServer() {
     }
   });
 
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API route not found' });
+  });
+
   // Mount Vite middlewares in development or serve dist/ in production
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -377,8 +429,12 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req: Request, res: Response) => {
+    app.use(express.static(distDir, { maxAge: '1d' }));
+    app.get('*', (req: Request, res: Response) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API route not found' });
+        return;
+      }
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -402,6 +458,7 @@ async function startServer() {
 
   primaryServer.listen(PRIMARY_PORT, '0.0.0.0', () => {
     console.log(`Cadence Web & Wi-Fi Host listening on http://0.0.0.0:${PRIMARY_PORT}`);
+    console.log(`Cadence local disk storage: ${STATE_FILE}`);
   });
 
   // Also bind Android's default LAN sync port (8765) on 0.0.0.0 so Windows Hotspot auto-discovery works seamlessly

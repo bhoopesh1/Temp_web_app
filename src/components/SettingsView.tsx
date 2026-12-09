@@ -7,7 +7,10 @@ import {
   Cloud,
   Copy,
   Download,
+  FolderOpen,
+  HardDrive,
   Moon,
+  Save,
   Smartphone,
   Sun,
   Upload,
@@ -15,9 +18,11 @@ import {
 } from 'lucide-react';
 import { firebaseConfig } from '../lib/firebase';
 import { formatDurationShort, formatMinuteOfDay } from '../lib/cadenceLogic';
+import { isFileSystemAccessSupported } from '../lib/localWorkspaceStore';
 import type { LanHostStatusDto } from '../lib/lanSyncProtocol';
 import type {
   CadencePreferences,
+  DesktopStorageMode,
   IntervalNotificationMode,
   JournalEntryItem,
   TaskItem,
@@ -29,6 +34,12 @@ interface SettingsViewProps {
   userDisplayName: string;
   userEmail: string;
   isGuest: boolean;
+  storageMode: DesktopStorageMode;
+  onSwitchStorageMode: (mode: DesktopStorageMode) => void;
+  linkedDesktopFileName: string | null;
+  onLinkDesktopFile: () => Promise<void>;
+  onOpenDesktopFile: () => Promise<void>;
+  onSaveToDesktopFileNow: () => Promise<void>;
   hostStatus: LanHostStatusDto | null;
   onOpenWifiHost: () => void;
   onLinkGoogleAccount: () => void;
@@ -48,6 +59,12 @@ export function SettingsView({
   userDisplayName,
   userEmail,
   isGuest,
+  storageMode,
+  onSwitchStorageMode,
+  linkedDesktopFileName,
+  onLinkDesktopFile,
+  onOpenDesktopFile,
+  onSaveToDesktopFileNow,
   hostStatus,
   onOpenWifiHost,
   onLinkGoogleAccount,
@@ -68,6 +85,8 @@ export function SettingsView({
   const [importText, setImportText] = useState('');
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+
+  const fsApiSupported = isFileSystemAccessSupported();
 
   const digestTimeValue = `${String(preferences.digestHour).padStart(2, '0')}:${String(
     preferences.digestMinute,
@@ -209,6 +228,140 @@ export function SettingsView({
 
   return (
     <div className="max-w-4xl mx-auto space-y-6 pb-8">
+      {/* Desktop App & Local Data Storage */}
+      <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#E7EEFF] dark:bg-[#1E326E] flex items-center justify-center text-[#153494] dark:text-[#DCE6FF]">
+              <HardDrive className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                Desktop App &amp; Local Data Storage
+              </h2>
+              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                Choose where Cadence stores your tasks, blocks, and journal for instant offline startup
+              </p>
+            </div>
+          </div>
+
+          <span className="text-xs font-medium text-[#149E73] dark:text-[#34D399]">
+            {storageMode === 'local' ? 'Local On-Device Active' : 'Cloud + Local Cache'}
+          </span>
+        </div>
+
+        {/* Mode Switcher */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => onSwitchStorageMode('local')}
+            className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+              storageMode === 'local'
+                ? 'border-[#149E73] bg-[#DDF5EC]/50 dark:bg-[#0D4D3A]/40'
+                : 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] hover:bg-[#EDF0F7] dark:hover:bg-[#232732]'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                Local On-Device (Desktop)
+              </span>
+              {storageMode === 'local' && <Check className="w-4 h-4 text-[#149E73]" />}
+            </div>
+            <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] mt-1">
+              Stores everything locally on this computer for instant 0ms open and direct Wi-Fi mobile sync.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSwitchStorageMode('cloud')}
+            className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+              storageMode === 'cloud'
+                ? 'border-[#4772FA] bg-[#E7EEFF]/60 dark:bg-[#1E326E]/40'
+                : 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] hover:bg-[#EDF0F7] dark:hover:bg-[#232732]'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                Firebase Cloud + Local Cache
+              </span>
+              {storageMode === 'cloud' && <Check className="w-4 h-4 text-[#4772FA]" />}
+            </div>
+            <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] mt-1">
+              Syncs via Google Firebase Firestore with an instant local startup cache when opening.
+            </p>
+          </button>
+        </div>
+
+        {/* Disk Persistence Info & Desktop File Link */}
+        <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[#5E6678] dark:text-[#A2ABB9]">Desktop Host Disk File:</span>
+            <span className="font-mono text-[#1A1D24] dark:text-[#F2F4F8] break-all">
+              {hostStatus?.storageFilePath ?? '.cadence-host-state.json'}
+            </span>
+          </div>
+
+          <label className="flex items-center justify-between text-xs cursor-pointer">
+            <span className="text-[#5E6678] dark:text-[#A2ABB9]">
+              Auto-save workspace changes directly to desktop disk file
+            </span>
+            <input
+              type="checkbox"
+              checked={preferences.desktopAutoSaveToDisk}
+              onChange={(e) =>
+                onUpdatePreferences({ desktopAutoSaveToDisk: e.target.checked })
+              }
+              className="w-4 h-4 accent-[#149E73]"
+            />
+          </label>
+
+          {fsApiSupported && (
+            <div className="pt-2 border-t border-[#E7ECF3] dark:border-[#272C38] flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs">
+                <p className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                  {linkedDesktopFileName
+                    ? `Linked Local File: ${linkedDesktopFileName}`
+                    : 'Choose a custom local .json database file'}
+                </p>
+                <p className="text-[#5E6678] dark:text-[#A2ABB9]">
+                  {linkedDesktopFileName
+                    ? 'Edits automatically write to this file on your computer'
+                    : 'Great when packaging as a desktop app to save in Documents/Cadence'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onLinkDesktopFile()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#4772FA] text-white text-xs font-medium cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{linkedDesktopFileName ? 'Change File' : 'Link New File'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onOpenDesktopFile()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Open File</span>
+                </button>
+                {linkedDesktopFileName && (
+                  <button
+                    type="button"
+                    onClick={() => void onSaveToDesktopFileNow()}
+                    className="px-3 py-1.5 rounded-lg border border-[#149E73]/40 text-xs font-medium text-[#149E73] cursor-pointer"
+                  >
+                    Write Now
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
       {/* Local Wi-Fi Host & Mobile Sync */}
       <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -352,7 +505,10 @@ export function SettingsView({
                 value={digestTimeValue}
                 onChange={(e) => {
                   const [hh, mm] = e.target.value.split(':').map(Number);
-                  onUpdatePreferences({ digestHour: hh || 8, digestMinute: mm || 0 });
+                  onUpdatePreferences({
+                    digestHour: Number.isFinite(hh) ? hh : 8,
+                    digestMinute: Number.isFinite(mm) ? mm : 0,
+                  });
                 }}
                 className="font-mono tabular-nums bg-transparent text-[#1A1D24] dark:text-[#F2F4F8] focus:outline-none"
               />
@@ -522,7 +678,7 @@ export function SettingsView({
               </h2>
               <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
                 {isGuest
-                  ? 'Guest Mode active — tasks are saved locally and synced via Wi-Fi Host'
+                  ? 'Local Desktop Storage active — tasks are saved locally on this computer and via Wi-Fi Host'
                   : 'Shared Firebase Cloud Firestore schema across Mobile & Desktop'}
               </p>
             </div>
@@ -666,11 +822,11 @@ export function SettingsView({
       <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-            {isGuest ? 'Guest Session (Wi-Fi Host)' : userDisplayName}
+            {isGuest ? 'Local Desktop Session (Wi-Fi Host)' : userDisplayName}
           </p>
           <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
             {isGuest
-              ? 'Link your Google account to also back up tasks and journal entries to Firebase Cloud.'
+              ? 'All data stored locally on this computer. Link Google anytime to enable cloud sync.'
               : userEmail}
           </p>
         </div>
@@ -689,7 +845,7 @@ export function SettingsView({
             onClick={onSignOut}
             className="px-4 py-2 rounded-xl border border-[#E13B44]/40 text-xs font-semibold text-[#E13B44] hover:bg-[#FDE8E9]/40 cursor-pointer"
           >
-            {isGuest ? 'Exit Guest' : 'Sign out'}
+            {isGuest ? 'Switch Account' : 'Sign out'}
           </button>
         </div>
       </section>

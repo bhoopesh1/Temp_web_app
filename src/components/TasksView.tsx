@@ -36,7 +36,7 @@ interface TasksViewProps {
   scheduledBlockTaskIds: Set<string>;
   openCreateNonce?: number;
   prefillCreateDueDate?: string | null;
-  onClearPrefillCreateDueDate?: () => void;
+  onConsumeOpenCreate?: () => void;
   onCreateTask: (
     input: TaskPayloadInput,
     options?: { alsoCreateTimeBlock?: boolean },
@@ -85,7 +85,9 @@ function combineDateTimeMillis(dateStr: string, timeStr: string): number | null 
   const [y, m, d] = dateStr.split('-').map(Number);
   if (!y || !m || !d) return null;
   const [hh, mm] = (timeStr || '09:00').split(':').map(Number);
-  return new Date(y, m - 1, d, hh || 9, mm || 0, 0, 0).getTime();
+  const hour = Number.isFinite(hh) ? hh : 9;
+  const minute = Number.isFinite(mm) ? mm : 0;
+  return new Date(y, m - 1, d, hour, minute, 0, 0).getTime();
 }
 
 export function TasksView({
@@ -93,7 +95,7 @@ export function TasksView({
   scheduledBlockTaskIds,
   openCreateNonce,
   prefillCreateDueDate,
-  onClearPrefillCreateDueDate,
+  onConsumeOpenCreate,
   onCreateTask,
   onToggleTask,
   onUpdateTask,
@@ -136,7 +138,12 @@ export function TasksView({
   const [createSeparateBlock, setCreateSeparateBlock] = useState(false);
   const [isModalSaving, setIsModalSaving] = useState(false);
 
-  const nowMillis = Date.now();
+  const [nowMillis, setNowMillis] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNowMillis(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
   const scopeCounts = useMemo(() => computeScopeCounts(tasks, nowMillis), [tasks, nowMillis]);
 
   const categories = useMemo(() => {
@@ -185,11 +192,9 @@ export function TasksView({
   useEffect(() => {
     if (openCreateNonce && openCreateNonce > 0) {
       openCreateModal(prefillCreateDueDate ?? '');
-      if (prefillCreateDueDate && onClearPrefillCreateDueDate) {
-        onClearPrefillCreateDueDate();
-      }
+      onConsumeOpenCreate?.();
     }
-  }, [openCreateNonce, prefillCreateDueDate, onClearPrefillCreateDueDate]);
+  }, [openCreateNonce, prefillCreateDueDate, onConsumeOpenCreate]);
 
   function openEditModal(task: TaskItem) {
     setModalMode('edit');
@@ -261,6 +266,8 @@ export function TasksView({
 
     const dueAtMillis = combineDateTimeMillis(formDueDate, formDueTime);
     const [dailyH, dailyM] = formDailyTime.split(':').map(Number);
+    const parsedDailyH = Number.isFinite(dailyH) ? dailyH : 9;
+    const parsedDailyM = Number.isFinite(dailyM) ? dailyM : 0;
 
     try {
       if (modalMode === 'edit' && editingTask) {
@@ -272,8 +279,8 @@ export function TasksView({
           dueAtMillis,
           reminderEnabled: formReminder,
           dailyReminderEnabled: formDailyReminder,
-          dailyReminderHour: dailyH || 9,
-          dailyReminderMinute: dailyM || 0,
+          dailyReminderHour: parsedDailyH,
+          dailyReminderMinute: parsedDailyM,
           subtasks: formSubtasks,
           completed: editingTask.completed,
           completedAtMillis: editingTask.completedAtMillis ?? null,
@@ -288,8 +295,8 @@ export function TasksView({
             dueAtMillis,
             reminderEnabled: formReminder,
             dailyReminderEnabled: formDailyReminder,
-            dailyReminderHour: dailyH || 9,
-            dailyReminderMinute: dailyM || 0,
+            dailyReminderHour: parsedDailyH,
+            dailyReminderMinute: parsedDailyM,
             subtasks: formSubtasks,
           },
           { alsoCreateTimeBlock: createSeparateBlock },

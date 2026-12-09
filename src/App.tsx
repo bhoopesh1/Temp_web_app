@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { Menu, Undo2, Wifi } from 'lucide-react';
@@ -44,17 +44,29 @@ import {
 } from './lib/lanSyncProtocol';
 import {
   fromSyncPayload,
+  loadCloudWarmCache,
+  loadLastKnownUser,
   loadLocalWorkspaceData,
+  loadStorageMode,
   loadTombstones,
+  pickDesktopOpenFile,
+  pickDesktopSaveFile,
+  readPayloadFromDesktopFile,
+  saveCloudWarmCache,
+  saveLastKnownUser,
   saveLocalWorkspaceData,
+  saveStorageMode,
   saveTombstones,
   toSyncPayload,
+  writePayloadToDesktopFile,
+  type DesktopLinkedFileHandle,
 } from './lib/localWorkspaceStore';
 import {
   CADENCE_LIMITS,
   DEFAULT_CADENCE_PREFERENCES,
   type CadencePreferences,
   type CadenceTab,
+  type DesktopStorageMode,
   type JournalEntryItem,
   type SubtaskItem,
   type TaskItem,
@@ -67,13 +79,23 @@ import { SignInView } from './components/SignInView';
 import { CadenceSidebar } from './components/CadenceSidebar';
 import { DashboardView } from './components/DashboardView';
 import { TasksView } from './components/TasksView';
-import { CalendarView } from './components/CalendarView';
-import { TimeBlockingView } from './components/TimeBlockingView';
-import { JournalView } from './components/JournalView';
-import { SettingsView } from './components/SettingsView';
-import { WifiHostSyncModal } from './components/WifiHostSyncModal';
 
-const GUEST_FLAG_KEY = 'cadence_guest_mode_v1';
+// Lazy-load secondary views so initial launch is fast and lightweight
+const CalendarView = lazy(() =>
+  import('./components/CalendarView').then((m) => ({ default: m.CalendarView })),
+);
+const TimeBlockingView = lazy(() =>
+  import('./components/TimeBlockingView').then((m) => ({ default: m.TimeBlockingView })),
+);
+const JournalView = lazy(() =>
+  import('./components/JournalView').then((m) => ({ default: m.JournalView })),
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView })),
+);
+const WifiHostSyncModal = lazy(() =>
+  import('./components/WifiHostSyncModal').then((m) => ({ default: m.WifiHostSyncModal })),
+);
 
 const TAB_TITLES: Record<CadenceTab, { title: string; subtitle: string }> = {
   dashboard: {
@@ -98,7 +120,7 @@ const TAB_TITLES: Record<CadenceTab, { title: string; subtitle: string }> = {
   },
   settings: {
     title: 'Settings',
-    subtitle: 'Local Wi-Fi Host sync, notifications, appearance, and JSON backup',
+    subtitle: 'Local desktop storage, Wi-Fi Host sync, notifications, and backup',
   },
 };
 
@@ -113,43 +135,79 @@ function loadPreferences(scopeKey: string | null): CadencePreferences {
   }
 }
 
-function readGuestFlag(): boolean {
-  try {
-    return localStorage.getItem(GUEST_FLAG_KEY) === '1';
-  } catch {
-    return false;
-  }
+interface InitialBootSnapshot {
+  storageMode: DesktopStorageMode;
+  lastUser: ReturnType<typeof loadLastKnownUser>;
+  tasks: TaskItem[];
+  blocks: TimeBlockItem[];
+  journalEntries: JournalEntryItem[];
+  tombstones: TombstoneMapSnapshot;
+  preferences: CadencePreferences;
+  instantReady: boolean;
 }
 
-function writeGuestFlag(enabled: boolean) {
-  try {
-    if (enabled) {
-      localStorage.setItem(GUEST_FLAG_KEY, '1');
-    } else {
-      localStorage.removeItem(GUEST_FLAG_KEY);
-    }
-  } catch {
-    // Ignore storage errors
+function buildInitialBoot(): InitialBootSnapshot {
+  const storageMode = loadStorageMode();
+  const lastUser = loadLastKnownUser();
+
+  if (storageMode === 'local') {
+    const local = loadLocalWorkspaceData();
+    return {
+      storageMode,
+      lastUser,
+      tasks: local.tasks,
+      blocks: local.timeBlocks,
+      journalEntries: local.journalEntries,
+      tombstones: loadTombstones('guest'),
+      preferences: { ...loadPreferences('guest'), storageMode: 'local' },
+      instantReady: true,
+    };
   }
+
+  if (lastUser) {
+    const cached = loadCloudWarmCache(lastUser.uid);
+    return {
+      storageMode: 'cloud',
+      lastUser,
+      tasks: cached?.tasks ?? [],
+      blocks: cached?.timeBlocks ?? [],
+      journalEntries: cached?.journalEntries ?? [],
+      tombstones: loadTombstones(lastUser.uid),
+      preferences: { ...loadPreferences(lastUser.uid), storageMode: 'cloud' },
+      instantReady: true,
+    };
+  }
+
+  return {
+    storageMode: 'cloud',
+    lastUser: null,
+    tasks: [],
+    blocks: [],
+    journalEntries: [],
+    tombstones: { deletedTasks: {}, deletedBlocks: {}, deletedJournalEntries: {} },
+    preferences: { ...DEFAULT_CADENCE_PREFERENCES, storageMode: 'cloud' },
+    instantReady: false,
+  };
 }
 
 function CadenceWorkspace() {
-  const [authReady, setAuthReady] = useState(false);
+  const [initialBoot] = useState<InitialBootSnapshot>(() => buildInitialBoot());
+
+  const [authReady, setAuthReady] = useState<boolean>(initialBoot.instantReady);
   const [user, setUser] = useState<User | null>(null);
-  const [guestMode, setGuestMode] = useState<boolean>(() => readGuestFlag());
+  const [optimisticUserMeta, setOptimisticUserMeta] = useState(initialBoot.lastUser);
+  const [storageMode, setStorageMode] = useState<DesktopStorageMode>(initialBoot.storageMode);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
-  const [tasks, setTasks] = useState<TaskItem[]>([]);
-  const [blocks, setBlocks] = useState<TimeBlockItem[]>([]);
-  const [journalEntries, setJournalEntries] = useState<JournalEntryItem[]>([]);
-  const [tombstones, setTombstones] = useState<TombstoneMapSnapshot>({
-    deletedTasks: {},
-    deletedBlocks: {},
-    deletedJournalEntries: {},
-  });
-  const [isDataLoading, setIsDataLoading] = useState(true);
+  const [tasks, setTasks] = useState<TaskItem[]>(initialBoot.tasks);
+  const [blocks, setBlocks] = useState<TimeBlockItem[]>(initialBoot.blocks);
+  const [journalEntries, setJournalEntries] = useState<JournalEntryItem[]>(
+    initialBoot.journalEntries,
+  );
+  const [tombstones, setTombstones] = useState<TombstoneMapSnapshot>(initialBoot.tombstones);
+  const [isDataLoading, setIsDataLoading] = useState<boolean>(!initialBoot.instantReady);
 
   const [activeTab, setActiveTab] = useState<CadenceTab>('dashboard');
   const [selectedDayKey, setSelectedDayKey] = useState<string>(() => getTodayDayKey());
@@ -159,14 +217,15 @@ function CadenceWorkspace() {
   const [prefillCreateDueDate, setPrefillCreateDueDate] = useState<string | null>(null);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
+  // Desktop Local File Link (File System Access API)
+  const [linkedDesktopFile, setLinkedDesktopFile] = useState<DesktopLinkedFileHandle | null>(null);
+
   // Wi-Fi Host Sync state
   const [wifiModalOpen, setWifiModalOpen] = useState(false);
   const [hostStatus, setHostStatus] = useState<LanHostStatusDto | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
 
-  const [preferences, setPreferences] = useState<CadencePreferences>(
-    DEFAULT_CADENCE_PREFERENCES,
-  );
+  const [preferences, setPreferences] = useState<CadencePreferences>(initialBoot.preferences);
 
   const [toast, setToast] = useState<{
     message: string;
@@ -178,7 +237,6 @@ function CadenceWorkspace() {
   const isApplyingRemoteSyncRef = useRef(false);
   const hasSyncedHostInitRef = useRef(false);
 
-  // Keep latest refs for WebSocket / async merge handlers
   const latestDataRef = useRef({ tasks, blocks, journalEntries, tombstones });
   latestDataRef.current = { tasks, blocks, journalEntries, tombstones };
 
@@ -186,44 +244,56 @@ function CadenceWorkspace() {
     throw fatalError;
   }
 
-  const isGuest = !user && guestMode;
-  const workspaceScopeKey = user ? user.uid : isGuest ? 'guest' : null;
-  const uid = user?.uid ?? (isGuest ? 'guest' : null);
+  const isLocalMode = storageMode === 'local';
+  const effectiveCloudUid = user?.uid ?? (!isLocalMode ? optimisticUserMeta?.uid ?? null : null);
+  const workspaceScopeKey = isLocalMode ? 'guest' : effectiveCloudUid;
+  const uid = isLocalMode ? 'guest' : effectiveCloudUid;
 
-  // Firebase Auth listener
+  // Apply dark mode immediately without waiting for secondary effects
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', preferences.darkMode);
+  }, [preferences.darkMode]);
+
+  // Firebase Auth listener (runs silently in background without blocking local/warm-cached startup)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
-        writeGuestFlag(false);
-        setGuestMode(false);
-        setPreferences(loadPreferences(nextUser.uid));
-        setTombstones(loadTombstones(nextUser.uid));
-      } else if (readGuestFlag()) {
-        setGuestMode(true);
-        setPreferences(loadPreferences('guest'));
-        setTombstones(loadTombstones('guest'));
+        const meta = {
+          uid: nextUser.uid,
+          displayName: nextUser.displayName ?? 'Cadence User',
+          email: nextUser.email ?? '',
+        };
+        setOptimisticUserMeta(meta);
+        saveLastKnownUser(meta);
+        if (loadStorageMode() === 'cloud') {
+          setPreferences((prev) => ({
+            ...loadPreferences(nextUser.uid),
+            darkMode: prev.darkMode,
+            storageMode: 'cloud',
+          }));
+          setTombstones(loadTombstones(nextUser.uid));
+        }
       } else {
-        setTasks([]);
-        setBlocks([]);
-        setJournalEntries([]);
-        setIsDataLoading(false);
+        setOptimisticUserMeta(null);
+        saveLastKnownUser(null);
+        if (loadStorageMode() === 'cloud') {
+          setTasks([]);
+          setBlocks([]);
+          setJournalEntries([]);
+          setIsDataLoading(false);
+        }
       }
     });
     return unsubscribe;
   }, []);
 
-  // Sync Tailwind dark class with user preference
+  // Load workspace data: Local storage OR Firestore live sync
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', preferences.darkMode);
-  }, [preferences.darkMode]);
+    if (!workspaceScopeKey) return;
 
-  // Load workspace data: Firestore (when Google signed in) OR localStorage (when Guest)
-  useEffect(() => {
-    if (!authReady || !workspaceScopeKey) return;
-
-    if (isGuest) {
+    if (isLocalMode) {
       const local = loadLocalWorkspaceData();
       setTasks(local.tasks);
       setBlocks(local.timeBlocks);
@@ -233,9 +303,18 @@ function CadenceWorkspace() {
       return;
     }
 
+    // If cloud user isn't confirmed by Firebase Auth yet, keep warm cache visible and wait for auth user
     if (!user) return;
     const activeUid = user.uid;
-    setIsDataLoading(true);
+
+    // Warm cache keeps the UI interactive immediately while Firestore revalidates
+    const warm = loadCloudWarmCache(activeUid);
+    if (warm && tasks.length === 0 && blocks.length === 0 && journalEntries.length === 0) {
+      setTasks(warm.tasks);
+      setBlocks(warm.timeBlocks);
+      setJournalEntries(warm.journalEntries);
+      setIsDataLoading(false);
+    }
 
     let tasksReady = false;
     let blocksReady = false;
@@ -325,17 +404,35 @@ function CadenceWorkspace() {
       unsubBlocks();
       unsubJournal();
     };
-  }, [authReady, workspaceScopeKey, isGuest, user]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceScopeKey, isLocalMode, user?.uid]);
 
-  // Persist guest workspace whenever tasks/blocks/journal change locally
+  // Persist local mode OR update warm startup cache in cloud mode
   useEffect(() => {
-    if (!isGuest || isDataLoading) return;
-    saveLocalWorkspaceData({
-      tasks,
-      timeBlocks: blocks,
-      journalEntries,
-    });
-  }, [isGuest, isDataLoading, tasks, blocks, journalEntries]);
+    if (isDataLoading || !workspaceScopeKey) return;
+    if (isLocalMode) {
+      saveLocalWorkspaceData({
+        tasks,
+        timeBlocks: blocks,
+        journalEntries,
+      });
+    } else if (user) {
+      saveCloudWarmCache(user.uid, tasks, blocks, journalEntries, tombstones);
+    }
+  }, [isLocalMode, isDataLoading, workspaceScopeKey, user, tasks, blocks, journalEntries, tombstones]);
+
+  // Auto-write to user's linked local desktop .json file when File System Access handle is active
+  useEffect(() => {
+    if (!linkedDesktopFile || !workspaceScopeKey || isDataLoading) return;
+    const timer = setTimeout(() => {
+      const cur = latestDataRef.current;
+      const payload = toSyncPayload(cur.tasks, cur.blocks, cur.journalEntries, cur.tombstones);
+      void writePayloadToDesktopFile(linkedDesktopFile, payload).catch(() => {
+        // Ignore if file permission revoked
+      });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [linkedDesktopFile, workspaceScopeKey, isDataLoading, tasks, blocks, journalEntries, tombstones]);
 
   // Persist tombstones
   useEffect(() => {
@@ -370,7 +467,7 @@ function CadenceWorkspace() {
         setTombstones(nextTombstones);
         saveTombstones(workspaceScopeKey, nextTombstones);
 
-        if (isGuest) {
+        if (isLocalMode) {
           const nextLocal = fromSyncPayload(mergeResult.mergedPayload, 'guest');
           setTasks(nextLocal.tasks);
           setBlocks(nextLocal.timeBlocks);
@@ -391,7 +488,7 @@ function CadenceWorkspace() {
         }, 120);
       }
     },
-    [workspaceScopeKey, isGuest, user],
+    [workspaceScopeKey, isLocalMode, user],
   );
 
   const refreshHostStatus = useCallback(async () => {
@@ -402,7 +499,7 @@ function CadenceWorkspace() {
         setHostStatus(dto);
       }
     } catch {
-      // Ignore if dev server is restarting
+      // Ignore if offline/static build without Node host
     }
   }, []);
 
@@ -482,7 +579,7 @@ function CadenceWorkspace() {
       ws.onclose = () => {
         if (disposed) return;
         setWsConnected(false);
-        reconnectTimer = setTimeout(connect, 3000);
+        reconnectTimer = setTimeout(connect, 4000);
       };
 
       ws.onerror = () => {
@@ -500,12 +597,12 @@ function CadenceWorkspace() {
     };
   }, [workspaceScopeKey, isDataLoading, applyMergedPayload, refreshHostStatus]);
 
-  // Push local workspace changes to the Wi-Fi Host endpoint so Android sees updates right away
+  // Push local workspace changes to the desktop disk file / Wi-Fi Host endpoint
   useEffect(() => {
     if (
       !workspaceScopeKey ||
       isDataLoading ||
-      !preferences.wifiAutoSync ||
+      (!preferences.wifiAutoSync && !preferences.desktopAutoSaveToDisk) ||
       isApplyingRemoteSyncRef.current
     ) {
       return;
@@ -521,15 +618,16 @@ function CadenceWorkspace() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode, payload }),
       }).catch(() => {
-        // Ignore transient network errors
+        // Ignore if running pure static offline client without Node server
       });
-    }, 300);
+    }, 250);
 
     return () => clearTimeout(timer);
   }, [
     workspaceScopeKey,
     isDataLoading,
     preferences.wifiAutoSync,
+    preferences.desktopAutoSaveToDisk,
     tasks,
     blocks,
     journalEntries,
@@ -684,31 +782,33 @@ function CadenceWorkspace() {
   async function handleSignIn() {
     setIsSigningIn(true);
     setAuthError(null);
-    const wasGuest = isGuest;
-    const guestSnapshot = wasGuest
+    const wasLocal = isLocalMode;
+    const localSnapshot = wasLocal
       ? toSyncPayload(tasks, blocks, journalEntries, tombstones)
       : null;
 
     try {
       const cred = await signInWithPopup(auth, googleProvider);
-      writeGuestFlag(false);
-      setGuestMode(false);
+      saveStorageMode('cloud');
+      setStorageMode('cloud');
+      handleUpdatePreferences({ storageMode: 'cloud' });
+
       if (
-        wasGuest &&
-        guestSnapshot &&
+        wasLocal &&
+        localSnapshot &&
         cred.user &&
-        (guestSnapshot.tasks.length > 0 ||
-          guestSnapshot.timeBlocks.length > 0 ||
-          guestSnapshot.journalEntries.length > 0)
+        (localSnapshot.tasks.length > 0 ||
+          localSnapshot.timeBlocks.length > 0 ||
+          localSnapshot.journalEntries.length > 0)
       ) {
         await applyMergedLanPayloadToFirestore(
           cred.user.uid,
           [],
           [],
           [],
-          guestSnapshot,
+          localSnapshot,
         );
-        setToast({ message: 'Linked Google account & synced your Guest workspace to Cloud' });
+        setToast({ message: 'Switched to Cloud Mode & synced your local workspace' });
       }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to sign in right now.');
@@ -717,24 +817,126 @@ function CadenceWorkspace() {
     }
   }
 
-  function handleContinueAsGuest() {
-    writeGuestFlag(true);
-    setGuestMode(true);
-    setPreferences(loadPreferences('guest'));
+  function handleContinueLocal() {
+    saveStorageMode('local');
+    setStorageMode('local');
+    const local = loadLocalWorkspaceData();
+    setTasks(local.tasks);
+    setBlocks(local.timeBlocks);
+    setJournalEntries(local.journalEntries);
     setTombstones(loadTombstones('guest'));
+    setPreferences({ ...loadPreferences('guest'), storageMode: 'local' });
+    setIsDataLoading(false);
+    setAuthReady(true);
+  }
+
+  async function handleSwitchStorageMode(nextMode: DesktopStorageMode) {
+    if (nextMode === storageMode) return;
+    if (nextMode === 'local') {
+      // Copy current Cloud workspace locally so switching is completely lossless
+      const snapshotData = {
+        tasks: tasks.map((t) => ({ ...t, userId: 'guest' })),
+        timeBlocks: blocks.map((b) => ({ ...b, userId: 'guest' })),
+        journalEntries: journalEntries.map((j) => ({ ...j, userId: 'guest' })),
+      };
+      saveLocalWorkspaceData(snapshotData);
+      saveTombstones('guest', tombstones);
+      saveStorageMode('local');
+      setStorageMode('local');
+      handleUpdatePreferences({ storageMode: 'local' });
+      setToast({ message: 'Switched to Local On-Device Storage (copied all current data)' });
+      return;
+    }
+
+    // Switching to Cloud mode
+    if (user) {
+      const localSnapshot = toSyncPayload(tasks, blocks, journalEntries, tombstones);
+      saveStorageMode('cloud');
+      setStorageMode('cloud');
+      handleUpdatePreferences({ storageMode: 'cloud' });
+      if (
+        localSnapshot.tasks.length > 0 ||
+        localSnapshot.timeBlocks.length > 0 ||
+        localSnapshot.journalEntries.length > 0
+      ) {
+        await applyMergedLanPayloadToFirestore(user.uid, [], [], [], localSnapshot);
+      }
+      setToast({ message: 'Switched to Firebase Cloud + Local Cache' });
+    } else {
+      await handleSignIn();
+    }
+  }
+
+  async function handleLinkDesktopFile() {
+    try {
+      const handle = await pickDesktopSaveFile();
+      if (!handle) return;
+      const payload = buildCurrentSyncPayload();
+      await writePayloadToDesktopFile(handle, payload);
+      setLinkedDesktopFile(handle);
+      setToast({ message: `Linked desktop file "${handle.name}" — auto-saving changes` });
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        setToast({ message: 'Could not link local desktop file' });
+      }
+    }
+  }
+
+  async function handleOpenDesktopFile() {
+    try {
+      const handle = await pickDesktopOpenFile();
+      if (!handle) return;
+      const incoming = await readPayloadFromDesktopFile(handle);
+      await applyMergedPayload(incoming);
+      setLinkedDesktopFile(handle);
+      setToast({ message: `Loaded & linked "${handle.name}" (${incoming.tasks.length} tasks)` });
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        setToast({ message: 'Could not open selected JSON file' });
+      }
+    }
+  }
+
+  async function handleSaveToDesktopFileNow() {
+    if (!linkedDesktopFile) return;
+    try {
+      await writePayloadToDesktopFile(linkedDesktopFile, buildCurrentSyncPayload());
+      setToast({ message: `Saved latest data to "${linkedDesktopFile.name}"` });
+    } catch {
+      setToast({ message: 'Failed writing to linked file' });
+    }
   }
 
   async function handleSignOut() {
-    if (isGuest) {
-      writeGuestFlag(false);
-      setGuestMode(false);
+    if (isLocalMode) {
+      saveStorageMode('cloud');
+      setStorageMode('cloud');
+      if (!user) {
+        setTasks([]);
+        setBlocks([]);
+        setJournalEntries([]);
+      }
       return;
     }
+    saveLastKnownUser(null);
     await signOut(auth);
   }
 
+  const handleConsumeOpenCreate = useCallback(() => {
+    setOpenTaskCreateNonce(0);
+    setPrefillCreateDueDate(null);
+  }, []);
+
+  const handleClearPrefillBlockTask = useCallback(() => {
+    setPrefillBlockTask(null);
+  }, []);
+
+  const handleClearPrefillJournalDayKey = useCallback(() => {
+    setPrefillJournalDayKey(null);
+  }, []);
+
   // =====================================
-  // TASK OPERATIONS (Cloud or Guest Local)
+  // TASK OPERATIONS (Local or Cloud)
   // =====================================
 
   async function handleCreateTask(
@@ -748,7 +950,7 @@ function CadenceWorkspace() {
       subtasks: cleanSubs,
     });
 
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       const newId = `task_${now}_${Math.random().toString(36).slice(2, 7)}`;
       const nextTask: TaskItem = {
@@ -818,7 +1020,7 @@ function CadenceWorkspace() {
 
   async function handleToggleTask(task: TaskItem) {
     if (!uid) return;
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       const nextCompleted = !task.completed;
       setTasks((prev) =>
@@ -852,7 +1054,7 @@ function CadenceWorkspace() {
     input: TaskPayloadInput & { completed: boolean; completedAtMillis?: number | null },
   ) {
     if (!uid) return;
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       setTasks((prev) =>
         prev.map((t) =>
@@ -889,7 +1091,7 @@ function CadenceWorkspace() {
   async function handleUpdateSubtasksList(task: TaskItem, nextSubtasks: SubtaskItem[]) {
     if (!uid) return;
     const cleaned = cleanSubtasks(nextSubtasks);
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       setTasks((prev) =>
         prev.map((t) =>
@@ -941,7 +1143,7 @@ function CadenceWorkspace() {
       deletedTasks: { ...prev.deletedTasks, [task.id]: now },
     }));
 
-    if (isGuest) {
+    if (isLocalMode) {
       setTasks((prev) => prev.filter((t) => t.id !== task.id));
       setToast({ message: `Deleted "${task.title}"`, undoTask: task });
       return;
@@ -965,7 +1167,7 @@ function CadenceWorkspace() {
       return { ...prev, deletedTasks: nextDeleted };
     });
 
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       setTasks((prev) => [{ ...target, localUpdatedAtMillis: now }, ...prev]);
       return;
@@ -984,7 +1186,7 @@ function CadenceWorkspace() {
 
   async function handleCreateBlock(input: TimeBlockInput) {
     if (!uid) return;
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       const blockId = `blk_${now}_${Math.random().toString(36).slice(2, 7)}`;
       const item: TimeBlockItem = {
@@ -1020,7 +1222,7 @@ function CadenceWorkspace() {
     input: TimeBlockInput & { completed: boolean },
   ) {
     if (!uid) return;
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       setBlocks((prev) =>
         prev.map((b) =>
@@ -1053,7 +1255,7 @@ function CadenceWorkspace() {
 
   async function handleToggleBlockCompleted(block: TimeBlockItem) {
     if (!uid) return;
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       setBlocks((prev) =>
         prev.map((b) =>
@@ -1074,7 +1276,7 @@ function CadenceWorkspace() {
 
   async function handleCombineTwoBlocks(first: TimeBlockItem, second: TimeBlockItem) {
     if (!uid) return;
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       const ordered = [first, second].sort((a, b) => a.startMinuteOfDay - b.startMinuteOfDay);
       const primary = ordered[0];
@@ -1130,7 +1332,7 @@ function CadenceWorkspace() {
       deletedBlocks: { ...prev.deletedBlocks, [block.id]: now },
     }));
 
-    if (isGuest) {
+    if (isLocalMode) {
       setBlocks((prev) => prev.filter((b) => b.id !== block.id));
       setToast({ message: `Removed block "${block.title}"` });
       return;
@@ -1150,7 +1352,7 @@ function CadenceWorkspace() {
 
   async function handleCreateJournalEntry(input: JournalEntryInput) {
     if (!uid) return;
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       const entryId = `jrn_${now}_${Math.random().toString(36).slice(2, 7)}`;
       const entry: JournalEntryItem = {
@@ -1186,7 +1388,7 @@ function CadenceWorkspace() {
 
   async function handleUpdateJournalEntry(entryId: string, input: JournalEntryInput) {
     if (!uid) return;
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       setJournalEntries((prev) =>
         prev.map((j) =>
@@ -1220,7 +1422,7 @@ function CadenceWorkspace() {
 
   async function handleToggleJournalPin(entry: JournalEntryItem) {
     if (!uid) return;
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       setJournalEntries((prev) =>
         prev.map((j) =>
@@ -1245,7 +1447,7 @@ function CadenceWorkspace() {
       deletedJournalEntries: { ...prev.deletedJournalEntries, [entry.id]: now },
     }));
 
-    if (isGuest) {
+    if (isLocalMode) {
       setJournalEntries((prev) => prev.filter((j) => j.id !== entry.id));
       setToast({ message: `Deleted journal entry "${entry.title}"` });
       return;
@@ -1261,7 +1463,7 @@ function CadenceWorkspace() {
 
   async function handleImportTasks(rawTasks: Array<Partial<TaskItem> & { title?: string }>) {
     if (!uid) return 0;
-    if (isGuest) {
+    if (isLocalMode) {
       const now = Date.now();
       const priorities = new Set<TaskPriority>(['HIGH', 'MEDIUM', 'LOW']);
       const imported: TaskItem[] = [];
@@ -1309,19 +1511,19 @@ function CadenceWorkspace() {
     }
   }
 
-  if (!authReady) {
+  if (!authReady && !isLocalMode) {
     return (
       <div className="min-h-screen bg-[#F6F7FB] dark:bg-[#111318] flex items-center justify-center text-sm text-[#5E6678] dark:text-[#A2ABB9]">
-        Loading Cadence workspace...
+        Opening Cadence...
       </div>
     );
   }
 
-  if (!user && !guestMode) {
+  if (!isLocalMode && !user && !optimisticUserMeta) {
     return (
       <SignInView
         onSignIn={handleSignIn}
-        onContinueAsGuest={handleContinueAsGuest}
+        onContinueAsGuest={handleContinueLocal}
         isSigningIn={isSigningIn}
         authError={authError}
       />
@@ -1334,6 +1536,9 @@ function CadenceWorkspace() {
     month: 'short',
     day: 'numeric',
   });
+
+  const displayName = user?.displayName ?? optimisticUserMeta?.displayName ?? 'Desktop Local User';
+  const displayEmail = user?.email ?? optimisticUserMeta?.email ?? 'Local On-Device Storage';
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-[#F6F7FB] dark:bg-[#111318] text-[#1A1D24] dark:text-[#F2F4F8] flex">
@@ -1362,9 +1567,9 @@ function CadenceWorkspace() {
           journalStreak={journalStreak}
           darkMode={preferences.darkMode}
           onToggleDarkMode={() => handleUpdatePreferences({ darkMode: !preferences.darkMode })}
-          userDisplayName={user?.displayName ?? 'Guest User'}
-          userEmail={user?.email ?? 'Local Wi-Fi Host'}
-          isGuest={isGuest}
+          userDisplayName={displayName}
+          userEmail={displayEmail}
+          isGuest={isLocalMode}
           wifiHostOnline={wsConnected}
           onOpenWifiHost={() => {
             setIsMobileSidebarOpen(false);
@@ -1434,7 +1639,13 @@ function CadenceWorkspace() {
               ))}
             </div>
           ) : (
-            <>
+            <Suspense
+              fallback={
+                <div className="max-w-5xl mx-auto py-8 text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                  Loading view...
+                </div>
+              }
+            >
               {activeTab === 'dashboard' && (
                 <DashboardView
                   tasks={tasks}
@@ -1461,7 +1672,7 @@ function CadenceWorkspace() {
                   scheduledBlockTaskIds={scheduledBlockTaskIds}
                   openCreateNonce={openTaskCreateNonce}
                   prefillCreateDueDate={prefillCreateDueDate}
-                  onClearPrefillCreateDueDate={() => setPrefillCreateDueDate(null)}
+                  onConsumeOpenCreate={handleConsumeOpenCreate}
                   onCreateTask={handleCreateTask}
                   onToggleTask={handleToggleTask}
                   onUpdateTask={handleUpdateTask}
@@ -1506,7 +1717,7 @@ function CadenceWorkspace() {
                   selectedDayKey={selectedDayKey}
                   onChangeDayKey={setSelectedDayKey}
                   prefillTask={prefillBlockTask}
-                  onClearPrefillTask={() => setPrefillBlockTask(null)}
+                  onClearPrefillTask={handleClearPrefillBlockTask}
                   slotMinutes={preferences.timeBlockSlotMinutes}
                   defaultStartMinute={preferences.timeBlockDefaultStartMinute}
                   dayStartMinute={preferences.timeBlockDayStartMinute}
@@ -1533,7 +1744,7 @@ function CadenceWorkspace() {
                 <JournalView
                   entries={journalEntries}
                   prefillDayKey={prefillJournalDayKey}
-                  onClearPrefillDayKey={() => setPrefillJournalDayKey(null)}
+                  onClearPrefillDayKey={handleClearPrefillJournalDayKey}
                   onCreateEntry={handleCreateJournalEntry}
                   onUpdateEntry={handleUpdateJournalEntry}
                   onTogglePin={handleToggleJournalPin}
@@ -1544,9 +1755,15 @@ function CadenceWorkspace() {
               {activeTab === 'settings' && (
                 <SettingsView
                   uid={uid ?? 'guest'}
-                  userDisplayName={user?.displayName ?? 'Guest User'}
-                  userEmail={user?.email ?? 'Local Wi-Fi Host'}
-                  isGuest={isGuest}
+                  userDisplayName={displayName}
+                  userEmail={displayEmail}
+                  isGuest={isLocalMode}
+                  storageMode={storageMode}
+                  onSwitchStorageMode={(m) => void handleSwitchStorageMode(m)}
+                  linkedDesktopFileName={linkedDesktopFile?.name ?? null}
+                  onLinkDesktopFile={handleLinkDesktopFile}
+                  onOpenDesktopFile={handleOpenDesktopFile}
+                  onSaveToDesktopFileNow={handleSaveToDesktopFileNow}
                   hostStatus={hostStatus}
                   onOpenWifiHost={() => setWifiModalOpen(true)}
                   onLinkGoogleAccount={() => void handleSignIn()}
@@ -1561,24 +1778,28 @@ function CadenceWorkspace() {
                   onSignOut={handleSignOut}
                 />
               )}
-            </>
+            </Suspense>
           )}
         </main>
       </div>
 
-      {/* Wi-Fi Host & Mobile Sync Modal */}
-      <WifiHostSyncModal
-        isOpen={wifiModalOpen}
-        onClose={() => setWifiModalOpen(false)}
-        hostStatus={hostStatus}
-        wsConnected={wsConnected}
-        preferences={preferences}
-        onUpdatePreferences={handleUpdatePreferences}
-        buildLocalPayload={buildCurrentSyncPayload}
-        onApplyMergedPayload={applyMergedPayload}
-        onRefreshHostStatus={refreshHostStatus}
-        onNotifyBanner={(message) => setToast({ message })}
-      />
+      {/* Wi-Fi Host & Mobile Sync Modal (lazy-loaded on open) */}
+      {wifiModalOpen && (
+        <Suspense fallback={null}>
+          <WifiHostSyncModal
+            isOpen={wifiModalOpen}
+            onClose={() => setWifiModalOpen(false)}
+            hostStatus={hostStatus}
+            wsConnected={wsConnected}
+            preferences={preferences}
+            onUpdatePreferences={handleUpdatePreferences}
+            buildLocalPayload={buildCurrentSyncPayload}
+            onApplyMergedPayload={applyMergedPayload}
+            onRefreshHostStatus={refreshHostStatus}
+            onNotifyBanner={(message) => setToast({ message })}
+          />
+        </Suspense>
+      )}
 
       {/* Undo / Status Toast */}
       {toast && (

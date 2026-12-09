@@ -11,6 +11,7 @@ export type JournalMood =
   | 'TIRED'
   | 'STRESSED';
 export type IntervalNotificationMode = 'OFF' | 'SPECIFIED' | 'RANDOM';
+export type DesktopStorageMode = 'local' | 'cloud';
 export type CadenceTab =
   | 'dashboard'
   | 'tasks'
@@ -91,6 +92,8 @@ export interface TombstoneMapSnapshot {
 
 export interface CadencePreferences {
   darkMode: boolean;
+  storageMode: DesktopStorageMode;
+  desktopAutoSaveToDisk: boolean;
   dueTimeAlertsEnabled: boolean;
   morningDigestEnabled: boolean;
   digestHour: number;
@@ -111,6 +114,8 @@ export interface CadencePreferences {
 
 export const DEFAULT_CADENCE_PREFERENCES: CadencePreferences = {
   darkMode: false,
+  storageMode: 'local',
+  desktopAutoSaveToDisk: true,
   dueTimeAlertsEnabled: true,
   morningDigestEnabled: true,
   digestHour: 8,

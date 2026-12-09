@@ -88,6 +88,7 @@ export interface LanHostStatusDto {
   lastSyncAtMillis: number;
   lastSyncSummary: string;
   connectedBrowserClients: number;
+  storageFilePath?: string;
 }
 
 export interface ValidatedPeerEndpoint {

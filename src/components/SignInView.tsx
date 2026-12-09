@@ -1,4 +1,4 @@
-import { BookOpen, Calendar, CheckCircle2, Clock, Cloud, Wifi } from 'lucide-react';
+import { BookOpen, Calendar, CheckCircle2, Clock, Cloud, HardDrive } from 'lucide-react';
 
 interface SignInViewProps {
   onSignIn: () => void;
@@ -31,7 +31,7 @@ export function SignInView({
             disabled={isSigningIn}
             className="px-4 py-2.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Guest · Wi-Fi Host
+            Local Desktop Mode
           </button>
           <button
             type="button"
@@ -54,8 +54,8 @@ export function SignInView({
               Calm daily tasks, time blocking, and reflection—synced with mobile.
             </h1>
             <p className="text-base text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed max-w-xl">
-              Sign in with Google for Firebase Cloud Sync, or launch in Guest Wi-Fi Host mode to
-              sync directly with Cadence Android over your local Wi-Fi or Windows Hotspot.
+              Use Local Desktop Mode to store all app data directly on your computer for instant
+              offline startup and local Wi-Fi Host sync, or sign in with Google for Firebase Cloud sync.
             </p>
 
             {authError && (
@@ -100,7 +100,7 @@ export function SignInView({
                 <div className="text-xs">
                   <p className="font-semibold">Daily Journal &amp; LAN Host</p>
                   <p className="text-[#5E6678] dark:text-[#A2ABB9] mt-0.5">
-                    Mood streaks &amp; offline Wi-Fi sync
+                    Local disk storage &amp; Wi-Fi sync
                   </p>
                 </div>
               </div>
@@ -109,22 +109,22 @@ export function SignInView({
             <div className="pt-2 flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={onSignIn}
+                onClick={onContinueAsGuest}
                 disabled={isSigningIn}
-                className="inline-flex items-center gap-2.5 px-6 py-3 rounded-xl bg-[#4772FA] hover:bg-[#3860DF] disabled:opacity-60 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2.5 px-6 py-3 rounded-xl bg-[#149E73] hover:bg-[#0F835F] disabled:opacity-60 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Cloud className="w-4 h-4" />
-                <span>{isSigningIn ? 'Connecting...' : 'Continue with Google'}</span>
+                <HardDrive className="w-4 h-4" />
+                <span>Store Locally (Desktop Mode)</span>
               </button>
 
               <button
                 type="button"
-                onClick={onContinueAsGuest}
+                onClick={onSignIn}
                 disabled={isSigningIn}
-                className="inline-flex items-center gap-2.5 px-5 py-3 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] text-[#1A1D24] dark:text-[#F2F4F8] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2.5 px-5 py-3 rounded-xl bg-[#4772FA] hover:bg-[#3860DF] disabled:opacity-60 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Wifi className="w-4 h-4 text-[#149E73]" />
-                <span>Continue as Guest (Wi-Fi Host)</span>
+                <Cloud className="w-4 h-4" />
+                <span>{isSigningIn ? 'Connecting...' : 'Sign in with Google'}</span>
               </button>
             </div>
           </div>
@@ -143,8 +143,8 @@ export function SignInView({
                 Built to mirror Cadence Android
               </p>
               <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                Identical Tasks, Subtasks, TimeBlocks, and JournalEntries data model with both
-                Firebase Cloud and local Wi-Fi Hotspot sync.
+                Identical Tasks, Subtasks, TimeBlocks, and JournalEntries data model with local
+                on-device storage, Firebase Cloud, and Wi-Fi Hotspot sync.
               </p>
             </div>
           </div>
@@ -153,7 +153,7 @@ export function SignInView({
 
       <footer className="w-full max-w-6xl mx-auto px-8 py-5 border-t border-[#E7ECF3] dark:border-[#272C38] flex items-center justify-between text-xs text-[#5E6678] dark:text-[#A2ABB9]">
         <span>Cadence Desktop</span>
-        <span>Cloud Firestore &amp; Local Wi-Fi Host Sync</span>
+        <span>Local Storage &amp; Cloud Sync</span>
       </footer>
     </div>
   );

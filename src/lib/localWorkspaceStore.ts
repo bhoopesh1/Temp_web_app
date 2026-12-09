@@ -1,10 +1,12 @@
 import type {
+  DesktopStorageMode,
   JournalEntryItem,
   TaskItem,
   TimeBlockItem,
   TombstoneMapSnapshot,
 } from '../types/cadence';
 import {
+  normalizeSyncPayload,
   SYNC_PROTOCOL_VERSION,
   type SyncJournalEntryDto,
   type SyncPayloadDto,
@@ -13,12 +15,87 @@ import {
 } from './lanSyncProtocol';
 
 const LOCAL_DATA_KEY = 'cadence_local_workspace_v1';
+const CLOUD_CACHE_KEY_PREFIX = 'cadence_cloud_cache_v1_';
 const TOMBSTONE_STORAGE_KEY = 'cadence_sync_tombstones_v1';
+const STORAGE_MODE_KEY = 'cadence_storage_mode_v1';
+const LAST_USER_META_KEY = 'cadence_last_user_v1';
 
 export interface LocalWorkspaceData {
   tasks: TaskItem[];
   timeBlocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
+}
+
+export interface LastKnownUserMeta {
+  uid: string;
+  displayName: string;
+  email: string;
+}
+
+export interface DesktopLinkedFileHandle {
+  name: string;
+  kind: 'file';
+  getFile: () => Promise<File>;
+  createWritable: () => Promise<{
+    write: (data: string) => Promise<void>;
+    close: () => Promise<void>;
+  }>;
+}
+
+export function loadStorageMode(): DesktopStorageMode {
+  try {
+    const raw = localStorage.getItem(STORAGE_MODE_KEY);
+    if (raw === 'cloud' || raw === 'local') return raw;
+    // Preserve backward compatibility with previous Guest flag
+    if (localStorage.getItem('cadence_guest_mode_v1') === '1') return 'local';
+    if (localStorage.getItem(LAST_USER_META_KEY)) return 'cloud';
+    return 'local';
+  } catch {
+    return 'local';
+  }
+}
+
+export function saveStorageMode(mode: DesktopStorageMode) {
+  try {
+    localStorage.setItem(STORAGE_MODE_KEY, mode);
+    if (mode === 'local') {
+      localStorage.setItem('cadence_guest_mode_v1', '1');
+    } else {
+      localStorage.removeItem('cadence_guest_mode_v1');
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadLastKnownUser(): LastKnownUserMeta | null {
+  try {
+    const raw = localStorage.getItem(LAST_USER_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LastKnownUserMeta>;
+    if (typeof parsed.uid === 'string' && parsed.uid) {
+      return {
+        uid: parsed.uid,
+        displayName: parsed.displayName ?? 'Cadence User',
+        email: parsed.email ?? '',
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastKnownUser(meta: LastKnownUserMeta | null) {
+  try {
+    if (!meta) {
+      localStorage.removeItem(LAST_USER_META_KEY);
+    } else {
+      localStorage.setItem(LAST_USER_META_KEY, JSON.stringify(meta));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 export function loadLocalWorkspaceData(): LocalWorkspaceData {
@@ -39,6 +116,32 @@ export function loadLocalWorkspaceData(): LocalWorkspaceData {
 export function saveLocalWorkspaceData(data: LocalWorkspaceData) {
   try {
     localStorage.setItem(LOCAL_DATA_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadCloudWarmCache(uid: string): LocalWorkspaceData | null {
+  try {
+    const raw = localStorage.getItem(`${CLOUD_CACHE_KEY_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SyncPayloadDto;
+    return fromSyncPayload(normalizeSyncPayload(parsed), uid);
+  } catch {
+    return null;
+  }
+}
+
+export function saveCloudWarmCache(
+  uid: string,
+  tasks: TaskItem[],
+  blocks: TimeBlockItem[],
+  journalEntries: JournalEntryItem[],
+  tombstones: TombstoneMapSnapshot,
+) {
+  try {
+    const dto = toSyncPayload(tasks, blocks, journalEntries, tombstones);
+    localStorage.setItem(`${CLOUD_CACHE_KEY_PREFIX}${uid}`, JSON.stringify(dto));
   } catch {
     // Ignore storage quota errors
   }
@@ -67,6 +170,67 @@ export function saveTombstones(scopeKey: string, snapshot: TombstoneMapSnapshot)
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function isFileSystemAccessSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker === 'function'
+  );
+}
+
+export async function pickDesktopSaveFile(): Promise<DesktopLinkedFileHandle | null> {
+  const picker = (
+    window as unknown as {
+      showSaveFilePicker?: (opts?: unknown) => Promise<DesktopLinkedFileHandle>;
+    }
+  ).showSaveFilePicker;
+  if (!picker) return null;
+  return picker({
+    suggestedName: 'cadence-desktop-data.json',
+    types: [
+      {
+        description: 'Cadence Desktop Database (.json)',
+        accept: { 'application/json': ['.json'] },
+      },
+    ],
+  });
+}
+
+export async function pickDesktopOpenFile(): Promise<DesktopLinkedFileHandle | null> {
+  const picker = (
+    window as unknown as {
+      showOpenFilePicker?: (opts?: unknown) => Promise<DesktopLinkedFileHandle[]>;
+    }
+  ).showOpenFilePicker;
+  if (!picker) return null;
+  const handles = await picker({
+    multiple: false,
+    types: [
+      {
+        description: 'Cadence Desktop Database (.json)',
+        accept: { 'application/json': ['.json'] },
+      },
+    ],
+  });
+  return handles[0] ?? null;
+}
+
+export async function writePayloadToDesktopFile(
+  handle: DesktopLinkedFileHandle,
+  payload: SyncPayloadDto,
+): Promise<void> {
+  const writable = await handle.createWritable();
+  await writable.write(JSON.stringify(payload, null, 2));
+  await writable.close();
+}
+
+export async function readPayloadFromDesktopFile(
+  handle: DesktopLinkedFileHandle,
+): Promise<SyncPayloadDto> {
+  const file = await handle.getFile();
+  const text = await file.text();
+  return normalizeSyncPayload(JSON.parse(text));
 }
 
 export function toSyncPayload(

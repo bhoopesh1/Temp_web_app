@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -141,7 +141,8 @@ export function TimeBlockingView({
   const slotRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   // Sync when triggered from Tasks/Dashboard "Block Time"
-  if (prefillTask && !modalOpen) {
+  useEffect(() => {
+    if (!prefillTask) return;
     setModalOpen(true);
     setEditingBlock(null);
     setFormTitle(prefillTask.title);
@@ -153,7 +154,7 @@ export function TimeBlockingView({
     setFormCategory(prefillTask.category);
     setFormLinkedTaskId(prefillTask.id);
     onClearPrefillTask();
-  }
+  }, [prefillTask, selectedDayKey, defaultStartMinute, slotMinutes, onClearPrefillTask]);
 
   const dayBlocks = useMemo(
     () =>

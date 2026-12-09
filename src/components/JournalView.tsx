@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Flame, Pencil, Pin, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
 import {
   computeJournalMetrics,
@@ -62,7 +62,8 @@ export function JournalView({
   const [formPinned, setFormPinned] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
-  if (prefillDayKey && !modalOpen) {
+  useEffect(() => {
+    if (!prefillDayKey) return;
     setEditingEntry(null);
     setFormDayKey(prefillDayKey);
     setFormTitle('');
@@ -77,7 +78,7 @@ export function JournalView({
     setFormPinned(false);
     setModalOpen(true);
     onClearPrefillDayKey();
-  }
+  }, [prefillDayKey, onClearPrefillDayKey]);
 
   const metrics = useMemo(() => computeJournalMetrics(entries, todayKey), [entries, todayKey]);
 
