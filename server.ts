@@ -101,11 +101,12 @@ function isTokenAuthorized(req: Request, expectedToken: string): boolean {
     ? authHeader.slice(7).trim()
     : '';
   const altToken = String(req.headers['x-cadence-token'] || '').trim();
-  const supplied = bearer || altToken;
-  if (!supplied || !expectedToken) return false;
+  const supplied = (bearer || altToken).toUpperCase();
+  const expectedUpper = expectedToken.toUpperCase();
+  if (!supplied || !expectedUpper) return false;
 
   const suppliedBuf = Buffer.from(supplied, 'utf8');
-  const expectedBuf = Buffer.from(expectedToken, 'utf8');
+  const expectedBuf = Buffer.from(expectedUpper, 'utf8');
   if (suppliedBuf.length !== expectedBuf.length) return false;
   return crypto.timingSafeEqual(suppliedBuf, expectedBuf);
 }
@@ -119,6 +120,8 @@ function getLocalLanInterfaces(): HostNetworkInterfaceInfo[] {
     if (!addrs) continue;
     for (const addr of addrs) {
       if (addr.family !== 'IPv4' || addr.internal) continue;
+      // Skip link-local / cloud container virtual addresses (not reachable over LAN/Wi-Fi)
+      if (addr.address.startsWith('169.254.')) continue;
       const isHotspot =
         addr.address.startsWith('192.168.137.') ||
         name.toLowerCase().includes('local area connection') ||
@@ -177,6 +180,7 @@ function buildStatusDto(): LanHostStatusDto {
     lastSyncSummary: hostState.lastSyncSummary,
     connectedBrowserClients: wsClients.size,
     storageFilePath: STATE_FILE,
+    isCloudHosted: Boolean(process.env.K_SERVICE) || interfaces.length === 0,
   };
 }
 
@@ -321,11 +325,31 @@ async function startServer() {
     res.json(buildStatusDto());
   });
 
+  async function fetchLanPeer(
+    endpoint: ReturnType<typeof validateLocalPeerUrl>,
+    pathname: string,
+    init: RequestInit,
+  ): Promise<{ response: globalThis.Response; usedBaseUrl: string }> {
+    const primaryUrl = `${endpoint.baseUrl}${pathname}`;
+    try {
+      const response = await fetch(primaryUrl, init);
+      return { response, usedBaseUrl: endpoint.baseUrl };
+    } catch (err) {
+      // Android LanSyncServer runs plain http:// on port 8765; if user typed https://, retry http://
+      if (endpoint.scheme === 'https') {
+        const httpBaseUrl = `http://${endpoint.host}:${endpoint.port}`;
+        const response = await fetch(`${httpBaseUrl}${pathname}`, init);
+        return { response, usedBaseUrl: httpBaseUrl };
+      }
+      throw err;
+    }
+  }
+
   app.post('/api/v1/host/check-phone', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const endpoint = validateLocalPeerUrl(String(req.body?.phoneUrl ?? ''));
-      const response = await fetch(`${endpoint.baseUrl}/api/v1/health`, {
+      const { response, usedBaseUrl } = await fetchLanPeer(endpoint, '/api/v1/health', {
         signal: AbortSignal.timeout(4000),
         headers: { Accept: 'application/json' },
       });
@@ -334,7 +358,7 @@ async function startServer() {
         return;
       }
       const data = await response.json();
-      res.json({ ok: true, endpoint: endpoint.baseUrl, health: data });
+      res.json({ ok: true, endpoint: usedBaseUrl, health: data });
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to reach phone over Wi-Fi.',
@@ -368,7 +392,7 @@ async function startServer() {
         timestampMillis: Date.now(),
       };
 
-      const phoneRes = await fetch(`${endpoint.baseUrl}/api/v1/sync`, {
+      const { response: phoneRes } = await fetchLanPeer(endpoint, '/api/v1/sync', {
         method: 'POST',
         signal: AbortSignal.timeout(8000),
         headers: {

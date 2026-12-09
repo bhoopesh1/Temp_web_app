@@ -223,6 +223,7 @@ function CadenceWorkspace() {
   // Wi-Fi Host Sync state
   const [wifiModalOpen, setWifiModalOpen] = useState(false);
   const [hostStatus, setHostStatus] = useState<LanHostStatusDto | null>(null);
+  const [hostBackendAvailable, setHostBackendAvailable] = useState<boolean | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
 
   const [preferences, setPreferences] = useState<CadencePreferences>(initialBoot.preferences);
@@ -493,13 +494,19 @@ function CadenceWorkspace() {
 
   const refreshHostStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/v1/host/status');
-      if (res.ok) {
+      const res = await fetch('/api/v1/host/status', {
+        headers: { Accept: 'application/json' },
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
         const dto = (await res.json()) as LanHostStatusDto;
         setHostStatus(dto);
+        setHostBackendAvailable(true);
+      } else {
+        setHostBackendAvailable(false);
       }
     } catch {
-      // Ignore if offline/static build without Node host
+      setHostBackendAvailable(false);
     }
   }, []);
 
@@ -1790,6 +1797,7 @@ function CadenceWorkspace() {
             isOpen={wifiModalOpen}
             onClose={() => setWifiModalOpen(false)}
             hostStatus={hostStatus}
+            hostBackendAvailable={hostBackendAvailable}
             wsConnected={wsConnected}
             preferences={preferences}
             onUpdatePreferences={handleUpdatePreferences}
