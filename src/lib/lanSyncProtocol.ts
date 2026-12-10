@@ -77,6 +77,86 @@ export interface HostNetworkInterfaceInfo {
   webUrl: string;
 }
 
+export type SyncMasterChoice = 'desktop' | 'mobile';
+
+export type SyncDiffKind =
+  | 'conflict'
+  | 'desktop_only'
+  | 'mobile_only'
+  | 'deletion_desktop'
+  | 'deletion_mobile';
+
+export interface SyncDiffItem {
+  key: string;
+  domain: 'task' | 'block';
+  id: string;
+  title: string;
+  kind: SyncDiffKind;
+  changedFields: string[];
+  desktopUpdatedAt: number;
+  mobileUpdatedAt: number;
+  suggestedChoice: SyncMasterChoice;
+  desktopTask: SyncTaskDto | null;
+  mobileTask: SyncTaskDto | null;
+  desktopBlock: SyncTimeBlockDto | null;
+  mobileBlock: SyncTimeBlockDto | null;
+  desktopDeleted: boolean;
+  mobileDeleted: boolean;
+}
+
+export interface SyncDiffCounts {
+  total: number;
+  tasks: number;
+  blocks: number;
+  conflicts: number;
+  desktopOnly: number;
+  mobileOnly: number;
+  deletions: number;
+}
+
+export interface SyncDiffReport {
+  items: SyncDiffItem[];
+  counts: SyncDiffCounts;
+  autoMergedJournalCount: number;
+}
+
+export interface PendingSyncSessionDto {
+  sessionId: string;
+  source: 'desktop' | 'mobile';
+  peerLabel: string;
+  phoneUrl: string;
+  createdAtMillis: number;
+  diffReport: SyncDiffReport;
+}
+
+export interface SyncHistoryRecord {
+  id: string;
+  timestampMillis: number;
+  source: 'desktop' | 'mobile';
+  summary: string;
+  tasksTotal: number;
+  blocksTotal: number;
+  journalTotal: number;
+  desktopWins: number;
+  mobileWins: number;
+  journalAutoMerged: number;
+  backupFile?: string;
+}
+
+export interface DiscoveredLanPhone {
+  address: string;
+  port: number;
+  url: string;
+  app: string;
+  platform: string;
+}
+
+export interface BackupFileInfo {
+  fileName: string;
+  createdAtMillis: number;
+  sizeBytes: number;
+}
+
 export interface LanHostStatusDto {
   hostRunning: boolean;
   primaryPort: number;
@@ -89,7 +169,11 @@ export interface LanHostStatusDto {
   lastSyncSummary: string;
   connectedBrowserClients: number;
   storageFilePath?: string;
+  dataDirPath?: string;
   isCloudHosted?: boolean;
+  requireMasterEachTime?: boolean;
+  pendingSession?: PendingSyncSessionDto | null;
+  syncHistory?: SyncHistoryRecord[];
 }
 
 export interface ValidatedPeerEndpoint {
@@ -565,3 +649,425 @@ export function createEmptySyncPayload(clientDevice = 'CadenceWebHost'): SyncPay
     appliedChanges: 0,
   };
 }
+
+function areSubtasksEqual(a: SyncSubtaskDto[] = [], b: SyncSubtaskDto[] = []): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].title.trim() !== b[i].title.trim() ||
+      Boolean(a[i].completed) !== Boolean(b[i].completed)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function getTaskChangedFields(a: SyncTaskDto, b: SyncTaskDto): string[] {
+  const changed: string[] = [];
+  if (a.title.trim() !== b.title.trim()) changed.push('Title');
+  if (a.notes.trim() !== b.notes.trim()) changed.push('Notes');
+  if (a.priority !== b.priority) changed.push('Priority');
+  if (a.category.trim() !== b.category.trim()) changed.push('Category');
+  if ((a.dueAtMillis ?? null) !== (b.dueAtMillis ?? null)) changed.push('Due date');
+  if (Boolean(a.completed) !== Boolean(b.completed)) changed.push('Status');
+  if (Boolean(a.reminderEnabled) !== Boolean(b.reminderEnabled)) changed.push('Reminder');
+  if (
+    Boolean(a.dailyReminderEnabled) !== Boolean(b.dailyReminderEnabled) ||
+    (a.dailyReminderHour ?? 9) !== (b.dailyReminderHour ?? 9) ||
+    (a.dailyReminderMinute ?? 0) !== (b.dailyReminderMinute ?? 0)
+  ) {
+    changed.push('Daily reminder');
+  }
+  if (!areSubtasksEqual(a.subtasks, b.subtasks)) changed.push('Subtasks');
+  return changed;
+}
+
+function getBlockChangedFields(a: SyncTimeBlockDto, b: SyncTimeBlockDto): string[] {
+  const changed: string[] = [];
+  if (a.title.trim() !== b.title.trim()) changed.push('Title');
+  if (a.notes.trim() !== b.notes.trim()) changed.push('Notes');
+  if (
+    a.dayKey !== b.dayKey ||
+    a.startMinuteOfDay !== b.startMinuteOfDay ||
+    a.durationMinutes !== b.durationMinutes
+  ) {
+    changed.push('Schedule');
+  }
+  if (a.priority !== b.priority) changed.push('Priority');
+  if (a.category.trim() !== b.category.trim()) changed.push('Category');
+  if ((a.linkedTaskId ?? null) !== (b.linkedTaskId ?? null)) changed.push('Linked task');
+  if (Boolean(a.completed) !== Boolean(b.completed)) changed.push('Status');
+  return changed;
+}
+
+export interface ComputedSyncDiffResult {
+  diffReport: SyncDiffReport;
+  journalPlan: DomainMergeResult<SyncJournalEntryDto>;
+}
+
+export function buildSyncDiffReport(
+  desktopPayload: SyncPayloadDto,
+  mobilePayload: SyncPayloadDto,
+): ComputedSyncDiffResult {
+  // Journal Entries always auto-merge cleanly without requiring manual master selection
+  const journalPlan = mergeSyncDomain(
+    desktopPayload.journalEntries,
+    mobilePayload.journalEntries,
+    desktopPayload.deletedJournalIds,
+    mobilePayload.deletedJournalIds,
+  );
+
+  const items: SyncDiffItem[] = [];
+
+  // 1. Compare Tasks
+  const dTasks = new Map<string, SyncTaskDto>(desktopPayload.tasks.map((t) => [t.id, t]));
+  const mTasks = new Map<string, SyncTaskDto>(mobilePayload.tasks.map((t) => [t.id, t]));
+  const allTaskIds = new Set<string>([
+    ...dTasks.keys(),
+    ...mTasks.keys(),
+    ...Object.keys(desktopPayload.deletedTaskIds),
+    ...Object.keys(mobilePayload.deletedTaskIds),
+  ]);
+
+  for (const id of allTaskIds) {
+    const dt = dTasks.get(id) ?? null;
+    const mt = mTasks.get(id) ?? null;
+    const dDelTs = desktopPayload.deletedTaskIds[id] ?? 0;
+    const mDelTs = mobilePayload.deletedTaskIds[id] ?? 0;
+    const dUpd = dt ? dt.updatedAtMillis || dt.createdAtMillis || 0 : 0;
+    const mUpd = mt ? mt.updatedAtMillis || mt.createdAtMillis || 0 : 0;
+    const dDeleted = !dt && dDelTs > 0;
+    const mDeleted = !mt && mDelTs > 0;
+
+    // Both deleted or absent
+    if (!dt && !mt) continue;
+
+    if (dt && mt) {
+      const changedFields = getTaskChangedFields(dt, mt);
+      if (changedFields.length === 0) continue;
+      items.push({
+        key: `task:${id}`,
+        domain: 'task',
+        id,
+        title: dt.title || mt.title,
+        kind: 'conflict',
+        changedFields,
+        desktopUpdatedAt: dUpd,
+        mobileUpdatedAt: mUpd,
+        suggestedChoice: mUpd > dUpd ? 'mobile' : 'desktop',
+        desktopTask: dt,
+        mobileTask: mt,
+        desktopBlock: null,
+        mobileBlock: null,
+        desktopDeleted: false,
+        mobileDeleted: false,
+      });
+    } else if (dt && !mt) {
+      const kind: SyncDiffKind = mDeleted ? 'deletion_mobile' : 'desktop_only';
+      const suggestedChoice: SyncMasterChoice =
+        mDeleted && mDelTs > dUpd ? 'mobile' : 'desktop';
+      items.push({
+        key: `task:${id}`,
+        domain: 'task',
+        id,
+        title: dt.title,
+        kind,
+        changedFields: [mDeleted ? 'Deleted on Mobile' : 'Only on Desktop'],
+        desktopUpdatedAt: dUpd,
+        mobileUpdatedAt: mDelTs,
+        suggestedChoice,
+        desktopTask: dt,
+        mobileTask: null,
+        desktopBlock: null,
+        mobileBlock: null,
+        desktopDeleted: false,
+        mobileDeleted: mDeleted,
+      });
+    } else if (!dt && mt) {
+      const kind: SyncDiffKind = dDeleted ? 'deletion_desktop' : 'mobile_only';
+      const suggestedChoice: SyncMasterChoice =
+        dDeleted && dDelTs > mUpd ? 'desktop' : 'mobile';
+      items.push({
+        key: `task:${id}`,
+        domain: 'task',
+        id,
+        title: mt.title,
+        kind,
+        changedFields: [dDeleted ? 'Deleted on Desktop' : 'Only on Mobile'],
+        desktopUpdatedAt: dDelTs,
+        mobileUpdatedAt: mUpd,
+        suggestedChoice,
+        desktopTask: null,
+        mobileTask: mt,
+        desktopBlock: null,
+        mobileBlock: null,
+        desktopDeleted: dDeleted,
+        mobileDeleted: false,
+      });
+    }
+  }
+
+  // 2. Compare Time Blocks
+  const dBlocks = new Map<string, SyncTimeBlockDto>(desktopPayload.timeBlocks.map((b) => [b.id, b]));
+  const mBlocks = new Map<string, SyncTimeBlockDto>(mobilePayload.timeBlocks.map((b) => [b.id, b]));
+  const allBlockIds = new Set<string>([
+    ...dBlocks.keys(),
+    ...mBlocks.keys(),
+    ...Object.keys(desktopPayload.deletedBlockIds),
+    ...Object.keys(mobilePayload.deletedBlockIds),
+  ]);
+
+  for (const id of allBlockIds) {
+    const dbItem = dBlocks.get(id) ?? null;
+    const mbItem = mBlocks.get(id) ?? null;
+    const dDelTs = desktopPayload.deletedBlockIds[id] ?? 0;
+    const mDelTs = mobilePayload.deletedBlockIds[id] ?? 0;
+    const dUpd = dbItem ? dbItem.updatedAtMillis || dbItem.createdAtMillis || 0 : 0;
+    const mUpd = mbItem ? mbItem.updatedAtMillis || mbItem.createdAtMillis || 0 : 0;
+    const dDeleted = !dbItem && dDelTs > 0;
+    const mDeleted = !mbItem && mDelTs > 0;
+
+    if (!dbItem && !mbItem) continue;
+
+    if (dbItem && mbItem) {
+      const changedFields = getBlockChangedFields(dbItem, mbItem);
+      if (changedFields.length === 0) continue;
+      items.push({
+        key: `block:${id}`,
+        domain: 'block',
+        id,
+        title: dbItem.title || mbItem.title,
+        kind: 'conflict',
+        changedFields,
+        desktopUpdatedAt: dUpd,
+        mobileUpdatedAt: mUpd,
+        suggestedChoice: mUpd > dUpd ? 'mobile' : 'desktop',
+        desktopTask: null,
+        mobileTask: null,
+        desktopBlock: dbItem,
+        mobileBlock: mbItem,
+        desktopDeleted: false,
+        mobileDeleted: false,
+      });
+    } else if (dbItem && !mbItem) {
+      const kind: SyncDiffKind = mDeleted ? 'deletion_mobile' : 'desktop_only';
+      const suggestedChoice: SyncMasterChoice =
+        mDeleted && mDelTs > dUpd ? 'mobile' : 'desktop';
+      items.push({
+        key: `block:${id}`,
+        domain: 'block',
+        id,
+        title: dbItem.title,
+        kind,
+        changedFields: [mDeleted ? 'Deleted on Mobile' : 'Only on Desktop'],
+        desktopUpdatedAt: dUpd,
+        mobileUpdatedAt: mDelTs,
+        suggestedChoice,
+        desktopTask: null,
+        mobileTask: null,
+        desktopBlock: dbItem,
+        mobileBlock: null,
+        desktopDeleted: false,
+        mobileDeleted: mDeleted,
+      });
+    } else if (!dbItem && mbItem) {
+      const kind: SyncDiffKind = dDeleted ? 'deletion_desktop' : 'mobile_only';
+      const suggestedChoice: SyncMasterChoice =
+        dDeleted && dDelTs > mUpd ? 'desktop' : 'mobile';
+      items.push({
+        key: `block:${id}`,
+        domain: 'block',
+        id,
+        title: mbItem.title,
+        kind,
+        changedFields: [dDeleted ? 'Deleted on Desktop' : 'Only on Mobile'],
+        desktopUpdatedAt: dDelTs,
+        mobileUpdatedAt: mUpd,
+        suggestedChoice,
+        desktopTask: null,
+        mobileTask: null,
+        desktopBlock: null,
+        mobileBlock: mbItem,
+        desktopDeleted: dDeleted,
+        mobileDeleted: false,
+      });
+    }
+  }
+
+  // Conflicts first, then newest activity first
+  items.sort((a, b) => {
+    const aRank = a.kind === 'conflict' ? 0 : 1;
+    const bRank = b.kind === 'conflict' ? 0 : 1;
+    if (aRank !== bRank) return aRank - bRank;
+    return Math.max(b.desktopUpdatedAt, b.mobileUpdatedAt) - Math.max(a.desktopUpdatedAt, a.mobileUpdatedAt);
+  });
+
+  const counts: SyncDiffCounts = {
+    total: items.length,
+    tasks: items.filter((i) => i.domain === 'task').length,
+    blocks: items.filter((i) => i.domain === 'block').length,
+    conflicts: items.filter((i) => i.kind === 'conflict').length,
+    desktopOnly: items.filter((i) => i.kind === 'desktop_only').length,
+    mobileOnly: items.filter((i) => i.kind === 'mobile_only').length,
+    deletions: items.filter(
+      (i) => i.kind === 'deletion_desktop' || i.kind === 'deletion_mobile',
+    ).length,
+  };
+
+  const autoMergedJournalCount =
+    journalPlan.upsertsFromRemote.length + journalPlan.deletesLocally.length;
+
+  return {
+    diffReport: {
+      items,
+      counts,
+      autoMergedJournalCount,
+    },
+    journalPlan,
+  };
+}
+
+export interface CommittedMasterResult {
+  mergedPayload: SyncPayloadDto;
+  desktopWins: number;
+  mobileWins: number;
+  journalAutoMerged: number;
+}
+
+export function commitMasterChoices(
+  desktopPayload: SyncPayloadDto,
+  mobilePayload: SyncPayloadDto,
+  decisions: Record<string, SyncMasterChoice>,
+  clientDevice = 'CadenceDesktopHost',
+): CommittedMasterResult {
+  const { diffReport, journalPlan } = buildSyncDiffReport(desktopPayload, mobilePayload);
+  const diffByKey = new Map<string, SyncDiffItem>(diffReport.items.map((i) => [i.key, i]));
+
+  const now = Date.now();
+  let desktopWins = 0;
+  let mobileWins = 0;
+
+  // Resolve Tasks
+  const dTasks = new Map<string, SyncTaskDto>(desktopPayload.tasks.map((t) => [t.id, t]));
+  const mTasks = new Map<string, SyncTaskDto>(mobilePayload.tasks.map((t) => [t.id, t]));
+  const allTaskIds = new Set<string>([
+    ...dTasks.keys(),
+    ...mTasks.keys(),
+    ...Object.keys(desktopPayload.deletedTaskIds),
+    ...Object.keys(mobilePayload.deletedTaskIds),
+  ]);
+
+  const resolvedTasks: SyncTaskDto[] = [];
+  const resolvedDeletedTaskIds: Record<string, number> = {};
+
+  for (const id of allTaskIds) {
+    const key = `task:${id}`;
+    const dt = dTasks.get(id) ?? null;
+    const mt = mTasks.get(id) ?? null;
+    const dDelTs = desktopPayload.deletedTaskIds[id] ?? 0;
+    const mDelTs = mobilePayload.deletedTaskIds[id] ?? 0;
+
+    if (!dt && !mt) {
+      const ts = Math.max(dDelTs, mDelTs);
+      if (ts > 0) resolvedDeletedTaskIds[id] = ts;
+      continue;
+    }
+
+    const diff = diffByKey.get(key);
+    if (!diff && dt) {
+      resolvedTasks.push(dt);
+      continue;
+    }
+
+    const choice: SyncMasterChoice = decisions[key] ?? diff?.suggestedChoice ?? 'desktop';
+    if (choice === 'desktop') desktopWins++;
+    else mobileWins++;
+
+    const chosenTask = choice === 'desktop' ? dt : mt;
+    const dUpd = dt ? dt.updatedAtMillis || dt.createdAtMillis || 0 : dDelTs;
+    const mUpd = mt ? mt.updatedAtMillis || mt.createdAtMillis || 0 : mDelTs;
+    // Stamp strictly newer than both sides so Android deterministically accepts the chosen master
+    const authoritativeTs = Math.max(now, dUpd + 1000, mUpd + 1000);
+
+    if (chosenTask) {
+      resolvedTasks.push({
+        ...chosenTask,
+        updatedAtMillis: authoritativeTs,
+      });
+    } else {
+      resolvedDeletedTaskIds[id] = authoritativeTs;
+    }
+  }
+
+  // Resolve Time Blocks
+  const dBlocks = new Map<string, SyncTimeBlockDto>(desktopPayload.timeBlocks.map((b) => [b.id, b]));
+  const mBlocks = new Map<string, SyncTimeBlockDto>(mobilePayload.timeBlocks.map((b) => [b.id, b]));
+  const allBlockIds = new Set<string>([
+    ...dBlocks.keys(),
+    ...mBlocks.keys(),
+    ...Object.keys(desktopPayload.deletedBlockIds),
+    ...Object.keys(mobilePayload.deletedBlockIds),
+  ]);
+
+  const resolvedBlocks: SyncTimeBlockDto[] = [];
+  const resolvedDeletedBlockIds: Record<string, number> = {};
+
+  for (const id of allBlockIds) {
+    const key = `block:${id}`;
+    const dbItem = dBlocks.get(id) ?? null;
+    const mbItem = mBlocks.get(id) ?? null;
+    const dDelTs = desktopPayload.deletedBlockIds[id] ?? 0;
+    const mDelTs = mobilePayload.deletedBlockIds[id] ?? 0;
+
+    if (!dbItem && !mbItem) {
+      const ts = Math.max(dDelTs, mDelTs);
+      if (ts > 0) resolvedDeletedBlockIds[id] = ts;
+      continue;
+    }
+
+    const diff = diffByKey.get(key);
+    if (!diff && dbItem) {
+      resolvedBlocks.push(dbItem);
+      continue;
+    }
+
+    const choice: SyncMasterChoice = decisions[key] ?? diff?.suggestedChoice ?? 'desktop';
+    if (choice === 'desktop') desktopWins++;
+    else mobileWins++;
+
+    const chosenBlock = choice === 'desktop' ? dbItem : mbItem;
+    const dUpd = dbItem ? dbItem.updatedAtMillis || dbItem.createdAtMillis || 0 : dDelTs;
+    const mUpd = mbItem ? mbItem.updatedAtMillis || mbItem.createdAtMillis || 0 : mDelTs;
+    const authoritativeTs = Math.max(now, dUpd + 1000, mUpd + 1000);
+
+    if (chosenBlock) {
+      resolvedBlocks.push({
+        ...chosenBlock,
+        updatedAtMillis: authoritativeTs,
+      });
+    } else {
+      resolvedDeletedBlockIds[id] = authoritativeTs;
+    }
+  }
+
+  return {
+    mergedPayload: {
+      protocolVersion: SYNC_PROTOCOL_VERSION,
+      clientDevice,
+      timestampMillis: now,
+      tasks: resolvedTasks,
+      timeBlocks: resolvedBlocks,
+      journalEntries: journalPlan.mergedItems,
+      deletedTaskIds: resolvedDeletedTaskIds,
+      deletedBlockIds: resolvedDeletedBlockIds,
+      deletedJournalIds: journalPlan.mergedTombstones,
+      appliedChanges: desktopWins + mobileWins + diffReport.autoMergedJournalCount,
+    },
+    desktopWins,
+    mobileWins,
+    journalAutoMerged: diffReport.autoMergedJournalCount,
+  };
+}
+

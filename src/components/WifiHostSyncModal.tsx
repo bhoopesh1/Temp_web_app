@@ -3,19 +3,21 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  History,
   Laptop,
+  Radar,
   RefreshCw,
+  RotateCcw,
   Smartphone,
   Wifi,
   X,
 } from 'lucide-react';
 import {
   generatePairingToken,
-  mergeSyncPayloads,
-  normalizeSyncPayload,
-  SYNC_PROTOCOL_VERSION,
   validateLocalPeerUrl,
+  type DiscoveredLanPhone,
   type LanHostStatusDto,
+  type PendingSyncSessionDto,
   type SyncPayloadDto,
 } from '../lib/lanSyncProtocol';
 import type { CadencePreferences } from '../types/cadence';
@@ -30,6 +32,7 @@ interface WifiHostSyncModalProps {
   onUpdatePreferences: (patch: Partial<CadencePreferences>) => void;
   buildLocalPayload: () => SyncPayloadDto;
   onApplyMergedPayload: (merged: SyncPayloadDto) => Promise<void>;
+  onOpenMasterReview: (session: PendingSyncSessionDto) => void;
   onRefreshHostStatus: () => Promise<void>;
   onNotifyBanner: (message: string) => void;
 }
@@ -61,7 +64,6 @@ async function readJsonSafe<T>(res: globalThis.Response): Promise<SafeJsonResult
 function normalizeAndroidLanInput(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  // Android LAN server uses plain http://; auto-correct https:// for private IPs
   if (/^https:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost)/i.test(trimmed)) {
     return `http://${trimmed.slice('https://'.length)}`;
   }
@@ -78,16 +80,20 @@ export function WifiHostSyncModal({
   onUpdatePreferences,
   buildLocalPayload,
   onApplyMergedPayload,
+  onOpenMasterReview,
   onRefreshHostStatus,
   onNotifyBanner,
 }: WifiHostSyncModalProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [customTokenInput, setCustomTokenInput] = useState('');
-  const [localFallbackToken, setLocalFallbackToken] = useState(() => generatePairingToken());
+  const [localFallbackToken, setLocalFallbackToken] = useState(() => generatePairingToken(6));
   const [phoneUrl, setPhoneUrl] = useState(preferences.wifiPhoneUrl);
+  const [discoveredPhones, setDiscoveredPhones] = useState<DiscoveredLanPhone[]>([]);
+  const [isScanningPhones, setIsScanningPhones] = useState(false);
   const [isCheckingPhone, setIsCheckingPhone] = useState(false);
   const [isSyncingPhone, setIsSyncingPhone] = useState(false);
   const [isUpdatingToken, setIsUpdatingToken] = useState(false);
+  const [isRestoringBackup, setIsRestoringBackup] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -103,7 +109,8 @@ export function WifiHostSyncModal({
   const isHttpsPage =
     typeof window !== 'undefined' && window.location.protocol === 'https:';
   const backendMissing = hostBackendAvailable === false;
-  const activePairingToken = hostStatus?.pairingToken ?? (backendMissing ? localFallbackToken : null);
+  const activePairingToken =
+    hostStatus?.pairingToken ?? (backendMissing ? localFallbackToken : null);
   const typedHttpsLan = /^https:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost)/i.test(
     phoneUrl.trim(),
   );
@@ -119,12 +126,54 @@ export function WifiHostSyncModal({
     }
   }
 
+  async function handleDiscoverPhones() {
+    setIsScanningPhones(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/v1/host/discover-phones', {
+        headers: { Accept: 'application/json' },
+      });
+      const parsed = await readJsonSafe<{
+        phones?: DiscoveredLanPhone[];
+        cloudHosted?: boolean;
+        error?: string;
+      }>(res);
+      if (parsed.kind !== 'json' || !parsed.ok) {
+        throw new Error('Auto-scan requires running the desktop backend locally on your PC.');
+      }
+      const list = parsed.data.phones ?? [];
+      setDiscoveredPhones(list);
+      if (list.length > 0) {
+        setPhoneUrl(list[0].url);
+        onUpdatePreferences({ wifiPhoneUrl: list[0].url });
+        setFeedback({
+          type: 'ok',
+          text: `Found ${list.length} Cadence Android device${list.length === 1 ? '' : 's'} on Wi-Fi (${list[0].url}).`,
+        });
+      } else {
+        setFeedback({
+          type: 'error',
+          text: parsed.data.cloudHosted
+            ? 'Cannot scan local Wi-Fi from a cloud preview. Start the desktop backend on your PC.'
+            : 'No Cadence Android server detected yet. Open Cadence on your phone so its Wi-Fi server is active, or type its URL below.',
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Wi-Fi scan failed.',
+      });
+    } finally {
+      setIsScanningPhones(false);
+    }
+  }
+
   async function handleRegenerateToken() {
     setIsUpdatingToken(true);
     setFeedback(null);
     try {
       if (backendMissing) {
-        setLocalFallbackToken(generatePairingToken());
+        setLocalFallbackToken(generatePairingToken(6));
         setFeedback({ type: 'ok', text: 'Generated new pairing key.' });
         return;
       }
@@ -134,17 +183,11 @@ export function WifiHostSyncModal({
         body: JSON.stringify({ regenerate: true }),
       });
       const parsed = await readJsonSafe<{ error?: string }>(res);
-      if (parsed.kind === 'html') {
-        setLocalFallbackToken(generatePairingToken());
-        throw new Error(
-          'Local Wi-Fi Host server (server.ts) is not running on this URL. Start the desktop server with "npm run dev" or "npm start".',
-        );
-      }
       if (parsed.kind !== 'json' || !parsed.ok) {
         throw new Error(
           parsed.kind === 'json' && parsed.data.error
             ? parsed.data.error
-            : 'Could not regenerate pairing key.',
+            : 'Could not update pairing key.',
         );
       }
       await onRefreshHostStatus();
@@ -162,40 +205,21 @@ export function WifiHostSyncModal({
   async function handleSetCustomToken(e: FormEvent) {
     e.preventDefault();
     const cleaned = customTokenInput.trim().toUpperCase();
-    if (cleaned.length < 6 || cleaned.length > 32) {
-      setFeedback({ type: 'error', text: 'Pairing key must be 6 to 32 characters.' });
+    if (cleaned.length < 4 || cleaned.length > 32) {
+      setFeedback({ type: 'error', text: 'Pairing key must be 4 to 32 characters.' });
       return;
     }
     setIsUpdatingToken(true);
     setFeedback(null);
     try {
-      if (backendMissing) {
-        setLocalFallbackToken(cleaned);
-        setCustomTokenInput('');
-        setFeedback({ type: 'ok', text: 'Pairing key set locally to match your mobile app.' });
-        return;
-      }
       const res = await fetch('/api/v1/host/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ token: cleaned }),
       });
       const parsed = await readJsonSafe<{ error?: string }>(res);
-      if (parsed.kind === 'html') {
-        setLocalFallbackToken(cleaned);
-        setCustomTokenInput('');
-        setFeedback({
-          type: 'ok',
-          text: 'Saved pairing key locally (note: Node host server is not running on this page).',
-        });
-        return;
-      }
       if (parsed.kind !== 'json' || !parsed.ok) {
-        throw new Error(
-          parsed.kind === 'json' && parsed.data.error
-            ? parsed.data.error
-            : 'Could not save custom pairing key.',
-        );
+        throw new Error('Could not save custom pairing key.');
       }
       setCustomTokenInput('');
       await onRefreshHostStatus();
@@ -210,52 +234,24 @@ export function WifiHostSyncModal({
     }
   }
 
+  async function handleToggleRequireMaster(nextVal: boolean) {
+    try {
+      await fetch('/api/v1/host/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ requireMasterEachTime: nextVal }),
+      });
+      await onRefreshHostStatus();
+    } catch {
+      // Ignore network errors
+    }
+  }
+
   function explainMissingBackendError(targetBaseUrl: string): string {
     if (isCloudRunUrl || isHttpsPage) {
-      return `Cannot reach ${targetBaseUrl} because this page is loaded over HTTPS without the local Node Wi-Fi Host server. Run the app locally on your PC ("npm run dev" or "npm run build && npm start") and open http://localhost:3000, or use Firebase Cloud Sync in Settings.`;
+      return `Cannot reach ${targetBaseUrl} because this page is loaded over HTTPS without the local Desktop Backend. Start the standalone desktop server on your PC (run start-desktop.bat / start-desktop.sh or "npm start") and open http://localhost:3000.`;
     }
-    return `Local Node Wi-Fi Host server (server.ts) is not running on this port, and direct browser requests to ${targetBaseUrl} were blocked. Start the app with "npm run dev" or "npm start" on your computer.`;
-  }
-
-  async function tryDirectHttpPhoneCheck(baseUrl: string) {
-    const res = await fetch(`${baseUrl}/api/v1/health`, {
-      signal: AbortSignal.timeout(4000),
-      headers: { Accept: 'application/json' },
-    });
-    const parsed = await readJsonSafe<Record<string, unknown>>(res);
-    if (parsed.kind !== 'json' || !parsed.ok) {
-      throw new Error(`Phone responded with HTTP ${res.status}`);
-    }
-    return parsed.data;
-  }
-
-  async function tryDirectHttpPhoneSync(baseUrl: string, token: string): Promise<SyncPayloadDto> {
-    const localPayload: SyncPayloadDto = {
-      ...buildLocalPayload(),
-      protocolVersion: SYNC_PROTOCOL_VERSION,
-      clientDevice: 'CadenceDesktop',
-      timestampMillis: Date.now(),
-    };
-    const res = await fetch(`${baseUrl}/api/v1/sync`, {
-      method: 'POST',
-      signal: AbortSignal.timeout(8000),
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-        'X-Cadence-Token': token,
-      },
-      body: JSON.stringify(localPayload),
-    });
-    if (res.status === 401) {
-      throw new Error('Pairing key rejected by mobile app (HTTP 401). Enter the mobile app key in Use Key.');
-    }
-    const parsed = await readJsonSafe<unknown>(res);
-    if (parsed.kind !== 'json' || !parsed.ok) {
-      throw new Error(`Mobile sync failed with HTTP ${res.status}.`);
-    }
-    const remote = normalizeSyncPayload(parsed.data);
-    return mergeSyncPayloads(localPayload, remote, 'CadenceDesktop').mergedPayload;
+    return `Desktop Backend server (server.ts) is not running on this port. Start it with "npm run dev" or "npm start".`;
   }
 
   async function handleTestPhone() {
@@ -274,28 +270,15 @@ export function WifiHostSyncModal({
         body: JSON.stringify({ phoneUrl: endpoint.baseUrl }),
       });
       const parsed = await readJsonSafe<{ ok?: boolean; endpoint?: string; error?: string }>(res);
-
       if (parsed.kind === 'html') {
-        if (isHttpsPage) {
-          throw new Error(explainMissingBackendError(endpoint.baseUrl));
-        }
-        try {
-          await tryDirectHttpPhoneCheck(endpoint.baseUrl);
-          setFeedback({
-            type: 'ok',
-            text: `Connected directly to Cadence Android at ${endpoint.baseUrl}.`,
-          });
-          return;
-        } catch {
-          throw new Error(explainMissingBackendError(endpoint.baseUrl));
-        }
+        throw new Error(explainMissingBackendError(endpoint.baseUrl));
       }
-
-      if (parsed.kind !== 'json') {
-        throw new Error('Unexpected response from Wi-Fi Host server.');
-      }
-      if (!parsed.ok) {
-        throw new Error(parsed.data.error || 'Could not reach Android app.');
+      if (parsed.kind !== 'json' || !parsed.ok) {
+        throw new Error(
+          parsed.kind === 'json' && parsed.data.error
+            ? parsed.data.error
+            : 'Could not reach Android app.',
+        );
       }
       setFeedback({
         type: 'ok',
@@ -311,18 +294,18 @@ export function WifiHostSyncModal({
     }
   }
 
-  async function handleSyncWithPhone() {
-    const normalizedInput = normalizeAndroidLanInput(phoneUrl);
-    if (!normalizedInput || isSyncingPhone) return;
-    if (normalizedInput !== phoneUrl) setPhoneUrl(normalizedInput);
-    onUpdatePreferences({ wifiPhoneUrl: normalizedInput });
+  async function handleStartEasySync(overrideUrl?: string) {
+    const targetInput = normalizeAndroidLanInput(overrideUrl ?? phoneUrl);
+    if (!targetInput || isSyncingPhone) return;
+    if (targetInput !== phoneUrl) setPhoneUrl(targetInput);
+    onUpdatePreferences({ wifiPhoneUrl: targetInput });
     setIsSyncingPhone(true);
     setFeedback(null);
 
     try {
-      const endpoint = validateLocalPeerUrl(normalizedInput);
+      const endpoint = validateLocalPeerUrl(targetInput);
       const tokenToUse = activePairingToken ?? '';
-      const res = await fetch('/api/v1/host/sync-with-phone', {
+      const res = await fetch('/api/v1/host/prepare-sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
@@ -332,40 +315,43 @@ export function WifiHostSyncModal({
         }),
       });
       const parsed = await readJsonSafe<{
+        outcome?: 'synced' | 'review_required';
+        session?: PendingSyncSessionDto;
+        diffReport?: { autoMergedJournalCount?: number };
         payload?: SyncPayloadDto;
-        status?: LanHostStatusDto;
         error?: string;
       }>(res);
 
-      let mergedPayload: SyncPayloadDto;
       if (parsed.kind === 'html') {
-        if (isHttpsPage) {
-          throw new Error(explainMissingBackendError(endpoint.baseUrl));
-        }
-        try {
-          mergedPayload = await tryDirectHttpPhoneSync(endpoint.baseUrl, tokenToUse);
-        } catch (directErr) {
-          throw new Error(
-            directErr instanceof Error && directErr.message.includes('HTTP 401')
-              ? directErr.message
-              : explainMissingBackendError(endpoint.baseUrl),
-          );
-        }
-      } else if (parsed.kind !== 'json') {
-        throw new Error('Unexpected non-JSON response from Wi-Fi Host server.');
-      } else if (!parsed.ok || !parsed.data.payload) {
-        throw new Error(parsed.data.error || 'Wi-Fi sync failed.');
-      } else {
-        mergedPayload = parsed.data.payload;
+        throw new Error(explainMissingBackendError(endpoint.baseUrl));
+      }
+      if (parsed.kind !== 'json' || !parsed.ok) {
+        throw new Error(
+          parsed.kind === 'json' && parsed.data.error
+            ? parsed.data.error
+            : 'Wi-Fi sync failed.',
+        );
       }
 
-      await onApplyMergedPayload(mergedPayload);
+      if (parsed.data.payload) {
+        await onApplyMergedPayload(parsed.data.payload);
+      }
       await onRefreshHostStatus();
-      setFeedback({
-        type: 'ok',
-        text: `Synced ${mergedPayload.tasks.length} tasks, ${mergedPayload.timeBlocks.length} blocks & ${mergedPayload.journalEntries.length} journal entries.`,
-      });
-      onNotifyBanner('Wi-Fi sync with Android completed');
+
+      if (parsed.data.outcome === 'review_required' && parsed.data.session) {
+        // Close setup drawer and pop open the dedicated Master Review Window!
+        onClose();
+        onOpenMasterReview(parsed.data.session);
+        return;
+      }
+
+      const journalCount = parsed.data.diffReport?.autoMergedJournalCount ?? 0;
+      const msg =
+        journalCount > 0
+          ? `Already in sync · ${journalCount} journal change${journalCount === 1 ? '' : 's'} merged automatically.`
+          : 'Desktop & Android are already 100% in sync!';
+      setFeedback({ type: 'ok', text: msg });
+      onNotifyBanner(msg);
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -373,6 +359,37 @@ export function WifiHostSyncModal({
       });
     } finally {
       setIsSyncingPhone(false);
+    }
+  }
+
+  async function handleRestoreBackup(fileName: string) {
+    setIsRestoringBackup(fileName);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/v1/host/restore-backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ fileName }),
+      });
+      const parsed = await readJsonSafe<{ payload?: SyncPayloadDto; error?: string }>(res);
+      if (parsed.kind !== 'json' || !parsed.ok || !parsed.data.payload) {
+        throw new Error(
+          parsed.kind === 'json' && parsed.data.error
+            ? parsed.data.error
+            : 'Failed restoring backup.',
+        );
+      }
+      await onApplyMergedPayload(parsed.data.payload);
+      await onRefreshHostStatus();
+      setFeedback({ type: 'ok', text: `Restored snapshot ${fileName}` });
+      onNotifyBanner('Restored pre-sync backup snapshot');
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Restore failed.',
+      });
+    } finally {
+      setIsRestoringBackup(null);
     }
   }
 
@@ -386,9 +403,9 @@ export function WifiHostSyncModal({
       : 'No mobile sync recorded yet';
 
   const statusBadgeText = backendMissing
-    ? 'Host Server Offline'
+    ? 'Backend Not Running'
     : wsConnected
-      ? 'Live WebSocket Ready'
+      ? 'Desktop Backend Ready'
       : 'Connecting...';
 
   return (
@@ -396,7 +413,7 @@ export function WifiHostSyncModal({
       role="dialog"
       aria-modal="true"
       aria-label="Wi-Fi Host & Mobile Sync"
-      className="fixed inset-0 z-50 bg-[#1A1D24]/40 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[#1A1D24]/45 flex items-center justify-center p-4"
     >
       <div className="w-full max-w-2xl bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-4 pb-3 border-b border-[#E7ECF3] dark:border-[#272C38]">
@@ -406,10 +423,10 @@ export function WifiHostSyncModal({
             </div>
             <div>
               <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                Local Wi-Fi Host &amp; Mobile Sync
+                Desktop Sync &amp; Mobile Connection
               </h2>
               <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                This computer acts as the Cadence Wi-Fi / Hotspot Host for your Android app
+                Auto-find your phone, review Task/Block master side by side, and auto-sync Journal
               </p>
             </div>
           </div>
@@ -437,72 +454,154 @@ export function WifiHostSyncModal({
         )}
 
         {(backendMissing || hostStatus?.isCloudHosted || isCloudRunUrl) && (
-          <div className="px-4 py-3 rounded-xl text-xs bg-[#FEF3C7]/70 dark:bg-[#4B3309]/50 border border-[#D97706]/40 text-[#92400E] dark:text-[#FBBF24] space-y-1.5">
+          <div className="px-4 py-3 rounded-xl text-xs bg-[#FEF3C7]/70 dark:bg-[#4B3309]/50 border border-[#D97706]/40 text-[#92400E] dark:text-[#FBBF24] space-y-1">
             <div className="flex items-center gap-2 font-semibold">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>
                 {backendMissing
-                  ? 'Local Wi-Fi Host Backend Not Detected'
-                  : 'Cloud Preview Active — Run Locally for Wi-Fi Sync'}
+                  ? 'Standalone Desktop Backend Offline'
+                  : 'Cloud Preview — Deploy Locally on PC for Wi-Fi Sync'}
               </span>
             </div>
             <p className="leading-relaxed">
               {backendMissing
-                ? 'This window is being served without the Cadence Node server (server.ts), so /api/v1/* endpoints returned HTML instead of JSON. Start the app on your PC with "npm run dev" or "npm run build && npm start" and open http://localhost:3000.'
-                : 'This preview is running on a cloud server (run.app), so it cannot reach 192.168.137.x on your local Wi-Fi. Download and run the project on your PC for Wi-Fi Sync, or switch to Firebase Cloud Sync in Settings.'}
+                ? 'Start the desktop server using start-desktop.bat (Windows) or "npm start", then open http://localhost:3000.'
+                : 'Wi-Fi sync requires running the standalone backend on your Windows/Mac PC (port 8765 & 3000). Download the project and run start-desktop.bat / start-desktop.sh.'}
             </p>
           </div>
         )}
 
-        {/* Step 1: Host Server Status & LAN URLs */}
+        {/* Quick 1-Click Sync & Phone Auto-Discovery */}
+        <section className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+              <Smartphone className="w-4 h-4 text-[#149E73]" />
+              <span>Easiest 1-Click Sync With Android</span>
+            </div>
+            <button
+              type="button"
+              disabled={isScanningPhones || backendMissing}
+              onClick={() => void handleDiscoverPhones()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#4772FA] hover:bg-[#3860DF] disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Radar className={`w-3.5 h-3.5 ${isScanningPhones ? 'animate-spin' : ''}`} />
+              <span>{isScanningPhones ? 'Scanning Wi-Fi...' : 'Auto-Find Phone'}</span>
+            </button>
+          </div>
+
+          {discoveredPhones.length > 0 && (
+            <div className="space-y-1.5">
+              {discoveredPhones.map((phone) => (
+                <div
+                  key={phone.url}
+                  className="bg-white dark:bg-[#1C2029] border border-[#149E73]/40 rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                      Cadence Android Found
+                    </p>
+                    <p className="font-mono text-[#149E73] dark:text-[#34D399]">{phone.url}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSyncingPhone}
+                    onClick={() => void handleStartEasySync(phone.url)}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#149E73] hover:bg-[#0F835F] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Connect &amp; Sync
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={phoneUrl}
+              onChange={(e) => setPhoneUrl(e.target.value)}
+              placeholder="http://192.168.137.15:8765"
+              className="flex-1 min-w-[200px] text-xs font-mono bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8]"
+            />
+            <button
+              type="button"
+              disabled={!phoneUrl.trim() || isCheckingPhone}
+              onClick={() => void handleTestPhone()}
+              className="px-3 py-2 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isCheckingPhone ? 'Testing...' : 'Test'}
+            </button>
+            <button
+              type="button"
+              disabled={!phoneUrl.trim() || isSyncingPhone}
+              onClick={() => void handleStartEasySync()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#149E73] hover:bg-[#0F835F] disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingPhone ? 'animate-spin' : ''}`} />
+              <span>{isSyncingPhone ? 'Comparing...' : 'Sync & Choose Master'}</span>
+            </button>
+          </div>
+
+          {typedHttpsLan && (
+            <p className="text-[11px] text-[#92400E] dark:text-[#FBBF24]">
+              Note: Cadence Android uses plain <span className="font-mono">http://</span> — will be
+              auto-corrected to <span className="font-mono">http://</span> when syncing.
+            </p>
+          )}
+
+          <label className="flex items-center justify-between text-xs pt-1 cursor-pointer">
+            <span className="text-[#5E6678] dark:text-[#A2ABB9]">
+              Always open separate Master Review window when Tasks or Blocks differ (Journal auto-merges)
+            </span>
+            <input
+              type="checkbox"
+              checked={hostStatus?.requireMasterEachTime ?? true}
+              onChange={(e) => void handleToggleRequireMaster(e.target.checked)}
+              className="w-4 h-4 accent-[#4772FA]"
+            />
+          </label>
+        </section>
+
+        {/* Desktop Host URL & Pairing Key */}
         <section className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
               <Laptop className="w-4 h-4 text-[#4772FA]" />
-              <span>1. Connect Mobile to This Wi-Fi Host</span>
+              <span>Desktop Backend Host Info (Enter in Android)</span>
             </div>
             <span
-              className={`text-[11px] font-medium px-2.5 py-0.5 rounded-md ${
+              className={`text-[11px] font-medium ${
                 backendMissing
-                  ? 'bg-[#FDE8E9] dark:bg-[#561B21] text-[#E13B44] dark:text-[#FF6B72]'
+                  ? 'text-[#E13B44] dark:text-[#FF6B72]'
                   : wsConnected
-                    ? 'bg-[#DDF5EC] dark:bg-[#0D4D3A] text-[#0A4D38] dark:text-[#C4FAEA]'
-                    : 'bg-[#FEF3C7] dark:bg-[#4B3309] text-[#92400E] dark:text-[#FBBF24]'
+                    ? 'text-[#149E73] dark:text-[#34D399]'
+                    : 'text-[#D97706]'
               }`}
             >
               {statusBadgeText}
             </span>
           </div>
 
-          <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed">
-            Connect your Android phone to the same Wi-Fi or turn on{' '}
-            <strong className="text-[#1A1D24] dark:text-[#F2F4F8]">Windows Mobile Hotspot</strong>.
-            In Cadence Mobile &rarr;{' '}
-            <strong className="text-[#1A1D24] dark:text-[#F2F4F8]">
-              Settings &rarr; Local Wi-Fi &amp; Desktop Sync
-            </strong>
-            , enter one of the Host URLs and the Pairing Key below:
-          </p>
-
           <div className="space-y-2">
             {hostStatus?.interfaces && hostStatus.interfaces.length > 0 ? (
               hostStatus.interfaces.map((iface) => (
                 <div
                   key={`${iface.name}-${iface.address}`}
-                  className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                  className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-3.5 py-2 flex items-center justify-between gap-3 text-xs"
                 >
                   <div className="min-w-0">
-                    <p className="font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate">
-                      {iface.isHotspot ? 'Hotspot Host (Recommended)' : iface.name}
-                    </p>
-                    <p className="font-mono text-[#4772FA] dark:text-[#6C92FF] truncate">
+                    <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                      {iface.isHotspot ? 'Hotspot Host' : iface.name}
+                    </span>
+                    <span aria-hidden="true" className="mx-1.5 text-[#5E6678]">·</span>
+                    <span className="font-mono text-[#4772FA] dark:text-[#6C92FF]">
                       {iface.lanUrl}
-                    </p>
+                    </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => copyText(iface.lanUrl, `url-${iface.address}`)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium shrink-0 cursor-pointer"
                   >
                     {copiedKey === `url-${iface.address}` ? (
                       <>
@@ -512,21 +611,22 @@ export function WifiHostSyncModal({
                     ) : (
                       <>
                         <Copy className="w-3 h-3" />
-                        <span>Copy URL</span>
+                        <span>Copy</span>
                       </>
                     )}
                   </button>
                 </div>
               ))
             ) : (
-              <div className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+              <div className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-3.5 py-2 flex items-center justify-between gap-3 text-xs">
                 <div>
-                  <p className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-                    Default Windows Hotspot Host URL
-                  </p>
-                  <p className="font-mono text-[#4772FA] dark:text-[#6C92FF]">
+                  <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                    Hotspot Default
+                  </span>
+                  <span aria-hidden="true" className="mx-1.5 text-[#5E6678]">·</span>
+                  <span className="font-mono text-[#4772FA] dark:text-[#6C92FF]">
                     {hostStatus?.suggestedHotspotUrl ?? 'http://192.168.137.1:8765'}
-                  </p>
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -546,7 +646,7 @@ export function WifiHostSyncModal({
           </div>
 
           {/* Pairing Token */}
-          <div className="pt-2 space-y-2">
+          <div className="pt-1 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">Shared Pairing Key</p>
@@ -562,7 +662,7 @@ export function WifiHostSyncModal({
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium disabled:opacity-40 cursor-pointer"
                 >
                   <Copy className="w-3 h-3" />
-                  <span>{copiedKey === 'token' ? 'Copied' : 'Copy Key'}</span>
+                  <span>{copiedKey === 'token' ? 'Copied' : 'Copy'}</span>
                 </button>
                 <button
                   type="button"
@@ -582,12 +682,12 @@ export function WifiHostSyncModal({
                 value={customTokenInput}
                 maxLength={32}
                 onChange={(e) => setCustomTokenInput(e.target.value.toUpperCase())}
-                placeholder="Or enter mobile app's pairing key (6–32 chars)"
+                placeholder="Or enter Android key (4–32 chars)"
                 className="flex-1 text-xs font-mono bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-3 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8]"
               />
               <button
                 type="submit"
-                disabled={customTokenInput.trim().length < 6 || isUpdatingToken}
+                disabled={customTokenInput.trim().length < 4 || isUpdatingToken}
                 className="px-3 py-1.5 rounded-lg bg-[#4772FA] disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
               >
                 Use Key
@@ -596,71 +696,54 @@ export function WifiHostSyncModal({
           </div>
         </section>
 
-        {/* Step 2: Push / Pull Sync to Mobile Phone IP */}
-        <section className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-4 space-y-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-            <Smartphone className="w-4 h-4 text-[#149E73]" />
-            <span>2. Push or Pull Directly With Phone (Optional)</span>
-          </div>
-          <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-            You can tap <strong>Sync Now</strong> on Android to sync into this host automatically,
-            or enter your phone&apos;s server URL (always{' '}
-            <span className="font-mono">http://</span>, e.g.{' '}
-            <span className="font-mono">http://192.168.137.15:8765</span>):
-          </p>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={phoneUrl}
-              onChange={(e) => setPhoneUrl(e.target.value)}
-              placeholder="http://192.168.137.15:8765"
-              className="flex-1 min-w-[200px] text-xs font-mono bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8]"
-            />
-            <button
-              type="button"
-              disabled={!phoneUrl.trim() || isCheckingPhone}
-              onClick={() => void handleTestPhone()}
-              className="px-3 py-2 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium disabled:opacity-40 cursor-pointer"
-            >
-              {isCheckingPhone ? 'Testing...' : 'Test Phone'}
-            </button>
-            <button
-              type="button"
-              disabled={!phoneUrl.trim() || isSyncingPhone}
-              onClick={() => void handleSyncWithPhone()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#149E73] hover:bg-[#0F835F] disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingPhone ? 'animate-spin' : ''}`} />
-              <span>{isSyncingPhone ? 'Syncing...' : 'Sync Now'}</span>
-            </button>
-          </div>
-
-          {typedHttpsLan && (
-            <p className="text-[11px] text-[#92400E] dark:text-[#FBBF24]">
-              Note: Cadence Android uses plain <span className="font-mono">http://</span> (not{' '}
-              <span className="font-mono">https://</span>). It will be converted to{' '}
-              <span className="font-mono">http://</span> automatically when syncing.
-            </p>
-          )}
-
-          <label className="flex items-center justify-between text-xs pt-1 cursor-pointer">
-            <span className="text-[#5E6678] dark:text-[#A2ABB9]">
-              Keep Wi-Fi Host snapshot automatically updated as you edit tasks &amp; blocks
-            </span>
-            <input
-              type="checkbox"
-              checked={preferences.wifiAutoSync}
-              onChange={(e) => onUpdatePreferences({ wifiAutoSync: e.target.checked })}
-              className="w-4 h-4 accent-[#149E73]"
-            />
-          </label>
-        </section>
+        {/* Recent Sync History & Rollback Backups */}
+        {hostStatus?.syncHistory && hostStatus.syncHistory.length > 0 && (
+          <section className="space-y-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+              <History className="w-3.5 h-3.5 text-[#5E6678]" />
+              <span>Recent Sync History &amp; Pre-Sync Backups</span>
+            </div>
+            <div className="border border-[#E7ECF3] dark:border-[#272C38] rounded-xl divide-y divide-[#E7ECF3] dark:divide-[#272C38] bg-[#F6F7FB] dark:bg-[#181B22]">
+              {hostStatus.syncHistory.slice(0, 4).map((entry) => (
+                <div
+                  key={entry.id}
+                  className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
+                      {new Date(entry.timestampMillis).toLocaleTimeString('en-US', {
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                    <span aria-hidden="true" className="mx-1.5 text-[#5E6678]">·</span>
+                    <span className="text-[#1A1D24] dark:text-[#F2F4F8]">{entry.summary}</span>
+                  </div>
+                  {entry.backupFile && (
+                    <button
+                      type="button"
+                      disabled={isRestoringBackup === entry.backupFile}
+                      onClick={() => void handleRestoreBackup(entry.backupFile!)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4772FA] dark:text-[#6C92FF] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>
+                        {isRestoringBackup === entry.backupFile ? 'Restoring...' : 'Restore Pre-Sync'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9] pt-1">
           <span>Last sync: {lastSyncFormatted}</span>
-          {hostStatus?.lastSyncSummary && (
-            <span className="font-mono">{hostStatus.lastSyncSummary}</span>
+          {hostStatus?.storageFilePath && (
+            <span className="font-mono truncate max-w-xs" title={hostStatus.storageFilePath}>
+              DB: {hostStatus.storageFilePath}
+            </span>
           )}
         </div>
       </div>

@@ -40,6 +40,8 @@ import {
 import {
   mergeSyncPayloads,
   type LanHostStatusDto,
+  type PendingSyncSessionDto,
+  type SyncMasterChoice,
   type SyncPayloadDto,
 } from './lib/lanSyncProtocol';
 import {
@@ -95,6 +97,11 @@ const SettingsView = lazy(() =>
 );
 const WifiHostSyncModal = lazy(() =>
   import('./components/WifiHostSyncModal').then((m) => ({ default: m.WifiHostSyncModal })),
+);
+const SyncMasterReviewWindow = lazy(() =>
+  import('./components/SyncMasterReviewWindow').then((m) => ({
+    default: m.SyncMasterReviewWindow,
+  })),
 );
 
 const TAB_TITLES: Record<CadenceTab, { title: string; subtitle: string }> = {
@@ -220,11 +227,16 @@ function CadenceWorkspace() {
   // Desktop Local File Link (File System Access API)
   const [linkedDesktopFile, setLinkedDesktopFile] = useState<DesktopLinkedFileHandle | null>(null);
 
-  // Wi-Fi Host Sync state
+  // Wi-Fi Host Sync & Master Review Window state
   const [wifiModalOpen, setWifiModalOpen] = useState(false);
   const [hostStatus, setHostStatus] = useState<LanHostStatusDto | null>(null);
   const [hostBackendAvailable, setHostBackendAvailable] = useState<boolean | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
+  const [activeReviewSession, setActiveReviewSession] =
+    useState<PendingSyncSessionDto | null>(null);
+  const [isCommittingReview, setIsCommittingReview] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [isQuickSyncing, setIsQuickSyncing] = useState(false);
 
   const [preferences, setPreferences] = useState<CadencePreferences>(initialBoot.preferences);
 
@@ -446,6 +458,45 @@ function CadenceWorkspace() {
     return toSyncPayload(cur.tasks, cur.blocks, cur.journalEntries, cur.tombstones);
   }, []);
 
+  const applyAuthoritativePayload = useCallback(
+    async (resolvedPayload: SyncPayloadDto) => {
+      if (!workspaceScopeKey) return;
+      const cur = latestDataRef.current;
+      const nextTombstones: TombstoneMapSnapshot = {
+        deletedTasks: resolvedPayload.deletedTaskIds ?? {},
+        deletedBlocks: resolvedPayload.deletedBlockIds ?? {},
+        deletedJournalEntries: resolvedPayload.deletedJournalIds ?? {},
+      };
+
+      isApplyingRemoteSyncRef.current = true;
+      try {
+        setTombstones(nextTombstones);
+        saveTombstones(workspaceScopeKey, nextTombstones);
+
+        if (isLocalMode) {
+          const nextLocal = fromSyncPayload(resolvedPayload, 'guest');
+          setTasks(nextLocal.tasks);
+          setBlocks(nextLocal.timeBlocks);
+          setJournalEntries(nextLocal.journalEntries);
+          saveLocalWorkspaceData(nextLocal);
+        } else if (user) {
+          await applyMergedLanPayloadToFirestore(
+            user.uid,
+            cur.tasks,
+            cur.blocks,
+            cur.journalEntries,
+            resolvedPayload,
+          );
+        }
+      } finally {
+        setTimeout(() => {
+          isApplyingRemoteSyncRef.current = false;
+        }, 120);
+      }
+    },
+    [workspaceScopeKey, isLocalMode, user],
+  );
+
   const applyMergedPayload = useCallback(
     async (incomingPayload: SyncPayloadDto) => {
       if (!workspaceScopeKey) return;
@@ -457,39 +508,9 @@ function CadenceWorkspace() {
         cur.tombstones,
       );
       const mergeResult = mergeSyncPayloads(localPayload, incomingPayload, 'CadenceWebHost');
-      const nextTombstones: TombstoneMapSnapshot = {
-        deletedTasks: mergeResult.mergedPayload.deletedTaskIds,
-        deletedBlocks: mergeResult.mergedPayload.deletedBlockIds,
-        deletedJournalEntries: mergeResult.mergedPayload.deletedJournalIds,
-      };
-
-      isApplyingRemoteSyncRef.current = true;
-      try {
-        setTombstones(nextTombstones);
-        saveTombstones(workspaceScopeKey, nextTombstones);
-
-        if (isLocalMode) {
-          const nextLocal = fromSyncPayload(mergeResult.mergedPayload, 'guest');
-          setTasks(nextLocal.tasks);
-          setBlocks(nextLocal.timeBlocks);
-          setJournalEntries(nextLocal.journalEntries);
-          saveLocalWorkspaceData(nextLocal);
-        } else if (user) {
-          await applyMergedLanPayloadToFirestore(
-            user.uid,
-            cur.tasks,
-            cur.blocks,
-            cur.journalEntries,
-            mergeResult.mergedPayload,
-          );
-        }
-      } finally {
-        setTimeout(() => {
-          isApplyingRemoteSyncRef.current = false;
-        }, 120);
-      }
+      await applyAuthoritativePayload(mergeResult.mergedPayload);
     },
-    [workspaceScopeKey, isLocalMode, user],
+    [workspaceScopeKey, applyAuthoritativePayload],
   );
 
   const refreshHostStatus = useCallback(async () => {
@@ -543,6 +564,7 @@ function CadenceWorkspace() {
             lastSyncSummary?: string;
             status?: LanHostStatusDto;
             payload?: SyncPayloadDto;
+            session?: PendingSyncSessionDto;
           };
 
           if (msg.status) {
@@ -561,6 +583,20 @@ function CadenceWorkspace() {
             } else {
               hasSyncedHostInitRef.current = true;
             }
+            if (msg.session) {
+              setReviewError(null);
+              setActiveReviewSession(msg.session);
+            }
+          } else if (msg.type === 'host:pending-review' && msg.session) {
+            if (msg.payload) {
+              // Apply auto-merged journal updates immediately while Tasks/Blocks await user decision
+              void applyMergedPayload(msg.payload);
+            }
+            setReviewError(null);
+            setActiveReviewSession(msg.session);
+            setToast({ message: `Mobile sync ready for review from ${msg.session.peerLabel}` });
+          } else if (msg.type === 'host:pending-cleared') {
+            setActiveReviewSession(null);
           } else if (msg.type === 'host:sync' && msg.payload) {
             if (msg.lastSyncAtMillis !== undefined || msg.lastSyncSummary !== undefined) {
               setHostStatus((prev) =>
@@ -573,9 +609,13 @@ function CadenceWorkspace() {
                   : prev,
               );
             }
-            if (msg.source !== 'WebBrowser') {
+            if (msg.source === 'MasterCommit' || msg.source === 'BackupRestore') {
+              void applyAuthoritativePayload(msg.payload);
+            } else if (msg.source !== 'WebBrowser') {
               void applyMergedPayload(msg.payload);
-              setToast({ message: `Synced live from ${msg.source || 'Mobile'} over Wi-Fi` });
+              if (msg.source !== 'JournalAutoSync') {
+                setToast({ message: `Synced live from ${msg.source || 'Mobile'} over Wi-Fi` });
+              }
             }
           }
         } catch {
@@ -602,7 +642,13 @@ function CadenceWorkspace() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [workspaceScopeKey, isDataLoading, applyMergedPayload, refreshHostStatus]);
+  }, [
+    workspaceScopeKey,
+    isDataLoading,
+    applyMergedPayload,
+    applyAuthoritativePayload,
+    refreshHostStatus,
+  ]);
 
   // Push local workspace changes to the desktop disk file / Wi-Fi Host endpoint
   useEffect(() => {
@@ -941,6 +987,116 @@ function CadenceWorkspace() {
   const handleClearPrefillJournalDayKey = useCallback(() => {
     setPrefillJournalDayKey(null);
   }, []);
+
+  async function handleQuickSyncFromHeader() {
+    if (activeReviewSession) {
+      setReviewError(null);
+      return;
+    }
+    const targetUrl = preferences.wifiPhoneUrl.trim();
+    if (!targetUrl || !hostBackendAvailable) {
+      setWifiModalOpen(true);
+      return;
+    }
+    setIsQuickSyncing(true);
+    try {
+      const res = await fetch('/api/v1/host/prepare-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          phoneUrl: targetUrl,
+          pairingToken: hostStatus?.pairingToken ?? '',
+          localPayload: buildCurrentSyncPayload(),
+        }),
+      });
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('application/json')) {
+        setWifiModalOpen(true);
+        return;
+      }
+      const data = (await res.json()) as {
+        outcome?: 'synced' | 'review_required';
+        session?: PendingSyncSessionDto;
+        diffReport?: { autoMergedJournalCount?: number };
+        payload?: SyncPayloadDto;
+        error?: string;
+      };
+      if (!res.ok) {
+        setToast({ message: data.error || 'Could not reach phone — opening Wi-Fi setup' });
+        setWifiModalOpen(true);
+        return;
+      }
+      if (data.payload) {
+        await applyAuthoritativePayload(data.payload);
+      }
+      await refreshHostStatus();
+      if (data.outcome === 'review_required' && data.session) {
+        setReviewError(null);
+        setActiveReviewSession(data.session);
+      } else {
+        const jc = data.diffReport?.autoMergedJournalCount ?? 0;
+        setToast({
+          message:
+            jc > 0
+              ? `Synced · ${jc} journal change${jc === 1 ? '' : 's'} merged automatically`
+              : 'Desktop & Android are already in sync',
+        });
+      }
+    } catch {
+      setWifiModalOpen(true);
+    } finally {
+      setIsQuickSyncing(false);
+    }
+  }
+
+  async function handleCommitMasterReview(
+    sessionId: string,
+    decisions: Record<string, SyncMasterChoice>,
+  ) {
+    setIsCommittingReview(true);
+    setReviewError(null);
+    try {
+      const res = await fetch('/api/v1/host/commit-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          sessionId,
+          decisions,
+          phoneUrl: activeReviewSession?.phoneUrl || preferences.wifiPhoneUrl,
+          pairingToken: hostStatus?.pairingToken ?? '',
+        }),
+      });
+      const data = (await res.json()) as {
+        payload?: SyncPayloadDto;
+        summary?: string;
+        warning?: string | null;
+        error?: string;
+      };
+      if (!res.ok || !data.payload) {
+        throw new Error(data.error || 'Failed saving master decisions.');
+      }
+      await applyAuthoritativePayload(data.payload);
+      await refreshHostStatus();
+      setActiveReviewSession(null);
+      setToast({
+        message: data.warning || `Synced cleanly (${data.summary ?? 'master applied'})`,
+      });
+    } catch (err) {
+      setReviewError(err instanceof Error ? err.message : 'Failed committing sync choices.');
+    } finally {
+      setIsCommittingReview(false);
+    }
+  }
+
+  async function handleDismissMasterReview() {
+    setActiveReviewSession(null);
+    setReviewError(null);
+    try {
+      await fetch('/api/v1/host/dismiss-sync', { method: 'POST' });
+    } catch {
+      // Ignore network errors on dismiss
+    }
+  }
 
   // =====================================
   // TASK OPERATIONS (Local or Cloud)
@@ -1613,24 +1769,36 @@ function CadenceWorkspace() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="hidden sm:flex items-center gap-2 text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9] whitespace-nowrap">
+          <div className="flex items-center gap-2.5">
+            <div className="hidden lg:flex items-center gap-2 text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9] whitespace-nowrap mr-1">
               <span>{activeTasksCount} active</span>
               <span aria-hidden="true">·</span>
               <span>{todayBlocksCount} blocks today</span>
             </div>
 
+            {preferences.wifiPhoneUrl.trim() && (
+              <button
+                type="button"
+                disabled={isQuickSyncing}
+                onClick={() => void handleQuickSyncFromHeader()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#149E73] hover:bg-[#0F835F] disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Wifi className={`w-3.5 h-3.5 ${isQuickSyncing ? 'animate-pulse' : ''}`} />
+                <span>{isQuickSyncing ? 'Syncing...' : 'Sync Phone'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setWifiModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Wifi
                 className={`w-3.5 h-3.5 ${
                   wsConnected ? 'text-[#149E73]' : 'text-[#D97706]'
                 }`}
               />
-              <span>Wi-Fi Sync</span>
+              <span>Wi-Fi Setup</span>
             </button>
           </div>
         </header>
@@ -1802,9 +1970,26 @@ function CadenceWorkspace() {
             preferences={preferences}
             onUpdatePreferences={handleUpdatePreferences}
             buildLocalPayload={buildCurrentSyncPayload}
-            onApplyMergedPayload={applyMergedPayload}
+            onApplyMergedPayload={applyAuthoritativePayload}
+            onOpenMasterReview={(session) => {
+              setReviewError(null);
+              setActiveReviewSession(session);
+            }}
             onRefreshHostStatus={refreshHostStatus}
             onNotifyBanner={(message) => setToast({ message })}
+          />
+        </Suspense>
+      )}
+
+      {/* Separate Master Selection Review Window (opens whenever Tasks/Blocks differ) */}
+      {activeReviewSession && (
+        <Suspense fallback={null}>
+          <SyncMasterReviewWindow
+            session={activeReviewSession}
+            isCommitting={isCommittingReview}
+            errorMessage={reviewError}
+            onCommit={handleCommitMasterReview}
+            onDismiss={handleDismissMasterReview}
           />
         </Suspense>
       )}
