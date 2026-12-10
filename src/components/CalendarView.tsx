@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Clock, Plus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Clock, Lock, Plus } from 'lucide-react';
 import {
   buildCalendarTasksByDay,
   buildMonthGrid,
   formatDayChipLabel,
   formatDayKey,
   formatRange,
+  getSubtaskProgress,
   getTodayDayKey,
+  hasIncompleteSubtasks,
   parseDayKey,
   shiftDayKey,
   shiftMonthKey,
@@ -25,6 +27,8 @@ interface CalendarViewProps {
   blocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
   onToggleTask: (task: TaskItem) => void;
+  onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
+  onOpenTaskEditor: (task: TaskItem) => void;
   onCreateTaskForDay: (dayKey: string) => void;
   onOpenBlocksForDay: (dayKey: string) => void;
   onOpenJournalForDay: (dayKey: string) => void;
@@ -37,10 +41,13 @@ export function CalendarView({
   blocks,
   journalEntries,
   onToggleTask,
+  onToggleSubtask,
+  onOpenTaskEditor,
   onCreateTaskForDay,
   onOpenBlocksForDay,
   onOpenJournalForDay,
 }: CalendarViewProps) {
+  const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
   const todayKey = getTodayDayKey();
   const [range, setRange] = useState<CalendarRange>('1M');
   const [selectedDayKey, setSelectedDayKey] = useState(todayKey);
@@ -304,31 +311,95 @@ export function CalendarView({
                   Tasks &amp; Daily Reminders
                 </p>
                 <div className="divide-y divide-[#E7ECF3] dark:divide-[#272C38] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl overflow-hidden">
-                  {dayTasks.map((t) => (
-                    <label
-                      key={t.id}
-                      className="px-4 py-2.5 flex items-center gap-3 bg-[#F6F7FB] dark:bg-[#181B22] text-xs cursor-pointer"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={t.completed}
-                        onChange={() => onToggleTask(t)}
-                        className="w-4 h-4 accent-[#149E73]"
-                      />
-                      <span
-                        className={`flex-1 truncate font-medium ${
-                          t.completed
-                            ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                            : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                        }`}
+                  {dayTasks.map((t) => {
+                    const locked = !t.completed && hasIncompleteSubtasks(t);
+                    const subProgress = getSubtaskProgress(t);
+                    const expanded = Boolean(expandedTaskIds[t.id]);
+                    return (
+                      <div
+                        key={t.id}
+                        onClick={() =>
+                          setExpandedTaskIds((prev) => ({ ...prev, [t.id]: !prev[t.id] }))
+                        }
+                        onDoubleClick={() => onOpenTaskEditor(t)}
+                        className="px-4 py-2.5 bg-[#F6F7FB] dark:bg-[#181B22] text-xs cursor-pointer select-none space-y-2"
                       >
-                        {t.title}
-                      </span>
-                      <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
-                        {t.dailyReminderEnabled ? 'Daily' : t.category}
-                      </span>
-                    </label>
-                  ))}
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (locked) {
+                                setExpandedTaskIds((prev) => ({ ...prev, [t.id]: true }));
+                              }
+                              onToggleTask(t);
+                            }}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            title={
+                              locked
+                                ? `Complete all subtasks first (${subProgress.done}/${subProgress.total})`
+                                : 'Toggle completed'
+                            }
+                            aria-label={`Toggle "${t.title}"`}
+                            className="w-4 h-4 rounded border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            {t.completed ? (
+                              <span className="w-2.5 h-2.5 rounded-xs bg-[#149E73]" />
+                            ) : locked ? (
+                              <Lock className="w-2.5 h-2.5 text-[#5E6678]" />
+                            ) : null}
+                          </button>
+                          <span
+                            className={`flex-1 truncate font-medium ${
+                              t.completed
+                                ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                            }`}
+                          >
+                            {t.title}
+                          </span>
+                          {subProgress.total > 0 && (
+                            <span className="font-mono tabular-nums text-[11px] text-[#4772FA] dark:text-[#6C92FF]">
+                              {subProgress.done}/{subProgress.total}
+                            </span>
+                          )}
+                          <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                            {t.dailyReminderEnabled ? 'Daily' : t.category}
+                          </span>
+                        </div>
+
+                        {expanded && (t.subtasks ?? []).length > 0 && (
+                          <ul
+                            onClick={(e) => e.stopPropagation()}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            className="pl-7 space-y-1 cursor-default"
+                          >
+                            {(t.subtasks ?? []).map((sub) => (
+                              <li key={sub.id}>
+                                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={sub.completed}
+                                    onChange={() => void onToggleSubtask(t, sub.id)}
+                                    className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
+                                  />
+                                  <span
+                                    className={
+                                      sub.completed
+                                        ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                        : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                    }
+                                  >
+                                    {sub.title}
+                                  </span>
+                                </label>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -556,30 +627,92 @@ export function CalendarView({
               <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">No tasks on this day.</p>
             ) : (
               <ul className="space-y-2">
-                {dayTasks.map((t) => (
-                  <li key={t.id} className="flex items-center gap-2.5 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={t.completed}
-                      onChange={() => onToggleTask(t)}
-                      className="accent-[#149E73] w-4 h-4 cursor-pointer"
-                    />
-                    <span
-                      className={`truncate flex-1 ${
-                        t.completed
-                          ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                          : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                      }`}
+                {dayTasks.map((t) => {
+                  const locked = !t.completed && hasIncompleteSubtasks(t);
+                  const subProgress = getSubtaskProgress(t);
+                  const expanded = Boolean(expandedTaskIds[t.id]);
+                  return (
+                    <li
+                      key={t.id}
+                      onClick={() =>
+                        setExpandedTaskIds((prev) => ({ ...prev, [t.id]: !prev[t.id] }))
+                      }
+                      onDoubleClick={() => onOpenTaskEditor(t)}
+                      className="space-y-1.5 text-sm cursor-pointer select-none"
                     >
-                      {t.title}
-                    </span>
-                    {t.dailyReminderEnabled && (
-                      <span className="text-[10px] font-mono text-[#4772FA] dark:text-[#6C92FF] shrink-0">
-                        Daily
-                      </span>
-                    )}
-                  </li>
-                ))}
+                      <div className="flex items-center gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={t.completed}
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onChange={() => {
+                            if (locked) {
+                              setExpandedTaskIds((prev) => ({ ...prev, [t.id]: true }));
+                            }
+                            onToggleTask(t);
+                          }}
+                          title={
+                            locked
+                              ? `Complete all subtasks first (${subProgress.done}/${subProgress.total})`
+                              : undefined
+                          }
+                          className="accent-[#149E73] w-4 h-4 cursor-pointer"
+                        />
+                        <span
+                          className={`truncate flex-1 ${
+                            t.completed
+                              ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                              : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                          }`}
+                        >
+                          {t.title}
+                        </span>
+                        {locked && <Lock className="w-3 h-3 text-[#5E6678] shrink-0" />}
+                        {subProgress.total > 0 && (
+                          <span className="text-[10px] font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF] shrink-0">
+                            {subProgress.done}/{subProgress.total}
+                          </span>
+                        )}
+                        {t.dailyReminderEnabled && (
+                          <span className="text-[10px] font-mono text-[#4772FA] dark:text-[#6C92FF] shrink-0">
+                            Daily
+                          </span>
+                        )}
+                      </div>
+
+                      {expanded && (t.subtasks ?? []).length > 0 && (
+                        <ul
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          className="pl-6 space-y-1 cursor-default"
+                        >
+                          {(t.subtasks ?? []).map((sub) => (
+                            <li key={sub.id}>
+                              <label className="flex items-center gap-2 text-xs cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={sub.completed}
+                                  onChange={() => void onToggleSubtask(t, sub.id)}
+                                  className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
+                                />
+                                <span
+                                  className={
+                                    sub.completed
+                                      ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                      : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                  }
+                                >
+                                  {sub.title}
+                                </span>
+                              </label>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
@@ -644,17 +777,33 @@ export function CalendarView({
               Unscheduled Active Tasks ({unscheduledTasks.length})
             </span>
             <ul className="space-y-2 max-h-48 overflow-y-auto">
-              {unscheduledTasks.map((t) => (
-                <li key={t.id} className="flex items-center gap-2.5 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={t.completed}
-                    onChange={() => onToggleTask(t)}
-                    className="accent-[#149E73] w-3.5 h-3.5 cursor-pointer"
-                  />
-                  <span className="truncate text-[#1A1D24] dark:text-[#F2F4F8]">{t.title}</span>
-                </li>
-              ))}
+              {unscheduledTasks.map((t) => {
+                const locked = !t.completed && hasIncompleteSubtasks(t);
+                const subProgress = getSubtaskProgress(t);
+                return (
+                  <li
+                    key={t.id}
+                    onDoubleClick={() => onOpenTaskEditor(t)}
+                    className="flex items-center gap-2.5 text-xs cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={t.completed}
+                      onChange={() => onToggleTask(t)}
+                      title={
+                        locked
+                          ? `Complete all subtasks first (${subProgress.done}/${subProgress.total})`
+                          : undefined
+                      }
+                      className="accent-[#149E73] w-3.5 h-3.5 cursor-pointer"
+                    />
+                    <span className="truncate flex-1 text-[#1A1D24] dark:text-[#F2F4F8]">
+                      {t.title}
+                    </span>
+                    {locked && <Lock className="w-3 h-3 text-[#5E6678] shrink-0" />}
+                  </li>
+                );
+              })}
             </ul>
           </div>
         )}

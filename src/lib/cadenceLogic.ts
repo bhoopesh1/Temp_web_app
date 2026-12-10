@@ -5,6 +5,7 @@ import type {
   TaskFilterScope,
   TaskItem,
   TaskPriority,
+  TimeBlockItem,
 } from '../types/cadence';
 import { CADENCE_LIMITS } from '../types/cadence';
 
@@ -70,7 +71,11 @@ export function formatRange(startMinuteOfDay: number, durationMinutes: number): 
   const endTotal = startMinuteOfDay + durationMinutes;
   const endFormatted = formatMinuteOfDay(endTotal);
   const dayOverflow = endTotal >= 1440 ? ' (+1d)' : '';
-  return `${formatMinuteOfDay(startMinuteOfDay)} – ${endFormatted}${dayOverflow}`;
+  return `${formatMinuteOfDay(startMinuteOfDay)} - ${endFormatted}${dayOverflow}`;
+}
+
+export function formatIntervalRange(startMinuteOfDay: number, endMinuteOfDay: number): string {
+  return formatRange(startMinuteOfDay, Math.max(0, endMinuteOfDay - startMinuteOfDay));
 }
 
 export function formatDurationShort(totalMinutes: number): string {
@@ -497,3 +502,236 @@ export function buildCalendarTasksByDay(
   }
   return grouped;
 }
+
+// ==========================================
+// SUBTASK COMPLETION LOCK HELPERS
+// ==========================================
+
+export function getSubtaskProgress(task: Pick<TaskItem, 'subtasks'>): {
+  done: number;
+  total: number;
+} {
+  const list = task.subtasks ?? [];
+  const done = list.filter((s) => s.completed).length;
+  return { done, total: list.length };
+}
+
+export function hasIncompleteSubtasks(task: Pick<TaskItem, 'subtasks'>): boolean {
+  return (task.subtasks ?? []).some((s) => !s.completed);
+}
+
+export function canCompleteTask(task: Pick<TaskItem, 'completed' | 'subtasks'>): boolean {
+  if (task.completed) return true;
+  return !hasIncompleteSubtasks(task);
+}
+
+// ==========================================
+// TIME BLOCK OVERLAP & TIMELINE HELPERS
+// ==========================================
+
+function dayKeyToEpochDays(dayKey: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) return 0;
+  const [y, m, d] = dayKey.split('-').map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d) / 86_400_000);
+}
+
+export function findOverlappingTimeBlock(
+  candidateDayKey: string,
+  startMinuteOfDay: number,
+  durationMinutes: number,
+  blocks: TimeBlockItem[],
+  excludeBlockId?: string | null,
+): TimeBlockItem | null {
+  const candStartAbs = dayKeyToEpochDays(candidateDayKey) * 1440 + startMinuteOfDay;
+  const candEndAbs = candStartAbs + Math.max(CADENCE_LIMITS.DURATION_MIN, durationMinutes);
+
+  const sorted = [...blocks].sort((a, b) => {
+    if (a.dayKey !== b.dayKey) return a.dayKey.localeCompare(b.dayKey);
+    return a.startMinuteOfDay - b.startMinuteOfDay;
+  });
+
+  for (const existing of sorted) {
+    if (excludeBlockId && existing.id === excludeBlockId) continue;
+    const exStartAbs = dayKeyToEpochDays(existing.dayKey) * 1440 + existing.startMinuteOfDay;
+    const exEndAbs = exStartAbs + Math.max(CADENCE_LIMITS.DURATION_MIN, existing.durationMinutes);
+    if (candStartAbs < exEndAbs && exStartAbs < candEndAbs) {
+      return existing;
+    }
+  }
+  return null;
+}
+
+export function findNextBlockStartAfter(
+  candidateDayKey: string,
+  startMinuteOfDay: number,
+  blocks: TimeBlockItem[],
+  excludeBlockId?: string | null,
+): number | null {
+  const candStartAbs = dayKeyToEpochDays(candidateDayKey) * 1440 + startMinuteOfDay;
+  const dayStartAbs = dayKeyToEpochDays(candidateDayKey) * 1440;
+  let earliestRelEnd: number | null = null;
+
+  for (const b of blocks) {
+    if (excludeBlockId && b.id === excludeBlockId) continue;
+    const bStartAbs = dayKeyToEpochDays(b.dayKey) * 1440 + b.startMinuteOfDay;
+    if (bStartAbs > candStartAbs) {
+      const relStart = bStartAbs - dayStartAbs;
+      if (earliestRelEnd === null || relStart < earliestRelEnd) {
+        earliestRelEnd = relStart;
+      }
+    }
+  }
+  return earliestRelEnd;
+}
+
+export function findFirstAvailableSlot(
+  dayKey: string,
+  preferredStartMinute: number,
+  desiredDurationMinutes: number,
+  blocks: TimeBlockItem[],
+  windowStart = 0,
+  windowEnd = 1440,
+  excludeBlockId?: string | null,
+): { startMinute: number; durationMinutes: number } | null {
+  const dur = Math.max(CADENCE_LIMITS.DURATION_MIN, desiredDurationMinutes);
+  if (
+    !findOverlappingTimeBlock(dayKey, preferredStartMinute, dur, blocks, excludeBlockId)
+  ) {
+    return { startMinute: preferredStartMinute, durationMinutes: dur };
+  }
+
+  const entries = buildDayTimelineEntries(dayKey, blocks, windowStart, windowEnd, dur);
+  const gaps = entries.filter((e): e is TimelineGapEntry => e.kind === 'gap');
+
+  // Prefer gaps at or after preferredStartMinute first, then earlier gaps in the day
+  const exactFitLater = gaps.find(
+    (g) => g.startMinute >= preferredStartMinute && g.durationMinutes >= dur,
+  );
+  if (exactFitLater) {
+    return { startMinute: exactFitLater.startMinute, durationMinutes: dur };
+  }
+
+  const exactFitAny = gaps.find((g) => g.durationMinutes >= dur);
+  if (exactFitAny) {
+    return { startMinute: exactFitAny.startMinute, durationMinutes: dur };
+  }
+
+  // Fallback to largest available gap in the planning window
+  const largest = [...gaps].sort((a, b) => b.durationMinutes - a.durationMinutes)[0];
+  if (largest) {
+    return { startMinute: largest.startMinute, durationMinutes: largest.durationMinutes };
+  }
+
+  return null;
+}
+
+export interface TimelineGapEntry {
+  kind: 'gap';
+  key: string;
+  startMinute: number;
+  endMinute: number;
+  durationMinutes: number;
+  isPartialGap: boolean;
+}
+
+export interface TimelineBlockEntry {
+  kind: 'block';
+  key: string;
+  block: TimeBlockItem;
+  visibleStart: number;
+  visibleEnd: number;
+  isCarryOver: boolean;
+  overlapsPrevious: boolean;
+}
+
+export type TimelineEntry = TimelineGapEntry | TimelineBlockEntry;
+
+export function buildDayTimelineEntries(
+  dayKey: string,
+  blocks: TimeBlockItem[],
+  windowStart: number,
+  windowEnd: number,
+  slotMinutes: number,
+): TimelineEntry[] {
+  const step = Math.max(CADENCE_LIMITS.DURATION_MIN, Math.min(1440, Math.round(slotMinutes)));
+  const effStart = Math.max(0, Math.min(1435, windowStart));
+  const effEnd = Math.max(effStart + CADENCE_LIMITS.DURATION_MIN, Math.min(1440, windowEnd));
+  const targetDayAbs = dayKeyToEpochDays(dayKey) * 1440;
+
+  interface PositionedBlock {
+    block: TimeBlockItem;
+    relStart: number;
+    relEnd: number;
+    isCarryOver: boolean;
+  }
+
+  const overlappingWindow: PositionedBlock[] = [];
+  for (const b of blocks) {
+    const bStartAbs = dayKeyToEpochDays(b.dayKey) * 1440 + b.startMinuteOfDay;
+    const bEndAbs = bStartAbs + Math.max(CADENCE_LIMITS.DURATION_MIN, b.durationMinutes);
+    const relStart = bStartAbs - targetDayAbs;
+    const relEnd = bEndAbs - targetDayAbs;
+    if (relEnd > effStart && relStart < effEnd) {
+      overlappingWindow.push({
+        block: b,
+        relStart,
+        relEnd,
+        isCarryOver: b.dayKey !== dayKey,
+      });
+    }
+  }
+
+  overlappingWindow.sort((a, b) => a.relStart - b.relStart || a.relEnd - b.relEnd);
+
+  const entries: TimelineEntry[] = [];
+  let cursor = effStart;
+
+  const emitGaps = (fromMinute: number, toMinute: number) => {
+    let g = Math.max(effStart, fromMinute);
+    const limit = Math.min(effEnd, toMinute);
+    while (g < limit) {
+      const nextGrid = effStart + (Math.floor((g - effStart) / step) + 1) * step;
+      const sliceEnd = Math.min(limit, nextGrid, effEnd);
+      const dur = sliceEnd - g;
+      if (dur >= CADENCE_LIMITS.DURATION_MIN) {
+        entries.push({
+          kind: 'gap',
+          key: `gap_${g}_${sliceEnd}`,
+          startMinute: g,
+          endMinute: sliceEnd,
+          durationMinutes: dur,
+          isPartialGap: dur < step,
+        });
+      }
+      g = sliceEnd;
+    }
+  };
+
+  for (const item of overlappingWindow) {
+    const visStart = Math.max(effStart, item.relStart);
+    const visEnd = Math.min(effEnd, item.relEnd);
+
+    if (visStart > cursor) {
+      emitGaps(cursor, visStart);
+    }
+
+    entries.push({
+      kind: 'block',
+      key: `blk_${item.block.id}_${item.isCarryOver ? 'carry' : 'day'}`,
+      block: item.block,
+      visibleStart: visStart,
+      visibleEnd: visEnd,
+      isCarryOver: item.isCarryOver,
+      overlapsPrevious: item.relStart < cursor,
+    });
+
+    cursor = Math.max(cursor, visEnd);
+  }
+
+  if (cursor < effEnd) {
+    emitGaps(cursor, effEnd);
+  }
+
+  return entries;
+}
+

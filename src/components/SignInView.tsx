@@ -82,7 +82,7 @@ export function SignInView({
                 <div className="text-xs">
                   <p className="font-semibold">Time Blocking</p>
                   <p className="text-[#5E6678] dark:text-[#A2ABB9] mt-0.5">
-                    5m–1d slots, planning window &amp; Combine 2
+                    Full-span blocks, free gaps &amp; overlap guard
                   </p>
                 </div>
               </div>

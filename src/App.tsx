@@ -12,7 +12,6 @@ import {
 import {
   applyMergedLanPayloadToFirestore,
   cleanSubtasks,
-  combineTwoTimeBlocks,
   createCadenceTask,
   createJournalEntry,
   createTimeBlock,
@@ -34,8 +33,13 @@ import {
 } from './lib/cadenceFirestore';
 import {
   computeJournalMetrics,
+  findFirstAvailableSlot,
+  findOverlappingTimeBlock,
   formatNotesForTimeBlock,
+  formatRange,
+  getSubtaskProgress,
   getTodayDayKey,
+  hasIncompleteSubtasks,
 } from './lib/cadenceLogic';
 import {
   mergeSyncPayloads,
@@ -66,6 +70,7 @@ import {
 import {
   CADENCE_LIMITS,
   DEFAULT_CADENCE_PREFERENCES,
+  PRESET_CATEGORIES,
   type CadencePreferences,
   type CadenceTab,
   type DesktopStorageMode,
@@ -81,6 +86,7 @@ import { SignInView } from './components/SignInView';
 import { CadenceSidebar } from './components/CadenceSidebar';
 import { DashboardView } from './components/DashboardView';
 import { TasksView } from './components/TasksView';
+import { TaskEditorModal } from './components/TaskEditorModal';
 
 // Lazy-load secondary views so initial launch is fast and lightweight
 const CalendarView = lazy(() =>
@@ -222,6 +228,7 @@ function CadenceWorkspace() {
   const [prefillJournalDayKey, setPrefillJournalDayKey] = useState<string | null>(null);
   const [openTaskCreateNonce, setOpenTaskCreateNonce] = useState(0);
   const [prefillCreateDueDate, setPrefillCreateDueDate] = useState<string | null>(null);
+  const [editingTaskModalTarget, setEditingTaskModalTarget] = useState<TaskItem | null>(null);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
   // Desktop Local File Link (File System Access API)
@@ -817,6 +824,13 @@ function CadenceWorkspace() {
     }
     return ids;
   }, [blocks]);
+  const allTaskCategories = useMemo(() => {
+    const set = new Set<string>(PRESET_CATEGORIES);
+    for (const t of tasks) {
+      if (t.category) set.add(t.category);
+    }
+    return Array.from(set);
+  }, [tasks]);
 
   function handleUpdatePreferences(patch: Partial<CadencePreferences>) {
     setPreferences((prev) => {
@@ -1139,25 +1153,37 @@ function CadenceWorkspace() {
       setTasks((prev) => [nextTask, ...prev]);
 
       if (options?.alsoCreateTimeBlock) {
-        const blockId = `blk_${now}_${Math.random().toString(36).slice(2, 7)}`;
-        const newBlock: TimeBlockItem = {
-          id: blockId,
-          userId: 'guest',
-          title: nextTask.title,
-          notes: dueBlockNote,
-          dayKey: todayKey,
-          startMinuteOfDay: preferences.timeBlockDefaultStartMinute,
-          durationMinutes: Math.max(5, Math.min(2880, preferences.timeBlockSlotMinutes)),
-          priority: nextTask.priority,
-          category: nextTask.category,
-          linkedTaskId: newId,
-          completed: false,
-          createdAt: null,
-          updatedAt: null,
-          localCreatedAtMillis: now,
-          localUpdatedAtMillis: now,
-        };
-        setBlocks((prev) => [...prev, newBlock]);
+        const slot = findFirstAvailableSlot(
+          todayKey,
+          preferences.timeBlockDefaultStartMinute,
+          Math.max(5, Math.min(2880, preferences.timeBlockSlotMinutes)),
+          latestDataRef.current.blocks,
+          preferences.timeBlockDayStartMinute,
+          preferences.timeBlockDayEndMinute,
+        );
+        if (slot) {
+          const blockId = `blk_${now}_${Math.random().toString(36).slice(2, 7)}`;
+          const newBlock: TimeBlockItem = {
+            id: blockId,
+            userId: 'guest',
+            title: nextTask.title,
+            notes: dueBlockNote,
+            dayKey: todayKey,
+            startMinuteOfDay: slot.startMinute,
+            durationMinutes: slot.durationMinutes,
+            priority: nextTask.priority,
+            category: nextTask.category,
+            linkedTaskId: newId,
+            completed: false,
+            createdAt: null,
+            updatedAt: null,
+            localCreatedAtMillis: now,
+            localUpdatedAtMillis: now,
+          };
+          setBlocks((prev) => [...prev, newBlock]);
+        } else {
+          setToast({ message: 'Task saved, but today has no open non-overlapping slot' });
+        }
       }
       return;
     }
@@ -1165,16 +1191,28 @@ function CadenceWorkspace() {
     try {
       const taskId = await createCadenceTask(uid, { ...input, subtasks: cleanSubs });
       if (options?.alsoCreateTimeBlock) {
-        await createTimeBlock(uid, {
-          title: input.title,
-          notes: dueBlockNote,
-          dayKey: todayKey,
-          startMinuteOfDay: preferences.timeBlockDefaultStartMinute,
-          durationMinutes: Math.max(5, Math.min(2880, preferences.timeBlockSlotMinutes)),
-          priority: input.priority,
-          category: input.category,
-          linkedTaskId: taskId,
-        });
+        const slot = findFirstAvailableSlot(
+          todayKey,
+          preferences.timeBlockDefaultStartMinute,
+          Math.max(5, Math.min(2880, preferences.timeBlockSlotMinutes)),
+          latestDataRef.current.blocks,
+          preferences.timeBlockDayStartMinute,
+          preferences.timeBlockDayEndMinute,
+        );
+        if (slot) {
+          await createTimeBlock(uid, {
+            title: input.title,
+            notes: dueBlockNote,
+            dayKey: todayKey,
+            startMinuteOfDay: slot.startMinute,
+            durationMinutes: slot.durationMinutes,
+            priority: input.priority,
+            category: input.category,
+            linkedTaskId: taskId,
+          });
+        } else {
+          setToast({ message: 'Task saved, but today has no open non-overlapping slot' });
+        }
       }
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
@@ -1183,6 +1221,14 @@ function CadenceWorkspace() {
 
   async function handleToggleTask(task: TaskItem) {
     if (!uid) return;
+    if (!task.completed && hasIncompleteSubtasks(task)) {
+      const { done, total } = getSubtaskProgress(task);
+      setToast({
+        message: `Complete all subtasks first (${done}/${total} done) before clearing "${task.title}"`,
+      });
+      return;
+    }
+
     if (isLocalMode) {
       const now = Date.now();
       const nextCompleted = !task.completed;
@@ -1349,6 +1395,22 @@ function CadenceWorkspace() {
 
   async function handleCreateBlock(input: TimeBlockInput) {
     if (!uid) return;
+    const conflict = findOverlappingTimeBlock(
+      input.dayKey,
+      Math.max(0, Math.min(1439, Math.round(input.startMinuteOfDay))),
+      Math.max(5, Math.min(2880, Math.round(input.durationMinutes))),
+      latestDataRef.current.blocks,
+    );
+    if (conflict) {
+      setToast({
+        message: `Time overlap with "${conflict.title}" (${formatRange(
+          conflict.startMinuteOfDay,
+          conflict.durationMinutes,
+        )})`,
+      });
+      return;
+    }
+
     if (isLocalMode) {
       const now = Date.now();
       const blockId = `blk_${now}_${Math.random().toString(36).slice(2, 7)}`;
@@ -1385,6 +1447,23 @@ function CadenceWorkspace() {
     input: TimeBlockInput & { completed: boolean },
   ) {
     if (!uid) return;
+    const conflict = findOverlappingTimeBlock(
+      input.dayKey,
+      Math.max(0, Math.min(1439, Math.round(input.startMinuteOfDay))),
+      Math.max(5, Math.min(2880, Math.round(input.durationMinutes))),
+      latestDataRef.current.blocks,
+      blockId,
+    );
+    if (conflict) {
+      setToast({
+        message: `Time overlap with "${conflict.title}" (${formatRange(
+          conflict.startMinuteOfDay,
+          conflict.durationMinutes,
+        )})`,
+      });
+      return;
+    }
+
     if (isLocalMode) {
       const now = Date.now();
       setBlocks((prev) =>
@@ -1432,56 +1511,6 @@ function CadenceWorkspace() {
 
     try {
       await toggleTimeBlockCompleted(uid, block);
-    } catch (err) {
-      setFatalError(err instanceof Error ? err : new Error(String(err)));
-    }
-  }
-
-  async function handleCombineTwoBlocks(first: TimeBlockItem, second: TimeBlockItem) {
-    if (!uid) return;
-    if (isLocalMode) {
-      const now = Date.now();
-      const ordered = [first, second].sort((a, b) => a.startMinuteOfDay - b.startMinuteOfDay);
-      const primary = ordered[0];
-      const secondary = ordered[1];
-      setTombstones((prev) => ({
-        ...prev,
-        deletedBlocks: { ...prev.deletedBlocks, [secondary.id]: now },
-      }));
-      setBlocks((prev) =>
-        prev
-          .filter((b) => b.id !== secondary.id)
-          .map((b) =>
-            b.id === primary.id
-              ? {
-                  ...b,
-                  title: `${primary.title} + ${secondary.title}`.slice(0, CADENCE_LIMITS.TITLE_MAX),
-                  notes: [primary.notes, secondary.notes]
-                    .filter(Boolean)
-                    .join('\n')
-                    .slice(0, CADENCE_LIMITS.NOTES_MAX),
-                  durationMinutes: Math.min(
-                    CADENCE_LIMITS.DURATION_MAX,
-                    primary.durationMinutes + secondary.durationMinutes,
-                  ),
-                  linkedTaskId: primary.linkedTaskId ?? secondary.linkedTaskId ?? null,
-                  completed: primary.completed && secondary.completed,
-                  localUpdatedAtMillis: now,
-                }
-              : b,
-          ),
-      );
-      setToast({ message: 'Combined 2 time blocks' });
-      return;
-    }
-
-    try {
-      setTombstones((prev) => ({
-        ...prev,
-        deletedBlocks: { ...prev.deletedBlocks, [second.id]: Date.now() },
-      }));
-      await combineTwoTimeBlocks(uid, first, second);
-      setToast({ message: 'Combined 2 time blocks' });
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -1828,6 +1857,9 @@ function CadenceWorkspace() {
                   journalEntries={journalEntries}
                   scheduledBlockTaskIds={scheduledBlockTaskIds}
                   onToggleTask={handleToggleTask}
+                  onToggleSubtask={handleToggleSubtask}
+                  onAddSubtask={handleAddSubtask}
+                  onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                   onNavigate={setActiveTab}
                   onQuickNewTask={() => {
                     setOpenTaskCreateNonce((n) => n + 1);
@@ -1855,6 +1887,7 @@ function CadenceWorkspace() {
                   onAddSubtask={handleAddSubtask}
                   onDeleteSubtask={handleDeleteSubtask}
                   onDeleteTask={handleDeleteTask}
+                  onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                   onScheduleTaskAsBlock={(task) => {
                     setSelectedDayKey(todayKey);
                     setPrefillBlockTask(task);
@@ -1869,6 +1902,8 @@ function CadenceWorkspace() {
                   blocks={blocks}
                   journalEntries={journalEntries}
                   onToggleTask={handleToggleTask}
+                  onToggleSubtask={handleToggleSubtask}
+                  onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                   onCreateTaskForDay={(dayKey) => {
                     setPrefillCreateDueDate(dayKey);
                     setOpenTaskCreateNonce((n) => n + 1);
@@ -1910,8 +1945,11 @@ function CadenceWorkspace() {
                   onCreateBlock={handleCreateBlock}
                   onUpdateBlock={handleUpdateBlock}
                   onToggleBlockCompleted={handleToggleBlockCompleted}
-                  onCombineTwoBlocks={handleCombineTwoBlocks}
                   onDeleteBlock={handleDeleteBlock}
+                  onToggleTask={handleToggleTask}
+                  onToggleSubtask={handleToggleSubtask}
+                  onAddSubtask={handleAddSubtask}
+                  onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                 />
               )}
 
@@ -1992,6 +2030,21 @@ function CadenceWorkspace() {
             onDismiss={handleDismissMasterReview}
           />
         </Suspense>
+      )}
+
+      {/* Global Task Editor Modal (opened by double-tapping tasks or linked time blocks anywhere) */}
+      {editingTaskModalTarget && (
+        <TaskEditorModal
+          key={editingTaskModalTarget.id}
+          mode="edit"
+          editingTask={
+            tasks.find((t) => t.id === editingTaskModalTarget.id) ?? editingTaskModalTarget
+          }
+          categories={allTaskCategories}
+          onClose={() => setEditingTaskModalTarget(null)}
+          onCreateTask={handleCreateTask}
+          onUpdateTask={handleUpdateTask}
+        />
       )}
 
       {/* Undo / Status Toast */}

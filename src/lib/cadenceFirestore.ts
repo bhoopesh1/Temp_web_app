@@ -324,51 +324,6 @@ export async function toggleTimeBlockCompleted(
   }
 }
 
-export async function combineTwoTimeBlocks(
-  userId: string,
-  first: TimeBlockItem,
-  second: TimeBlockItem,
-): Promise<void> {
-  const ordered = [first, second].sort((a, b) => a.startMinuteOfDay - b.startMinuteOfDay);
-  const primary = ordered[0];
-  const secondary = ordered[1];
-
-  const combinedDuration = Math.min(
-    CADENCE_LIMITS.DURATION_MAX,
-    primary.durationMinutes + secondary.durationMinutes,
-  );
-  const combinedTitle = cleanStr(
-    `${primary.title} + ${secondary.title}`,
-    CADENCE_LIMITS.TITLE_MAX,
-  );
-  const combinedNotes = cleanStr(
-    [primary.notes, secondary.notes].filter(Boolean).join('\n'),
-    CADENCE_LIMITS.NOTES_MAX,
-  );
-
-  const path = `users/${userId}/timeBlocks/${primary.id}`;
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'users', userId, 'timeBlocks', primary.id), {
-    title: combinedTitle,
-    notes: combinedNotes,
-    dayKey: primary.dayKey,
-    startMinuteOfDay: primary.startMinuteOfDay,
-    durationMinutes: combinedDuration,
-    priority: primary.priority,
-    category: primary.category,
-    linkedTaskId: primary.linkedTaskId ?? secondary.linkedTaskId ?? null,
-    completed: primary.completed && secondary.completed,
-    updatedAt: serverTimestamp(),
-  });
-  batch.delete(doc(db, 'users', userId, 'timeBlocks', secondary.id));
-
-  try {
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
 export async function deleteTimeBlock(userId: string, blockId: string): Promise<void> {
   const path = `users/${userId}/timeBlocks/${blockId}`;
   try {

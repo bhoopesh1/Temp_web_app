@@ -1,18 +1,32 @@
-import { ArrowRight, BookOpen, Check, CheckSquare, Clock, Flame, Plus } from 'lucide-react';
+import { useMemo, useState, type FormEvent } from 'react';
+import {
+  ArrowRight,
+  BookOpen,
+  Check,
+  CheckSquare,
+  Clock,
+  Flame,
+  Link2,
+  Lock,
+  Plus,
+} from 'lucide-react';
 import {
   computeDashboardMetrics,
   computeJournalMetrics,
   formatDueAtMillis,
   formatRange,
+  getSubtaskProgress,
   getTodayDayKey,
+  hasIncompleteSubtasks,
   isTaskOverdue,
 } from '../lib/cadenceLogic';
-import type {
-  CadenceTab,
-  JournalEntryItem,
-  TaskItem,
-  TaskPriority,
-  TimeBlockItem,
+import {
+  CADENCE_LIMITS,
+  type CadenceTab,
+  type JournalEntryItem,
+  type TaskItem,
+  type TaskPriority,
+  type TimeBlockItem,
 } from '../types/cadence';
 
 interface DashboardViewProps {
@@ -21,6 +35,9 @@ interface DashboardViewProps {
   journalEntries: JournalEntryItem[];
   scheduledBlockTaskIds: Set<string>;
   onToggleTask: (task: TaskItem) => void;
+  onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
+  onAddSubtask: (task: TaskItem, title: string) => Promise<void>;
+  onOpenTaskEditor: (task: TaskItem) => void;
   onNavigate: (tab: CadenceTab) => void;
   onQuickNewTask: () => void;
   onScheduleTaskAsBlock: (task: TaskItem) => void;
@@ -38,10 +55,17 @@ export function DashboardView({
   journalEntries,
   scheduledBlockTaskIds,
   onToggleTask,
+  onToggleSubtask,
+  onAddSubtask,
+  onOpenTaskEditor,
   onNavigate,
   onQuickNewTask,
   onScheduleTaskAsBlock,
 }: DashboardViewProps) {
+  const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
+  const [expandedBlockIds, setExpandedBlockIds] = useState<Record<string, boolean>>({});
+  const [subtaskDrafts, setSubtaskDrafts] = useState<Record<string, string>>({});
+
   const nowMillis = Date.now();
   const todayKey = getTodayDayKey();
   const metrics = computeDashboardMetrics(tasks, nowMillis);
@@ -50,14 +74,28 @@ export function DashboardView({
     .filter((b) => b.dayKey === todayKey)
     .sort((a, b) => a.startMinuteOfDay - b.startMinuteOfDay);
 
+  const taskMap = useMemo(() => {
+    const map: Record<string, TaskItem> = {};
+    for (const t of tasks) map[t.id] = t;
+    return map;
+  }, [tasks]);
+
   const maxWeeklyCount = Math.max(
     1,
     ...metrics.weeklySeries.map((pt) => pt.completedCount),
   );
 
+  async function handleSubtaskDraftSubmit(task: TaskItem, e: FormEvent) {
+    e.preventDefault();
+    const raw = (subtaskDrafts[task.id] ?? '').trim();
+    if (!raw) return;
+    setSubtaskDrafts((prev) => ({ ...prev, [task.id]: '' }));
+    await onAddSubtask(task, raw);
+  }
+
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-      {/* Today's Progress + Quick Actions Banner (matches DashboardScreen.kt) */}
+      {/* Today's Progress + Quick Actions Banner */}
       <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div className="flex-1 min-w-0 space-y-2.5">
           <div className="flex items-baseline justify-between gap-4">
@@ -247,27 +285,104 @@ export function DashboardView({
               </div>
             ) : (
               <div className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
-                {todayBlocks.slice(0, 4).map((b) => (
-                  <div key={b.id} className="py-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p
-                        className={`text-sm font-medium truncate ${
-                          b.completed
-                            ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                            : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                        }`}
-                      >
-                        {b.title}
-                      </p>
-                      <p className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9] mt-0.5">
-                        {formatRange(b.startMinuteOfDay, b.durationMinutes)} · {b.category}
-                      </p>
+                {todayBlocks.slice(0, 4).map((b) => {
+                  const linkedTask = b.linkedTaskId ? taskMap[b.linkedTaskId] : undefined;
+                  const blockExpanded = Boolean(linkedTask && expandedBlockIds[b.id]);
+                  const linkedSubProgress = linkedTask ? getSubtaskProgress(linkedTask) : null;
+
+                  return (
+                    <div
+                      key={b.id}
+                      onClick={() => {
+                        if (linkedTask) {
+                          setExpandedBlockIds((prev) => ({
+                            ...prev,
+                            [b.id]: !prev[b.id],
+                          }));
+                        } else {
+                          onNavigate('blocks');
+                        }
+                      }}
+                      onDoubleClick={() => {
+                        if (linkedTask) {
+                          onOpenTaskEditor(linkedTask);
+                        } else {
+                          onNavigate('blocks');
+                        }
+                      }}
+                      className="py-3 space-y-2 cursor-pointer select-none"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p
+                            className={`text-sm font-medium truncate ${
+                              b.completed
+                                ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                            }`}
+                          >
+                            {b.title}
+                          </p>
+                          <p className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9] mt-0.5 flex flex-wrap items-center gap-1.5">
+                            <span>{formatRange(b.startMinuteOfDay, b.durationMinutes)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{b.category}</span>
+                            {linkedTask && linkedSubProgress && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 text-[#4772FA] dark:text-[#6C92FF]">
+                                  <Link2 className="w-3 h-3" />
+                                  <span>
+                                    {linkedSubProgress.done}/{linkedSubProgress.total} subtasks
+                                  </span>
+                                </span>
+                              </>
+                            )}
+                          </p>
+                        </div>
+                        <span className={`text-xs font-medium ${PRIORITY_TEXT_CLASS[b.priority]}`}>
+                          {b.priority}
+                        </span>
+                      </div>
+
+                      {linkedTask && blockExpanded && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          className="pl-2 space-y-1.5 cursor-default select-text"
+                        >
+                          {(linkedTask.subtasks ?? []).map((sub) => (
+                            <label
+                              key={sub.id}
+                              className="flex items-center gap-2 text-xs px-2.5 py-1 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={sub.completed}
+                                onChange={() => void onToggleSubtask(linkedTask, sub.id)}
+                                className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
+                              />
+                              <span
+                                className={`truncate ${
+                                  sub.completed
+                                    ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                    : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                }`}
+                              >
+                                {sub.title}
+                              </span>
+                            </label>
+                          ))}
+                          {(linkedTask.subtasks ?? []).length === 0 && (
+                            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                              No subtasks yet. Double-tap to edit task.
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <span className={`text-xs font-medium ${PRIORITY_TEXT_CLASS[b.priority]}`}>
-                      {b.priority}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -282,7 +397,7 @@ export function DashboardView({
                   Focus Queue
                 </h2>
                 <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                  Top active tasks ordered by urgency and priority
+                  Single-tap a task to check off subtasks · Double-tap to edit
                 </p>
               </div>
               <button
@@ -314,79 +429,176 @@ export function DashboardView({
                   const overdue = isTaskOverdue(task, nowMillis);
                   const dueText = formatDueAtMillis(task.dueAtMillis);
                   const subtasks = task.subtasks ?? [];
-                  const doneSubs = subtasks.filter((s) => s.completed).length;
+                  const { done: doneSubs, total: totalSubs } = getSubtaskProgress(task);
+                  const lockedBySubtasks = !task.completed && hasIncompleteSubtasks(task);
                   const inBlocks = scheduledBlockTaskIds.has(task.id);
+                  const isExpanded = Boolean(expandedTaskIds[task.id]);
 
                   return (
                     <div
                       key={task.id}
-                      className="py-3.5 flex items-center justify-between gap-4"
+                      onClick={() =>
+                        setExpandedTaskIds((prev) => ({
+                          ...prev,
+                          [task.id]: !prev[task.id],
+                        }))
+                      }
+                      onDoubleClick={() => onOpenTaskEditor(task)}
+                      className="py-3.5 space-y-2.5 cursor-pointer select-none"
                     >
-                      <div className="flex items-start gap-3 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => onToggleTask(task)}
-                          aria-label={`Complete "${task.title}"`}
-                          className="mt-0.5 w-5 h-5 rounded-md border-[1.5px] border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA] flex items-center justify-center shrink-0 cursor-pointer"
-                        >
-                          {task.completed && <Check className="w-3.5 h-3.5" />}
-                        </button>
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate">
-                            {task.title}
-                          </p>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                            <span className={PRIORITY_TEXT_CLASS[task.priority]}>
-                              {task.priority}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span>{task.category}</span>
-                            {dueText && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span
-                                  className={`font-mono tabular-nums ${
-                                    overdue
-                                      ? 'text-[#E13B44] dark:text-[#FF6B72] font-medium'
-                                      : ''
-                                  }`}
-                                >
-                                  {overdue ? 'Overdue · ' : ''}
-                                  {dueText}
-                                </span>
-                              </>
-                            )}
-                            {subtasks.length > 0 && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
-                                  <CheckSquare className="w-3 h-3" />
-                                  <span>
-                                    {doneSubs}/{subtasks.length}
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (lockedBySubtasks) {
+                                setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
+                              }
+                              onToggleTask(task);
+                            }}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            title={
+                              lockedBySubtasks
+                                ? `Complete all subtasks first (${doneSubs}/${totalSubs} done)`
+                                : `Complete "${task.title}"`
+                            }
+                            aria-label={`Complete "${task.title}"`}
+                            className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
+                              lockedBySubtasks
+                                ? 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-[#5E6678] dark:text-[#A2ABB9]'
+                                : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA]'
+                            }`}
+                          >
+                            {task.completed ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : lockedBySubtasks ? (
+                              <Lock className="w-3 h-3" />
+                            ) : null}
+                          </button>
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate">
+                              {task.title}
+                            </p>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                              <span className={PRIORITY_TEXT_CLASS[task.priority]}>
+                                {task.priority}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{task.category}</span>
+                              {dueText && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span
+                                    className={`font-mono tabular-nums ${
+                                      overdue
+                                        ? 'text-[#E13B44] dark:text-[#FF6B72] font-medium'
+                                        : ''
+                                    }`}
+                                  >
+                                    {overdue ? 'Overdue · ' : ''}
+                                    {dueText}
                                   </span>
-                                </span>
-                              </>
-                            )}
-                            {inBlocks && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-[#149E73] dark:text-[#34D399] font-medium">
-                                  In blocks
-                                </span>
-                              </>
-                            )}
+                                </>
+                              )}
+                              {subtasks.length > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
+                                    <CheckSquare className="w-3 h-3" />
+                                    <span>
+                                      {doneSubs}/{subtasks.length}
+                                    </span>
+                                  </span>
+                                </>
+                              )}
+                              {inBlocks && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-[#149E73] dark:text-[#34D399] font-medium">
+                                    In blocks
+                                  </span>
+                                </>
+                              )}
+                            </div>
                           </div>
                         </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onScheduleTaskAsBlock(task);
+                          }}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Clock className="w-3.5 h-3.5 text-[#5E6678] dark:text-[#A2ABB9]" />
+                          <span>Block Time</span>
+                        </button>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => onScheduleTaskAsBlock(task)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <Clock className="w-3.5 h-3.5 text-[#5E6678] dark:text-[#A2ABB9]" />
-                        <span>Block Time</span>
-                      </button>
+                      {isExpanded && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          className="pl-8 space-y-2 cursor-default select-text"
+                        >
+                          {subtasks.length > 0 && (
+                            <ul className="space-y-1.5">
+                              {subtasks.map((sub) => (
+                                <li key={sub.id}>
+                                  <label className="flex items-center gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={sub.completed}
+                                      onChange={() => void onToggleSubtask(task, sub.id)}
+                                      className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
+                                    />
+                                    <span
+                                      className={`truncate ${
+                                        sub.completed
+                                          ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                          : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                      }`}
+                                    >
+                                      {sub.title}
+                                    </span>
+                                  </label>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+
+                          {subtasks.length < CADENCE_LIMITS.SUBTASKS_MAX && (
+                            <form
+                              onSubmit={(e) => void handleSubtaskDraftSubmit(task, e)}
+                              className="flex items-center gap-2"
+                            >
+                              <input
+                                type="text"
+                                value={subtaskDrafts[task.id] ?? ''}
+                                maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
+                                onChange={(e) =>
+                                  setSubtaskDrafts((prev) => ({
+                                    ...prev,
+                                    [task.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Add subtask step..."
+                                className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                              />
+                              <button
+                                type="submit"
+                                disabled={!(subtaskDrafts[task.id] ?? '').trim()}
+                                className="px-3 py-1.5 rounded-lg bg-[#4772FA] disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
+                              >
+                                Add
+                              </button>
+                            </form>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
