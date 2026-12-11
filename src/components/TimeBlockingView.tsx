@@ -429,6 +429,9 @@ export function TimeBlockingView({
     const mainTaskBlocked = linkedTask
       ? !linkedTask.completed && hasIncompleteSubtasks(linkedTask)
       : false;
+    const blockLockedBySubtasks = Boolean(
+      linkedTask && !block.completed && hasIncompleteSubtasks(linkedTask),
+    );
 
     const spanMinutes =
       options?.visibleStart !== undefined && options?.visibleEnd !== undefined
@@ -475,17 +478,31 @@ export function TimeBlockingView({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                if (blockLockedBySubtasks) {
+                  setFocusedSubtaskBlockIds((prev) => ({ ...prev, [block.id]: true }));
+                }
                 onToggleBlockCompleted(block);
               }}
               onDoubleClick={(e) => e.stopPropagation()}
+              title={
+                blockLockedBySubtasks
+                  ? `Complete all subtasks first (${subProgress.done}/${subProgress.total} done)`
+                  : `Toggle "${block.title}" completed`
+              }
               aria-label={`Toggle "${block.title}" completed`}
               className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
                 block.completed
                   ? 'bg-[#149E73] border-[#149E73] text-white'
-                  : 'bg-white dark:bg-[#1C2029] border-[#D5DCE6] dark:border-[#343A48]'
+                  : blockLockedBySubtasks
+                    ? 'bg-[#F6F7FB] dark:bg-[#181B22] border-[#D5DCE6] dark:border-[#343A48] text-[#5E6678] dark:text-[#A2ABB9]'
+                    : 'bg-white dark:bg-[#1C2029] border-[#D5DCE6] dark:border-[#343A48]'
               }`}
             >
-              {block.completed && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+              {block.completed ? (
+                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+              ) : blockLockedBySubtasks ? (
+                <Lock className="w-3 h-3" />
+              ) : null}
             </button>
 
             <div className="min-w-0 flex-1">

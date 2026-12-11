@@ -70,7 +70,7 @@ export function formatMinuteOfDay(minuteOfDay: number): string {
 export function formatRange(startMinuteOfDay: number, durationMinutes: number): string {
   const endTotal = startMinuteOfDay + durationMinutes;
   const endFormatted = formatMinuteOfDay(endTotal);
-  const dayOverflow = endTotal >= 1440 ? ' (+1d)' : '';
+  const dayOverflow = endTotal > 1440 ? ' (+1d)' : '';
   return `${formatMinuteOfDay(startMinuteOfDay)} - ${endFormatted}${dayOverflow}`;
 }
 

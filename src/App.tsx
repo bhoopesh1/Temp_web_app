@@ -1497,6 +1497,17 @@ function CadenceWorkspace() {
 
   async function handleToggleBlockCompleted(block: TimeBlockItem) {
     if (!uid) return;
+    if (!block.completed && block.linkedTaskId) {
+      const linkedTask = latestDataRef.current.tasks.find((t) => t.id === block.linkedTaskId);
+      if (linkedTask && hasIncompleteSubtasks(linkedTask)) {
+        const { done, total } = getSubtaskProgress(linkedTask);
+        setToast({
+          message: `Complete all subtasks first (${done}/${total} done) before clearing "${block.title}"`,
+        });
+        return;
+      }
+    }
+
     if (isLocalMode) {
       const now = Date.now();
       setBlocks((prev) =>
