@@ -9,10 +9,13 @@ import {
   Link2,
   Lock,
   Plus,
+  Target,
 } from 'lucide-react';
 import {
+  computeAimProgress,
   computeDashboardMetrics,
   computeJournalMetrics,
+  filterAndSortAims,
   formatDueAtMillis,
   formatRange,
   getSubtaskProgress,
@@ -22,6 +25,7 @@ import {
 } from '../lib/cadenceLogic';
 import {
   CADENCE_LIMITS,
+  type AimItem,
   type CadenceTab,
   type JournalEntryItem,
   type TaskItem,
@@ -33,6 +37,7 @@ interface DashboardViewProps {
   tasks: TaskItem[];
   blocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
+  aims?: AimItem[];
   scheduledBlockTaskIds: Set<string>;
   onToggleTask: (task: TaskItem) => void;
   onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
@@ -53,6 +58,7 @@ export function DashboardView({
   tasks,
   blocks,
   journalEntries,
+  aims = [],
   scheduledBlockTaskIds,
   onToggleTask,
   onToggleSubtask,
@@ -70,6 +76,10 @@ export function DashboardView({
   const todayKey = getTodayDayKey();
   const metrics = computeDashboardMetrics(tasks, nowMillis);
   const journalMetrics = computeJournalMetrics(journalEntries, todayKey);
+  const topActiveAims = useMemo(
+    () => filterAndSortAims(aims, 'ACTIVE').slice(0, 3),
+    [aims],
+  );
   const todayBlocks = blocks
     .filter((b) => b.dayKey === todayKey)
     .sort((a, b) => a.startMinuteOfDay - b.startMinuteOfDay);
@@ -381,6 +391,78 @@ export function DashboardView({
                         </div>
                       )}
                     </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Target className="w-4 h-4 text-[#4772FA] dark:text-[#6C92FF]" />
+                <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                  Long-Term Aims
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('aims')}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
+              >
+                <span>Open Aims</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {topActiveAims.length === 0 ? (
+              <div className="py-5 text-center space-y-2 border border-dashed border-[#D5DCE6] dark:border-[#343A48] rounded-xl">
+                <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                  Categorize long-term goals and link daily tasks to them.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('aims')}
+                  className="px-3.5 py-2 rounded-lg bg-[#E7EEFF] dark:bg-[#1E3272] text-[#153494] dark:text-[#DCE6FF] text-xs font-medium cursor-pointer"
+                >
+                  Set an Aim
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {topActiveAims.map((aim) => {
+                  const prog = computeAimProgress(aim, tasks, blocks, nowMillis);
+                  return (
+                    <button
+                      key={aim.id}
+                      type="button"
+                      onClick={() => onNavigate('aims')}
+                      className="w-full text-left p-3.5 rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] hover:border-[#4772FA] space-y-2 transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate">
+                          {aim.title}
+                        </span>
+                        <span className="text-xs font-mono font-semibold tabular-nums text-[#149E73] dark:text-[#34D399] shrink-0">
+                          {prog.overallPercent}%
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                        <span>
+                          {aim.category} · {aim.horizon}
+                        </span>
+                        <span className="font-mono tabular-nums">
+                          {prog.doneMilestones}/{prog.totalMilestones} ms · {prog.completedTasks}/
+                          {prog.totalTasks} tasks
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-[#EDF0F7] dark:bg-[#232732] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#4772FA] dark:bg-[#6C92FF] transition-all duration-300"
+                          style={{ width: `${prog.overallPercent}%` }}
+                        />
+                      </div>
+                    </button>
                   );
                 })}
               </div>

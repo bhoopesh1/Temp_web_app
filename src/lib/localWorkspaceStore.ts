@@ -1,4 +1,5 @@
 import type {
+  AimItem,
   DesktopStorageMode,
   JournalEntryItem,
   TaskItem,
@@ -8,6 +9,7 @@ import type {
 import {
   normalizeSyncPayload,
   SYNC_PROTOCOL_VERSION,
+  type SyncAimDto,
   type SyncJournalEntryDto,
   type SyncPayloadDto,
   type SyncTaskDto,
@@ -24,6 +26,7 @@ export interface LocalWorkspaceData {
   tasks: TaskItem[];
   timeBlocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
+  aims: AimItem[];
 }
 
 export interface LastKnownUserMeta {
@@ -101,15 +104,16 @@ export function saveLastKnownUser(meta: LastKnownUserMeta | null) {
 export function loadLocalWorkspaceData(): LocalWorkspaceData {
   try {
     const raw = localStorage.getItem(LOCAL_DATA_KEY);
-    if (!raw) return { tasks: [], timeBlocks: [], journalEntries: [] };
+    if (!raw) return { tasks: [], timeBlocks: [], journalEntries: [], aims: [] };
     const parsed = JSON.parse(raw) as Partial<LocalWorkspaceData>;
     return {
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
       timeBlocks: Array.isArray(parsed.timeBlocks) ? parsed.timeBlocks : [],
       journalEntries: Array.isArray(parsed.journalEntries) ? parsed.journalEntries : [],
+      aims: Array.isArray(parsed.aims) ? parsed.aims : [],
     };
   } catch {
-    return { tasks: [], timeBlocks: [], journalEntries: [] };
+    return { tasks: [], timeBlocks: [], journalEntries: [], aims: [] };
   }
 }
 
@@ -138,9 +142,10 @@ export function saveCloudWarmCache(
   blocks: TimeBlockItem[],
   journalEntries: JournalEntryItem[],
   tombstones: TombstoneMapSnapshot,
+  aims: AimItem[] = [],
 ) {
   try {
-    const dto = toSyncPayload(tasks, blocks, journalEntries, tombstones);
+    const dto = toSyncPayload(tasks, blocks, journalEntries, tombstones, aims);
     localStorage.setItem(`${CLOUD_CACHE_KEY_PREFIX}${uid}`, JSON.stringify(dto));
   } catch {
     // Ignore storage quota errors
@@ -151,16 +156,27 @@ export function loadTombstones(scopeKey: string): TombstoneMapSnapshot {
   try {
     const raw = localStorage.getItem(`${TOMBSTONE_STORAGE_KEY}_${scopeKey}`);
     if (!raw) {
-      return { deletedTasks: {}, deletedBlocks: {}, deletedJournalEntries: {} };
+      return {
+        deletedTasks: {},
+        deletedBlocks: {},
+        deletedJournalEntries: {},
+        deletedAims: {},
+      };
     }
     const parsed = JSON.parse(raw) as Partial<TombstoneMapSnapshot>;
     return {
       deletedTasks: parsed.deletedTasks ?? {},
       deletedBlocks: parsed.deletedBlocks ?? {},
       deletedJournalEntries: parsed.deletedJournalEntries ?? {},
+      deletedAims: parsed.deletedAims ?? {},
     };
   } catch {
-    return { deletedTasks: {}, deletedBlocks: {}, deletedJournalEntries: {} };
+    return {
+      deletedTasks: {},
+      deletedBlocks: {},
+      deletedJournalEntries: {},
+      deletedAims: {},
+    };
   }
 }
 
@@ -238,6 +254,7 @@ export function toSyncPayload(
   blocks: TimeBlockItem[],
   journalEntries: JournalEntryItem[],
   tombstones: TombstoneMapSnapshot,
+  aims: AimItem[] = [],
 ): SyncPayloadDto {
   const now = Date.now();
   const syncTasks: SyncTaskDto[] = tasks.map((t) => {
@@ -249,6 +266,7 @@ export function toSyncPayload(
       notes: t.notes,
       priority: t.priority,
       category: t.category,
+      aimId: t.aimId ?? null,
       dueAtMillis: t.dueAtMillis ?? null,
       reminderEnabled: t.reminderEnabled,
       dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
@@ -279,6 +297,7 @@ export function toSyncPayload(
       priority: b.priority,
       category: b.category,
       linkedTaskId: b.linkedTaskId ?? null,
+      aimId: b.aimId ?? null,
       completed: b.completed,
       createdAtMillis,
       updatedAtMillis,
@@ -305,6 +324,29 @@ export function toSyncPayload(
     };
   });
 
+  const syncAims: SyncAimDto[] = aims.map((a) => {
+    const createdAtMillis = a.createdAt?.toDate().getTime() ?? a.localCreatedAtMillis ?? now;
+    const updatedAtMillis = a.updatedAt?.toDate().getTime() ?? a.localUpdatedAtMillis ?? createdAtMillis;
+    return {
+      id: a.id,
+      title: a.title,
+      description: a.description,
+      category: a.category,
+      priority: a.priority,
+      horizon: a.horizon,
+      targetDateKey: a.targetDateKey ?? null,
+      status: a.status,
+      achievedAtMillis: a.status === 'ACHIEVED' ? (a.achievedAtMillis ?? updatedAtMillis) : null,
+      milestones: (a.milestones ?? []).map((m) => ({
+        id: m.id,
+        title: m.title,
+        completed: m.completed,
+      })),
+      createdAtMillis,
+      updatedAtMillis,
+    };
+  });
+
   return {
     protocolVersion: SYNC_PROTOCOL_VERSION,
     clientDevice: 'CadenceWebHost',
@@ -312,9 +354,11 @@ export function toSyncPayload(
     tasks: syncTasks,
     timeBlocks: syncBlocks,
     journalEntries: syncJournal,
+    aims: syncAims,
     deletedTaskIds: tombstones.deletedTasks,
     deletedBlockIds: tombstones.deletedBlocks,
     deletedJournalIds: tombstones.deletedJournalEntries,
+    deletedAimIds: tombstones.deletedAims ?? {},
     appliedChanges: 0,
   };
 }
@@ -328,6 +372,7 @@ export function fromSyncPayload(payload: SyncPayloadDto, userId = 'guest'): Loca
       notes: t.notes,
       priority: t.priority,
       category: t.category,
+      aimId: t.aimId ?? null,
       dueAtMillis: t.dueAtMillis ?? null,
       reminderEnabled: t.reminderEnabled,
       dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
@@ -352,6 +397,7 @@ export function fromSyncPayload(payload: SyncPayloadDto, userId = 'guest'): Loca
       priority: b.priority,
       category: b.category,
       linkedTaskId: b.linkedTaskId ?? null,
+      aimId: b.aimId ?? null,
       completed: b.completed,
       createdAt: null,
       updatedAt: null,
@@ -375,6 +421,23 @@ export function fromSyncPayload(payload: SyncPayloadDto, userId = 'guest'): Loca
       updatedAt: null,
       localCreatedAtMillis: j.createdAtMillis,
       localUpdatedAtMillis: j.updatedAtMillis,
+    })),
+    aims: (payload.aims ?? []).map((a) => ({
+      id: a.id,
+      userId,
+      title: a.title,
+      description: a.description,
+      category: a.category,
+      priority: a.priority,
+      horizon: a.horizon,
+      targetDateKey: a.targetDateKey ?? null,
+      status: a.status,
+      achievedAtMillis: a.achievedAtMillis ?? null,
+      milestones: a.milestones ?? [],
+      createdAt: null,
+      updatedAt: null,
+      localCreatedAtMillis: a.createdAtMillis,
+      localUpdatedAtMillis: a.updatedAtMillis,
     })),
   };
 }

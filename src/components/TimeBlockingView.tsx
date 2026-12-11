@@ -12,6 +12,7 @@ import {
   Plus,
   RotateCcw,
   SlidersHorizontal,
+  Target,
   Trash2,
   X,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ import {
   CADENCE_LIMITS,
   JUMP_HOURS,
   PRESET_CATEGORIES,
+  type AimItem,
   type TaskItem,
   type TaskPriority,
   type TimeBlockItem,
@@ -45,6 +47,7 @@ import type { TimeBlockInput } from '../lib/cadenceFirestore';
 interface TimeBlockingViewProps {
   blocks: TimeBlockItem[];
   tasks: TaskItem[];
+  aims?: AimItem[];
   selectedDayKey: string;
   onChangeDayKey: (dayKey: string) => void;
   prefillTask: TaskItem | null;
@@ -113,6 +116,7 @@ function timeInputToMinute(val: string): number {
 export function TimeBlockingView({
   blocks,
   tasks,
+  aims = [],
   selectedDayKey,
   onChangeDayKey,
   prefillTask,
@@ -154,6 +158,7 @@ export function TimeBlockingView({
   );
   const [formCategory, setFormCategory] = useState(prefillTask?.category ?? 'Focus');
   const [formLinkedTaskId, setFormLinkedTaskId] = useState<string>(prefillTask?.id ?? '');
+  const [formAimId, setFormAimId] = useState<string>(prefillTask?.aimId ?? '');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -184,6 +189,7 @@ export function TimeBlockingView({
     setFormPriority(prefillTask.priority);
     setFormCategory(prefillTask.category);
     setFormLinkedTaskId(prefillTask.id);
+    setFormAimId(prefillTask.aimId ?? '');
     setFormError(null);
     onClearPrefillTask();
   }, [
@@ -210,6 +216,12 @@ export function TimeBlockingView({
     for (const t of tasks) map[t.id] = t;
     return map;
   }, [tasks]);
+
+  const aimMap = useMemo(() => {
+    const map: Record<string, AimItem> = {};
+    for (const a of aims) map[a.id] = a;
+    return map;
+  }, [aims]);
 
   const currentSizeLabel =
     BLOCK_SIZE_PRESETS.find((p) => p.minutes === slotMinutes)?.label ??
@@ -328,6 +340,7 @@ export function TimeBlockingView({
     setFormPriority('MEDIUM');
     setFormCategory('Focus');
     setFormLinkedTaskId('');
+    setFormAimId('');
     setFormError(null);
     setModalOpen(true);
   }
@@ -342,6 +355,7 @@ export function TimeBlockingView({
     setFormPriority(block.priority);
     setFormCategory(block.category);
     setFormLinkedTaskId(block.linkedTaskId ?? '');
+    setFormAimId(block.aimId ?? (block.linkedTaskId ? taskMap[block.linkedTaskId]?.aimId ?? '' : ''));
     setFormError(null);
     setModalOpen(true);
   }
@@ -378,6 +392,7 @@ export function TimeBlockingView({
       priority: formPriority,
       category: formCategory,
       linkedTaskId: formLinkedTaskId || null,
+      aimId: formAimId || null,
     };
     try {
       if (editingBlock) {
@@ -423,6 +438,8 @@ export function TimeBlockingView({
   ) {
     const pStyle = PRIORITY_STYLE[block.priority];
     const linkedTask = block.linkedTaskId ? taskMap[block.linkedTaskId] : undefined;
+    const resolvedAimId = block.aimId ?? linkedTask?.aimId ?? null;
+    const linkedAim = resolvedAimId ? aimMap[resolvedAimId] : undefined;
     const isSubtasksFocused = Boolean(linkedTask && focusedSubtaskBlockIds[block.id]);
     const linkedSubtasks = linkedTask?.subtasks ?? [];
     const subProgress = linkedTask ? getSubtaskProgress(linkedTask) : { done: 0, total: 0 };
@@ -540,6 +557,15 @@ export function TimeBlockingView({
                 <span className={`font-medium ${pStyle.text}`}>{block.priority}</span>
                 <span aria-hidden="true">·</span>
                 <span>{block.category}</span>
+                {linkedAim && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 text-[#149E73] dark:text-[#34D399] font-medium">
+                      <Target className="w-3 h-3" />
+                      <span className="truncate max-w-[160px]">{linkedAim.title}</span>
+                    </span>
+                  </>
+                )}
                 {linkedTask && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -1276,7 +1302,13 @@ export function TimeBlockingView({
                 </span>
                 <select
                   value={formLinkedTaskId}
-                  onChange={(e) => setFormLinkedTaskId(e.target.value)}
+                  onChange={(e) => {
+                    const nextTaskId = e.target.value;
+                    setFormLinkedTaskId(nextTaskId);
+                    if (nextTaskId && taskMap[nextTaskId]?.aimId) {
+                      setFormAimId(taskMap[nextTaskId].aimId ?? '');
+                    }
+                  }}
                   className="w-full text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
                 >
                   <option value="">No linked task</option>
@@ -1289,6 +1321,28 @@ export function TimeBlockingView({
                     ))}
                 </select>
               </label>
+
+              {aims.length > 0 && (
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                    Link to Aim / Long-Term Goal (optional)
+                  </span>
+                  <select
+                    value={formAimId}
+                    onChange={(e) => setFormAimId(e.target.value)}
+                    className="w-full text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
+                  >
+                    <option value="">No linked aim</option>
+                    {aims
+                      .filter((a) => a.status !== 'ACHIEVED' || a.id === formAimId)
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.title} ({a.category} · {a.horizon})
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
 
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">Notes</span>

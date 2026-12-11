@@ -58,6 +58,10 @@
           "type": "array",
           "description": "Optional ordered list of up to 30 checklist subtasks ({id, title, completed})."
         },
+        "aimId": {
+          "type": "string",
+          "description": "Optional ID of a long-term Aim this task contributes to."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -122,6 +126,10 @@
         "linkedTaskId": {
           "type": "string",
           "description": "Optional linked task ID."
+        },
+        "aimId": {
+          "type": "string",
+          "description": "Optional ID of a long-term Aim this time block contributes to."
         },
         "completed": {
           "type": "boolean",
@@ -228,6 +236,78 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "Aim": {
+      "title": "Aim",
+      "description": "A long-term goal with category, planning horizon, optional target date, status, and milestones.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated Google user who owns this aim."
+        },
+        "title": {
+          "type": "string",
+          "description": "Long-term goal headline (1-140 characters)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Vision, purpose, and success criteria (0-1500 characters)."
+        },
+        "category": {
+          "type": "string",
+          "description": "Goal category such as Career, Health, Learning, Finance, Personal, or custom tag (1-40 characters)."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["HIGH", "MEDIUM", "LOW"],
+          "description": "Priority tier for this long-term goal."
+        },
+        "horizon": {
+          "type": "string",
+          "enum": ["1M", "3M", "6M", "1Y", "ONGOING"],
+          "description": "Time horizon for achieving the aim."
+        },
+        "targetDateKey": {
+          "type": "string",
+          "description": "Optional target completion date in YYYY-MM-DD format."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "PAUSED", "ACHIEVED"],
+          "description": "Current lifecycle status of the aim."
+        },
+        "achievedAtMillis": {
+          "type": "integer",
+          "description": "Optional UTC epoch milliseconds when the aim was marked achieved."
+        },
+        "milestones": {
+          "type": "array",
+          "description": "Ordered list of up to 30 milestones ({id, title, completed})."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp submitted via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last update timestamp submitted via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "description",
+        "category",
+        "priority",
+        "horizon",
+        "status",
+        "milestones",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -248,6 +328,12 @@
         "$ref": "#/entities/JournalEntry"
       },
       "description": "User-scoped daily journal entries subcollection isolated to the owning Google Sign-In UID."
+    },
+    "/users/{userId}/aims/{aimId}": {
+      "schema": {
+        "$ref": "#/entities/Aim"
+      },
+      "description": "User-scoped long-term aims subcollection isolated to the owning Google Sign-In UID."
     }
   }
 }

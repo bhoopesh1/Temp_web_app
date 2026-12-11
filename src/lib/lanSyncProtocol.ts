@@ -13,6 +13,7 @@ export interface SyncTaskDto {
   notes: string;
   priority: 'HIGH' | 'MEDIUM' | 'LOW';
   category: string;
+  aimId?: string | null;
   dueAtMillis?: number | null;
   reminderEnabled: boolean;
   dailyReminderEnabled?: boolean;
@@ -35,7 +36,23 @@ export interface SyncTimeBlockDto {
   priority: 'HIGH' | 'MEDIUM' | 'LOW';
   category: string;
   linkedTaskId?: string | null;
+  aimId?: string | null;
   completed: boolean;
+  createdAtMillis: number;
+  updatedAtMillis: number;
+}
+
+export interface SyncAimDto {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  priority: 'HIGH' | 'MEDIUM' | 'LOW';
+  horizon: '1M' | '3M' | '6M' | '1Y' | 'ONGOING';
+  targetDateKey?: string | null;
+  status: 'ACTIVE' | 'PAUSED' | 'ACHIEVED';
+  achievedAtMillis?: number | null;
+  milestones?: SyncSubtaskDto[];
   createdAtMillis: number;
   updatedAtMillis: number;
 }
@@ -63,9 +80,11 @@ export interface SyncPayloadDto {
   tasks: SyncTaskDto[];
   timeBlocks: SyncTimeBlockDto[];
   journalEntries: SyncJournalEntryDto[];
+  aims?: SyncAimDto[];
   deletedTaskIds: Record<string, number>;
   deletedBlockIds: Record<string, number>;
   deletedJournalIds: Record<string, number>;
+  deletedAimIds?: Record<string, number>;
   appliedChanges?: number;
 }
 
@@ -118,6 +137,7 @@ export interface SyncDiffReport {
   items: SyncDiffItem[];
   counts: SyncDiffCounts;
   autoMergedJournalCount: number;
+  autoMergedAimCount: number;
 }
 
 export interface PendingSyncSessionDto {
@@ -208,6 +228,24 @@ function clampPriority(raw: unknown): 'HIGH' | 'MEDIUM' | 'LOW' {
   const upper = raw.trim().toUpperCase();
   if (upper === 'HIGH' || upper === 'MEDIUM' || upper === 'LOW') return upper;
   return 'MEDIUM';
+}
+
+function clampHorizon(raw: unknown): '1M' | '3M' | '6M' | '1Y' | 'ONGOING' {
+  if (typeof raw !== 'string') return '3M';
+  const upper = raw.trim().toUpperCase();
+  if (upper === '1M' || upper === '3M' || upper === '6M' || upper === '1Y' || upper === 'ONGOING') {
+    return upper;
+  }
+  return '3M';
+}
+
+function clampAimStatus(raw: unknown): 'ACTIVE' | 'PAUSED' | 'ACHIEVED' {
+  if (typeof raw !== 'string') return 'ACTIVE';
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'ACTIVE' || upper === 'PAUSED' || upper === 'ACHIEVED') {
+    return upper;
+  }
+  return 'ACTIVE';
 }
 
 function clampMood(
@@ -368,6 +406,7 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
         priority: clampPriority(t.priority),
         category:
           (typeof t.category === 'string' ? t.category.trim().slice(0, 40) : '') || 'Personal',
+        aimId: sanitizeSyncId(t.aimId),
         dueAtMillis,
         reminderEnabled: Boolean(t.reminderEnabled) && dueAtMillis !== null && !completed,
         dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
@@ -423,6 +462,7 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
         category:
           (typeof b.category === 'string' ? b.category.trim().slice(0, 40) : '') || 'Work',
         linkedTaskId: sanitizeSyncId(b.linkedTaskId),
+        aimId: sanitizeSyncId(b.aimId),
         completed: Boolean(b.completed),
         createdAtMillis,
         updatedAtMillis,
@@ -484,6 +524,70 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
     }
   }
 
+  const aims: SyncAimDto[] = [];
+  if (Array.isArray(obj.aims)) {
+    for (const item of obj.aims) {
+      if (!item || typeof item !== 'object') continue;
+      const a = item as Record<string, unknown>;
+      const id = sanitizeSyncId(a.id);
+      const title = typeof a.title === 'string' ? a.title.trim().slice(0, 140) : '';
+      if (!id || !title) continue;
+
+      const createdAtMillis =
+        typeof a.createdAtMillis === 'number' && a.createdAtMillis > 0 ? Math.round(a.createdAtMillis) : now;
+      const updatedAtMillis =
+        typeof a.updatedAtMillis === 'number' && a.updatedAtMillis > 0
+          ? Math.round(a.updatedAtMillis)
+          : createdAtMillis;
+
+      const milestones: SyncSubtaskDto[] = [];
+      if (Array.isArray(a.milestones)) {
+        for (let i = 0; i < a.milestones.length && milestones.length < 30; i++) {
+          const rawM = a.milestones[i];
+          if (!rawM || typeof rawM !== 'object') continue;
+          const m = rawM as Record<string, unknown>;
+          const mTitle = typeof m.title === 'string' ? m.title.trim().slice(0, 120) : '';
+          if (!mTitle) continue;
+          const mId = sanitizeSyncId(m.id)?.slice(0, 64) ?? `ms_${i + 1}`;
+          milestones.push({
+            id: mId,
+            title: mTitle,
+            completed: Boolean(m.completed),
+          });
+        }
+      }
+
+      const rawTarget =
+        typeof a.targetDateKey === 'string'
+          ? a.targetDateKey.trim()
+          : typeof a.targetDayKey === 'string'
+            ? a.targetDayKey.trim()
+            : '';
+      const targetDateKey = DAY_KEY_RE.test(rawTarget) ? rawTarget : null;
+      const status = clampAimStatus(a.status);
+      const achievedAtMillis =
+        status === 'ACHIEVED' && typeof a.achievedAtMillis === 'number' && a.achievedAtMillis >= 0
+          ? Math.round(a.achievedAtMillis)
+          : null;
+
+      aims.push({
+        id,
+        title,
+        description: typeof a.description === 'string' ? a.description.trim().slice(0, 1500) : '',
+        category:
+          (typeof a.category === 'string' ? a.category.trim().slice(0, 40) : '') || 'Personal',
+        priority: clampPriority(a.priority),
+        horizon: clampHorizon(a.horizon),
+        targetDateKey,
+        status,
+        achievedAtMillis,
+        milestones,
+        createdAtMillis,
+        updatedAtMillis,
+      });
+    }
+  }
+
   return {
     protocolVersion: version,
     clientDevice:
@@ -495,9 +599,11 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
     tasks,
     timeBlocks,
     journalEntries,
+    aims,
     deletedTaskIds: normalizeTombstones(obj.deletedTaskIds),
     deletedBlockIds: normalizeTombstones(obj.deletedBlockIds),
     deletedJournalIds: normalizeTombstones(obj.deletedJournalIds),
+    deletedAimIds: normalizeTombstones(obj.deletedAimIds),
     appliedChanges: typeof obj.appliedChanges === 'number' ? Math.round(obj.appliedChanges) : 0,
   };
 }
@@ -580,6 +686,7 @@ export interface MergedSyncResult {
   taskPlan: DomainMergeResult<SyncTaskDto>;
   blockPlan: DomainMergeResult<SyncTimeBlockDto>;
   journalPlan: DomainMergeResult<SyncJournalEntryDto>;
+  aimPlan: DomainMergeResult<SyncAimDto>;
   localMutationCount: number;
 }
 
@@ -606,6 +713,28 @@ export function mergeSyncPayloads(
     localPayload.deletedJournalIds,
     remotePayload.deletedJournalIds,
   );
+  const aimPlan = mergeSyncDomain(
+    localPayload.aims ?? [],
+    remotePayload.aims ?? [],
+    localPayload.deletedAimIds ?? {},
+    remotePayload.deletedAimIds ?? {},
+  );
+
+  const localTaskAimById = new Map<string, string | null>(
+    localPayload.tasks.map((t) => [t.id, t.aimId ?? null]),
+  );
+  const localBlockAimById = new Map<string, string | null>(
+    localPayload.timeBlocks.map((b) => [b.id, b.aimId ?? null]),
+  );
+
+  const preservedTasks = taskPlan.mergedItems.map((t) => ({
+    ...t,
+    aimId: t.aimId ?? localTaskAimById.get(t.id) ?? null,
+  }));
+  const preservedBlocks = blockPlan.mergedItems.map((b) => ({
+    ...b,
+    aimId: b.aimId ?? localBlockAimById.get(b.id) ?? null,
+  }));
 
   const localMutationCount =
     taskPlan.upsertsFromRemote.length +
@@ -613,24 +742,29 @@ export function mergeSyncPayloads(
     blockPlan.upsertsFromRemote.length +
     blockPlan.deletesLocally.length +
     journalPlan.upsertsFromRemote.length +
-    journalPlan.deletesLocally.length;
+    journalPlan.deletesLocally.length +
+    aimPlan.upsertsFromRemote.length +
+    aimPlan.deletesLocally.length;
 
   return {
     mergedPayload: {
       protocolVersion: SYNC_PROTOCOL_VERSION,
       clientDevice,
       timestampMillis: Date.now(),
-      tasks: taskPlan.mergedItems,
-      timeBlocks: blockPlan.mergedItems,
+      tasks: preservedTasks,
+      timeBlocks: preservedBlocks,
       journalEntries: journalPlan.mergedItems,
+      aims: aimPlan.mergedItems,
       deletedTaskIds: taskPlan.mergedTombstones,
       deletedBlockIds: blockPlan.mergedTombstones,
       deletedJournalIds: journalPlan.mergedTombstones,
+      deletedAimIds: aimPlan.mergedTombstones,
       appliedChanges: localMutationCount,
     },
-    taskPlan,
-    blockPlan,
+    taskPlan: { ...taskPlan, mergedItems: preservedTasks },
+    blockPlan: { ...blockPlan, mergedItems: preservedBlocks },
     journalPlan,
+    aimPlan,
     localMutationCount,
   };
 }
@@ -643,9 +777,11 @@ export function createEmptySyncPayload(clientDevice = 'CadenceWebHost'): SyncPay
     tasks: [],
     timeBlocks: [],
     journalEntries: [],
+    aims: [],
     deletedTaskIds: {},
     deletedBlockIds: {},
     deletedJournalIds: {},
+    deletedAimIds: {},
     appliedChanges: 0,
   };
 }
@@ -705,18 +841,25 @@ function getBlockChangedFields(a: SyncTimeBlockDto, b: SyncTimeBlockDto): string
 export interface ComputedSyncDiffResult {
   diffReport: SyncDiffReport;
   journalPlan: DomainMergeResult<SyncJournalEntryDto>;
+  aimPlan: DomainMergeResult<SyncAimDto>;
 }
 
 export function buildSyncDiffReport(
   desktopPayload: SyncPayloadDto,
   mobilePayload: SyncPayloadDto,
 ): ComputedSyncDiffResult {
-  // Journal Entries always auto-merge cleanly without requiring manual master selection
+  // Journal Entries and Long-Term Aims auto-merge cleanly without blocking task/block review
   const journalPlan = mergeSyncDomain(
     desktopPayload.journalEntries,
     mobilePayload.journalEntries,
     desktopPayload.deletedJournalIds,
     mobilePayload.deletedJournalIds,
+  );
+  const aimPlan = mergeSyncDomain(
+    desktopPayload.aims ?? [],
+    mobilePayload.aims ?? [],
+    desktopPayload.deletedAimIds ?? {},
+    mobilePayload.deletedAimIds ?? {},
   );
 
   const items: SyncDiffItem[] = [];
@@ -918,14 +1061,18 @@ export function buildSyncDiffReport(
 
   const autoMergedJournalCount =
     journalPlan.upsertsFromRemote.length + journalPlan.deletesLocally.length;
+  const autoMergedAimCount =
+    aimPlan.upsertsFromRemote.length + aimPlan.deletesLocally.length;
 
   return {
     diffReport: {
       items,
       counts,
       autoMergedJournalCount,
+      autoMergedAimCount,
     },
     journalPlan,
+    aimPlan,
   };
 }
 
@@ -942,7 +1089,7 @@ export function commitMasterChoices(
   decisions: Record<string, SyncMasterChoice>,
   clientDevice = 'CadenceDesktopHost',
 ): CommittedMasterResult {
-  const { diffReport, journalPlan } = buildSyncDiffReport(desktopPayload, mobilePayload);
+  const { diffReport, journalPlan, aimPlan } = buildSyncDiffReport(desktopPayload, mobilePayload);
   const diffByKey = new Map<string, SyncDiffItem>(diffReport.items.map((i) => [i.key, i]));
 
   const now = Date.now();
@@ -994,6 +1141,7 @@ export function commitMasterChoices(
     if (chosenTask) {
       resolvedTasks.push({
         ...chosenTask,
+        aimId: chosenTask.aimId ?? dt?.aimId ?? null,
         updatedAtMillis: authoritativeTs,
       });
     } else {
@@ -1045,6 +1193,7 @@ export function commitMasterChoices(
     if (chosenBlock) {
       resolvedBlocks.push({
         ...chosenBlock,
+        aimId: chosenBlock.aimId ?? dbItem?.aimId ?? null,
         updatedAtMillis: authoritativeTs,
       });
     } else {
@@ -1060,10 +1209,16 @@ export function commitMasterChoices(
       tasks: resolvedTasks,
       timeBlocks: resolvedBlocks,
       journalEntries: journalPlan.mergedItems,
+      aims: aimPlan.mergedItems,
       deletedTaskIds: resolvedDeletedTaskIds,
       deletedBlockIds: resolvedDeletedBlockIds,
       deletedJournalIds: journalPlan.mergedTombstones,
-      appliedChanges: desktopWins + mobileWins + diffReport.autoMergedJournalCount,
+      deletedAimIds: aimPlan.mergedTombstones,
+      appliedChanges:
+        desktopWins +
+        mobileWins +
+        diffReport.autoMergedJournalCount +
+        diffReport.autoMergedAimCount,
     },
     desktopWins,
     mobileWins,

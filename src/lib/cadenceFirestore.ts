@@ -10,6 +10,9 @@ import {
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
   CADENCE_LIMITS,
+  type AimHorizon,
+  type AimItem,
+  type AimStatus,
   type JournalEntryItem,
   type JournalMood,
   type SubtaskItem,
@@ -78,6 +81,7 @@ export interface TaskPayloadInput {
   dailyReminderHour?: number;
   dailyReminderMinute?: number;
   subtasks?: SubtaskItem[];
+  aimId?: string | null;
 }
 
 export async function createCadenceTask(
@@ -105,6 +109,9 @@ export async function createCadenceTask(
 
   if (input.dueAtMillis != null && input.dueAtMillis >= 0) {
     payload.dueAtMillis = Math.round(input.dueAtMillis);
+  }
+  if (input.aimId) {
+    payload.aimId = input.aimId.slice(0, 128);
   }
   if (input.dailyReminderEnabled !== undefined) {
     payload.dailyReminderEnabled = Boolean(input.dailyReminderEnabled);
@@ -178,6 +185,7 @@ export async function updateCadenceTask(
     completed: Boolean(input.completed),
     completedAtMillis: input.completed ? (input.completedAtMillis ?? Date.now()) : null,
     subtasks: cleanSubtasks(input.subtasks),
+    aimId: input.aimId ? input.aimId.slice(0, 128) : null,
     updatedAt: serverTimestamp(),
   };
 
@@ -213,6 +221,7 @@ export async function restoreCadenceTask(userId: string, task: TaskItem): Promis
   };
   if (task.dueAtMillis != null) payload.dueAtMillis = task.dueAtMillis;
   if (task.completedAtMillis != null) payload.completedAtMillis = task.completedAtMillis;
+  if (task.aimId) payload.aimId = task.aimId.slice(0, 128);
   if (task.dailyReminderEnabled !== undefined) {
     payload.dailyReminderEnabled = task.dailyReminderEnabled;
     payload.dailyReminderHour = task.dailyReminderHour ?? 9;
@@ -239,6 +248,7 @@ export interface TimeBlockInput {
   priority: TaskPriority;
   category: string;
   linkedTaskId?: string | null;
+  aimId?: string | null;
 }
 
 export async function createTimeBlock(
@@ -269,6 +279,9 @@ export async function createTimeBlock(
   };
   if (input.linkedTaskId) {
     payload.linkedTaskId = input.linkedTaskId.slice(0, 128);
+  }
+  if (input.aimId) {
+    payload.aimId = input.aimId.slice(0, 128);
   }
 
   try {
@@ -301,6 +314,7 @@ export async function updateTimeBlock(
       priority: input.priority,
       category: cleanCategory(input.category),
       linkedTaskId: input.linkedTaskId ? input.linkedTaskId.slice(0, 128) : null,
+      aimId: input.aimId ? input.aimId.slice(0, 128) : null,
       completed: Boolean(input.completed),
       updatedAt: serverTimestamp(),
     });
@@ -434,6 +448,134 @@ export async function deleteJournalEntry(userId: string, entryId: string): Promi
   }
 }
 
+// ==========================================
+// AIMS (/users/{userId}/aims/{aimId})
+// ==========================================
+
+export interface AimPayloadInput {
+  title: string;
+  description?: string;
+  category: string;
+  priority: TaskPriority;
+  horizon: AimHorizon;
+  targetDateKey?: string | null;
+  status?: AimStatus;
+  achievedAtMillis?: number | null;
+  milestones?: SubtaskItem[];
+}
+
+export async function createCadenceAim(
+  userId: string,
+  input: AimPayloadInput,
+): Promise<string> {
+  const title = cleanStr(input.title, CADENCE_LIMITS.TITLE_MAX);
+  if (!title) throw new Error('Aim title is required.');
+
+  const aimRef = doc(collection(db, 'users', userId, 'aims'));
+  const path = `users/${userId}/aims/${aimRef.id}`;
+  const status: AimStatus = input.status ?? 'ACTIVE';
+
+  const payload: Record<string, unknown> = {
+    userId,
+    title,
+    description: cleanStr(input.description ?? '', CADENCE_LIMITS.AIM_DESC_MAX),
+    category: cleanCategory(input.category),
+    priority: input.priority,
+    horizon: input.horizon,
+    status,
+    milestones: cleanSubtasks(input.milestones),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (input.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(input.targetDateKey)) {
+    payload.targetDateKey = input.targetDateKey;
+  }
+  if (status === 'ACHIEVED') {
+    payload.achievedAtMillis = input.achievedAtMillis ?? Date.now();
+  }
+
+  try {
+    await setDoc(aimRef, payload);
+    return aimRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCadenceAim(
+  userId: string,
+  aimId: string,
+  input: AimPayloadInput,
+): Promise<void> {
+  const title = cleanStr(input.title, CADENCE_LIMITS.TITLE_MAX);
+  if (!title) return;
+
+  const status: AimStatus = input.status ?? 'ACTIVE';
+  const path = `users/${userId}/aims/${aimId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'aims', aimId), {
+      title,
+      description: cleanStr(input.description ?? '', CADENCE_LIMITS.AIM_DESC_MAX),
+      category: cleanCategory(input.category),
+      priority: input.priority,
+      horizon: input.horizon,
+      targetDateKey:
+        input.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(input.targetDateKey)
+          ? input.targetDateKey
+          : null,
+      status,
+      achievedAtMillis: status === 'ACHIEVED' ? (input.achievedAtMillis ?? Date.now()) : null,
+      milestones: cleanSubtasks(input.milestones),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCadenceAimMilestones(
+  userId: string,
+  aimId: string,
+  milestones: SubtaskItem[],
+): Promise<void> {
+  const path = `users/${userId}/aims/${aimId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'aims', aimId), {
+      milestones: cleanSubtasks(milestones),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function setCadenceAimStatus(
+  userId: string,
+  aimId: string,
+  status: AimStatus,
+): Promise<void> {
+  const path = `users/${userId}/aims/${aimId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'aims', aimId), {
+      status,
+      achievedAtMillis: status === 'ACHIEVED' ? Date.now() : null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCadenceAim(userId: string, aimId: string): Promise<void> {
+  const path = `users/${userId}/aims/${aimId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'aims', aimId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function importCadenceTasksBatch(
   userId: string,
   rawTasks: Array<Partial<TaskItem> & { title?: string }>,
@@ -493,10 +635,12 @@ export async function applyMergedLanPayloadToFirestore(
   currentBlocks: TimeBlockItem[],
   currentJournal: JournalEntryItem[],
   merged: SyncPayloadDto,
+  currentAims: AimItem[] = [],
 ): Promise<number> {
   const existingTaskMap = new Map(currentTasks.map((t) => [t.id, t]));
   const existingBlockMap = new Map(currentBlocks.map((b) => [b.id, b]));
   const existingJournalMap = new Map(currentJournal.map((j) => [j.id, j]));
+  const existingAimMap = new Map(currentAims.map((a) => [a.id, a]));
 
   let batch = writeBatch(db);
   let opCount = 0;
@@ -530,6 +674,7 @@ export async function applyMergedLanPayloadToFirestore(
         completed: Boolean(t.completed),
         completedAtMillis: t.completed ? (t.completedAtMillis ?? Date.now()) : null,
         subtasks: cleanSubtasks(t.subtasks),
+        aimId: t.aimId ? t.aimId.slice(0, 128) : null,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -550,6 +695,7 @@ export async function applyMergedLanPayloadToFirestore(
       };
       if (t.dueAtMillis != null) data.dueAtMillis = t.dueAtMillis;
       if (t.completed && t.completedAtMillis != null) data.completedAtMillis = t.completedAtMillis;
+      if (t.aimId) data.aimId = t.aimId.slice(0, 128);
       batch.set(ref, data);
     }
     opCount += 1;
@@ -582,6 +728,7 @@ export async function applyMergedLanPayloadToFirestore(
         priority: b.priority,
         category: cleanCategory(b.category),
         linkedTaskId: b.linkedTaskId ?? null,
+        aimId: b.aimId ? b.aimId.slice(0, 128) : null,
         completed: Boolean(b.completed),
         updatedAt: serverTimestamp(),
       });
@@ -600,6 +747,7 @@ export async function applyMergedLanPayloadToFirestore(
         updatedAt: serverTimestamp(),
       };
       if (b.linkedTaskId) data.linkedTaskId = b.linkedTaskId;
+      if (b.aimId) data.aimId = b.aimId.slice(0, 128);
       batch.set(ref, data);
     }
     opCount += 1;
@@ -661,6 +809,63 @@ export async function applyMergedLanPayloadToFirestore(
   for (const id of Object.keys(merged.deletedJournalIds)) {
     if (existingJournalMap.has(id)) {
       batch.delete(doc(db, 'users', userId, 'journalEntries', id));
+      opCount += 1;
+      totalMutations += 1;
+      await flushIfNeeded();
+    }
+  }
+
+  for (const a of merged.aims ?? []) {
+    const existing = existingAimMap.get(a.id);
+    const localUpdated = existing?.updatedAt?.toDate().getTime() ?? 0;
+    if (existing && a.updatedAtMillis <= localUpdated) continue;
+
+    const ref = doc(db, 'users', userId, 'aims', a.id);
+    if (existing) {
+      batch.update(ref, {
+        title: cleanStr(a.title, CADENCE_LIMITS.TITLE_MAX),
+        description: cleanStr(a.description, CADENCE_LIMITS.AIM_DESC_MAX),
+        category: cleanCategory(a.category),
+        priority: a.priority,
+        horizon: a.horizon,
+        targetDateKey:
+          a.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(a.targetDateKey)
+            ? a.targetDateKey
+            : null,
+        status: a.status,
+        achievedAtMillis: a.status === 'ACHIEVED' ? (a.achievedAtMillis ?? Date.now()) : null,
+        milestones: cleanSubtasks(a.milestones),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const data: Record<string, unknown> = {
+        userId,
+        title: cleanStr(a.title, CADENCE_LIMITS.TITLE_MAX),
+        description: cleanStr(a.description, CADENCE_LIMITS.AIM_DESC_MAX),
+        category: cleanCategory(a.category),
+        priority: a.priority,
+        horizon: a.horizon,
+        status: a.status,
+        milestones: cleanSubtasks(a.milestones),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (a.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(a.targetDateKey)) {
+        data.targetDateKey = a.targetDateKey;
+      }
+      if (a.status === 'ACHIEVED' && a.achievedAtMillis != null) {
+        data.achievedAtMillis = a.achievedAtMillis;
+      }
+      batch.set(ref, data);
+    }
+    opCount += 1;
+    totalMutations += 1;
+    await flushIfNeeded();
+  }
+
+  for (const id of Object.keys(merged.deletedAimIds ?? {})) {
+    if (existingAimMap.has(id)) {
+      batch.delete(doc(db, 'users', userId, 'aims', id));
       opCount += 1;
       totalMutations += 1;
       await flushIfNeeded();

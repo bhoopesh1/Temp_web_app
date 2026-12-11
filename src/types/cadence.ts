@@ -3,6 +3,8 @@ import type { Timestamp } from 'firebase/firestore';
 export type TaskPriority = 'HIGH' | 'MEDIUM' | 'LOW';
 export type TaskFilterScope = 'TODAY' | 'UPCOMING' | 'OVERDUE' | 'ALL' | 'COMPLETED';
 export type CalendarRange = '1D' | '3D' | '1W' | '2W' | '1M' | '3M' | '6M' | '1Y';
+export type AimHorizon = '1M' | '3M' | '6M' | '1Y' | 'ONGOING';
+export type AimStatus = 'ACTIVE' | 'PAUSED' | 'ACHIEVED';
 export type JournalMood =
   | 'RADIANT'
   | 'GOOD'
@@ -14,6 +16,7 @@ export type IntervalNotificationMode = 'OFF' | 'SPECIFIED' | 'RANDOM';
 export type DesktopStorageMode = 'local' | 'cloud';
 export type CadenceTab =
   | 'dashboard'
+  | 'aims'
   | 'tasks'
   | 'calendar'
   | 'blocks'
@@ -26,6 +29,24 @@ export interface SubtaskItem {
   completed: boolean;
 }
 
+export interface AimItem {
+  id: string;
+  userId: string;
+  title: string;
+  description: string;
+  category: string;
+  priority: TaskPriority;
+  horizon: AimHorizon;
+  targetDateKey?: string | null;
+  status: AimStatus;
+  achievedAtMillis?: number | null;
+  milestones?: SubtaskItem[];
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+  localCreatedAtMillis?: number;
+  localUpdatedAtMillis?: number;
+}
+
 export interface TaskItem {
   id: string;
   userId: string;
@@ -33,6 +54,7 @@ export interface TaskItem {
   notes: string;
   priority: TaskPriority;
   category: string;
+  aimId?: string | null;
   dueAtMillis?: number | null;
   reminderEnabled: boolean;
   dailyReminderEnabled?: boolean;
@@ -58,6 +80,7 @@ export interface TimeBlockItem {
   priority: TaskPriority;
   category: string;
   linkedTaskId?: string | null;
+  aimId?: string | null;
   completed: boolean;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
@@ -88,6 +111,7 @@ export interface TombstoneMapSnapshot {
   deletedTasks: Record<string, number>;
   deletedBlocks: Record<string, number>;
   deletedJournalEntries: Record<string, number>;
+  deletedAims?: Record<string, number>;
 }
 
 export interface CadencePreferences {
@@ -135,6 +159,14 @@ export const DEFAULT_CADENCE_PREFERENCES: CadencePreferences = {
 };
 
 export const PRESET_CATEGORIES = ['Work', 'Personal', 'Health', 'Errands', 'Focus'] as const;
+
+export const AIM_HORIZONS: { id: AimHorizon; label: string; shortLabel: string }[] = [
+  { id: '1M', label: '1 Month', shortLabel: '1M' },
+  { id: '3M', label: '3 Months', shortLabel: '3M' },
+  { id: '6M', label: '6 Months', shortLabel: '6M' },
+  { id: '1Y', label: '1 Year', shortLabel: '1Y' },
+  { id: 'ONGOING', label: 'Ongoing Vision', shortLabel: 'Ongoing' },
+];
 
 export const CALENDAR_RANGES: { id: CalendarRange; label: string }[] = [
   { id: '1D', label: '1 Day' },
@@ -198,6 +230,8 @@ export const CADENCE_LIMITS = {
   SUBTASKS_MAX: 30,
   SUBTASK_ID_MAX: 64,
   SUBTASK_TITLE_MAX: 120,
+  AIM_DESC_MAX: 1500,
+  AIM_MILESTONES_MAX: 30,
   JOURNAL_CONTENT_MAX: 5000,
   GRATITUDE_MAX: 600,
   PROMPT_Q_MAX: 220,

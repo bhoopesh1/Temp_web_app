@@ -7,6 +7,7 @@ import {
   Moon,
   Settings,
   Sun,
+  Target,
   View,
   Wifi,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import type { CadenceTab } from '../types/cadence';
 interface CadenceSidebarProps {
   activeTab: CadenceTab;
   onSelectTab: (tab: CadenceTab) => void;
+  activeAimsCount?: number;
   activeTasksCount: number;
   todayBlocksCount: number;
   journalStreak: number;
@@ -31,6 +33,7 @@ interface CadenceSidebarProps {
 export function CadenceSidebar({
   activeTab,
   onSelectTab,
+  activeAimsCount = 0,
   activeTasksCount,
   todayBlocksCount,
   journalStreak,
@@ -50,6 +53,7 @@ export function CadenceSidebar({
     badge?: number | string;
   }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutGrid },
+    { id: 'aims', label: 'Aims', icon: Target, badge: activeAimsCount || undefined },
     { id: 'tasks', label: 'Tasks', icon: CheckCircle2, badge: activeTasksCount },
     { id: 'calendar', label: 'Calendar', icon: Calendar },
     { id: 'blocks', label: 'Blocks', icon: View, badge: todayBlocksCount || undefined },

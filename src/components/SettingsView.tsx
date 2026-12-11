@@ -21,6 +21,7 @@ import { formatDurationShort, formatMinuteOfDay } from '../lib/cadenceLogic';
 import { isFileSystemAccessSupported } from '../lib/localWorkspaceStore';
 import type { LanHostStatusDto } from '../lib/lanSyncProtocol';
 import type {
+  AimItem,
   CadencePreferences,
   DesktopStorageMode,
   IntervalNotificationMode,
@@ -49,6 +50,7 @@ interface SettingsViewProps {
   tasks: TaskItem[];
   blocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
+  aims?: AimItem[];
   onImportTasks: (rawTasks: Array<Partial<TaskItem> & { title?: string }>) => Promise<number>;
   onNotifyBanner: (message: string) => void;
   onSignOut: () => void;
@@ -74,6 +76,7 @@ export function SettingsView({
   tasks,
   blocks,
   journalEntries,
+  aims = [],
   onImportTasks,
   onNotifyBanner,
   onSignOut,
@@ -171,6 +174,17 @@ export function SettingsView({
         promptAnswer: j.promptAnswer,
         tags: j.tags,
         pinned: j.pinned,
+      })),
+      aims: aims.map((a) => ({
+        title: a.title,
+        description: a.description,
+        category: a.category,
+        priority: a.priority,
+        horizon: a.horizon,
+        targetDateKey: a.targetDateKey ?? null,
+        status: a.status,
+        achievedAtMillis: a.achievedAtMillis ?? null,
+        milestones: a.milestones ?? [],
       })),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -769,8 +783,8 @@ export function SettingsView({
                 Backup &amp; Task Import (JSON)
               </p>
               <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                Export all {tasks.length} tasks, {blocks.length} blocks, and {journalEntries.length}{' '}
-                journal entries, or import tasks JSON.
+                Export all {aims.length} aims, {tasks.length} tasks, {blocks.length} blocks, and{' '}
+                {journalEntries.length} journal entries, or import tasks JSON.
               </p>
             </div>
             <div className="flex items-center gap-2">

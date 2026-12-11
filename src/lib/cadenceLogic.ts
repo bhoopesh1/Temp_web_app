@@ -1,4 +1,7 @@
 import type {
+  AimHorizon,
+  AimItem,
+  AimStatus,
   JournalEntryItem,
   JournalMood,
   SubtaskItem,
@@ -197,6 +200,7 @@ export function filterAndSortTasks(
   selectedCategory: string | null,
   searchQuery: string,
   nowMillis = Date.now(),
+  selectedAimId: string | null = null,
 ): TaskItem[] {
   const q = searchQuery.trim().toLowerCase();
   const priorityOrder: Record<TaskPriority, number> = {
@@ -214,6 +218,11 @@ export function filterAndSortTasks(
       if (selectedPriority && t.priority !== selectedPriority) return false;
       if (selectedCategory && t.category.toLowerCase() !== selectedCategory.toLowerCase()) {
         return false;
+      }
+      if (selectedAimId === '__UNASSIGNED__') {
+        if (t.aimId) return false;
+      } else if (selectedAimId) {
+        if (t.aimId !== selectedAimId) return false;
       }
       if (q) {
         const match =
@@ -733,5 +742,200 @@ export function buildDayTimelineEntries(
   }
 
   return entries;
+}
+
+// ==========================================
+// AIMS (LONG-TERM GOALS) HELPERS
+// ==========================================
+
+export interface AimProgressMetrics {
+  doneMilestones: number;
+  totalMilestones: number;
+  totalTasks: number;
+  completedTasks: number;
+  activeTasks: number;
+  overdueTasks: number;
+  doneSubtasks: number;
+  totalSubtasks: number;
+  blockCount: number;
+  scheduledMinutes: number;
+  completedMinutes: number;
+  overallPercent: number;
+}
+
+export function computeAimProgress(
+  aim: AimItem,
+  tasks: TaskItem[],
+  blocks: TimeBlockItem[],
+  nowMillis = Date.now(),
+): AimProgressMetrics {
+  const milestones = aim.milestones ?? [];
+  const doneMilestones = milestones.filter((m) => m.completed).length;
+  const totalMilestones = milestones.length;
+
+  const linkedTasks = tasks.filter((t) => t.aimId === aim.id);
+  const linkedTaskIdSet = new Set(linkedTasks.map((t) => t.id));
+
+  let completedTasks = 0;
+  let activeTasks = 0;
+  let overdueTasks = 0;
+  let doneSubtasks = 0;
+  let totalSubtasks = 0;
+
+  for (const t of linkedTasks) {
+    if (t.completed) {
+      completedTasks += 1;
+    } else {
+      activeTasks += 1;
+      if (isTaskOverdue(t, nowMillis)) overdueTasks += 1;
+    }
+    const subProg = getSubtaskProgress(t);
+    doneSubtasks += subProg.done;
+    totalSubtasks += subProg.total;
+  }
+
+  const linkedBlocks = blocks.filter(
+    (b) => b.aimId === aim.id || (b.linkedTaskId != null && linkedTaskIdSet.has(b.linkedTaskId)),
+  );
+  let scheduledMinutes = 0;
+  let completedMinutes = 0;
+  for (const b of linkedBlocks) {
+    const dur = Math.max(CADENCE_LIMITS.DURATION_MIN, b.durationMinutes);
+    scheduledMinutes += dur;
+    if (b.completed) completedMinutes += dur;
+  }
+
+  let overallPercent = 0;
+  if (aim.status === 'ACHIEVED') {
+    overallPercent = 100;
+  } else {
+    const totalUnits = totalMilestones + linkedTasks.length;
+    const doneUnits = doneMilestones + completedTasks;
+    if (totalUnits > 0) {
+      overallPercent = Math.round((doneUnits / totalUnits) * 100);
+    } else if (scheduledMinutes > 0) {
+      overallPercent = Math.round((completedMinutes / scheduledMinutes) * 100);
+    }
+  }
+
+  return {
+    doneMilestones,
+    totalMilestones,
+    totalTasks: linkedTasks.length,
+    completedTasks,
+    activeTasks,
+    overdueTasks,
+    doneSubtasks,
+    totalSubtasks,
+    blockCount: linkedBlocks.length,
+    scheduledMinutes,
+    completedMinutes,
+    overallPercent,
+  };
+}
+
+export function filterAndSortAims(
+  aims: AimItem[],
+  statusFilter: AimStatus | 'ALL' = 'ALL',
+  categoryFilter: string | null = null,
+  horizonFilter: AimHorizon | 'ALL' = 'ALL',
+  searchQuery = '',
+): AimItem[] {
+  const q = searchQuery.trim().toLowerCase();
+  const statusOrder: Record<AimStatus, number> = {
+    ACTIVE: 0,
+    PAUSED: 1,
+    ACHIEVED: 2,
+  };
+  const priorityOrder: Record<TaskPriority, number> = {
+    HIGH: 0,
+    MEDIUM: 1,
+    LOW: 2,
+  };
+  const horizonOrder: Record<AimHorizon, number> = {
+    '1M': 0,
+    '3M': 1,
+    '6M': 2,
+    '1Y': 3,
+    ONGOING: 4,
+  };
+
+  return [...aims]
+    .filter((a) => {
+      if (statusFilter !== 'ALL' && a.status !== statusFilter) return false;
+      if (categoryFilter && a.category.trim().toLowerCase() !== categoryFilter.trim().toLowerCase()) {
+        return false;
+      }
+      if (horizonFilter !== 'ALL' && a.horizon !== horizonFilter) return false;
+      if (q) {
+        const match =
+          a.title.toLowerCase().includes(q) ||
+          a.description.toLowerCase().includes(q) ||
+          a.category.toLowerCase().includes(q) ||
+          (a.milestones ?? []).some((m) => m.title.toLowerCase().includes(q));
+        if (!match) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (statusOrder[a.status] !== statusOrder[b.status]) {
+        return statusOrder[a.status] - statusOrder[b.status];
+      }
+      if (priorityOrder[a.priority] !== priorityOrder[b.priority]) {
+        return priorityOrder[a.priority] - priorityOrder[b.priority];
+      }
+      if (horizonOrder[a.horizon] !== horizonOrder[b.horizon]) {
+        return horizonOrder[a.horizon] - horizonOrder[b.horizon];
+      }
+      const aDate = a.targetDateKey ?? '9999-12-31';
+      const bDate = b.targetDateKey ?? '9999-12-31';
+      if (aDate !== bDate) return aDate.localeCompare(bDate);
+      return a.title.localeCompare(b.title);
+    });
+}
+
+export interface AimCategoryGroup {
+  category: string;
+  aims: AimItem[];
+  activeCount: number;
+  achievedCount: number;
+  avgProgressPercent: number;
+}
+
+export function groupAimsByCategory(
+  aims: AimItem[],
+  progressByAimId: Record<string, AimProgressMetrics>,
+): AimCategoryGroup[] {
+  const map = new Map<string, { label: string; aims: AimItem[] }>();
+  for (const aim of aims) {
+    const label = aim.category.trim() || 'Personal';
+    const key = label.toLowerCase();
+    const bucket = map.get(key);
+    if (bucket) {
+      bucket.aims.push(aim);
+    } else {
+      map.set(key, { label, aims: [aim] });
+    }
+  }
+
+  return Array.from(map.values())
+    .map(({ label, aims: groupAims }) => {
+      let activeCount = 0;
+      let achievedCount = 0;
+      let sumPct = 0;
+      for (const a of groupAims) {
+        if (a.status === 'ACTIVE') activeCount += 1;
+        if (a.status === 'ACHIEVED') achievedCount += 1;
+        sumPct += progressByAimId[a.id]?.overallPercent ?? 0;
+      }
+      return {
+        category: label,
+        aims: groupAims,
+        activeCount,
+        achievedCount,
+        avgProgressPercent: groupAims.length > 0 ? Math.round(sumPct / groupAims.length) : 0,
+      };
+    })
+    .sort((a, b) => b.activeCount - a.activeCount || a.category.localeCompare(b.category));
 }
 

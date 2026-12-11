@@ -12,21 +12,27 @@ import {
 import {
   applyMergedLanPayloadToFirestore,
   cleanSubtasks,
+  createCadenceAim,
   createCadenceTask,
   createJournalEntry,
   createTimeBlock,
+  deleteCadenceAim,
   deleteCadenceTask,
   deleteJournalEntry,
   deleteTimeBlock,
   importCadenceTasksBatch,
   restoreCadenceTask,
+  setCadenceAimStatus,
   toggleCadenceTaskCompleted,
   toggleJournalPin,
   toggleTimeBlockCompleted,
+  updateCadenceAim,
+  updateCadenceAimMilestones,
   updateCadenceTask,
   updateCadenceTaskSubtasks,
   updateJournalEntry,
   updateTimeBlock,
+  type AimPayloadInput,
   type JournalEntryInput,
   type TaskPayloadInput,
   type TimeBlockInput,
@@ -71,6 +77,8 @@ import {
   CADENCE_LIMITS,
   DEFAULT_CADENCE_PREFERENCES,
   PRESET_CATEGORIES,
+  type AimItem,
+  type AimStatus,
   type CadencePreferences,
   type CadenceTab,
   type DesktopStorageMode,
@@ -89,6 +97,9 @@ import { TasksView } from './components/TasksView';
 import { TaskEditorModal } from './components/TaskEditorModal';
 
 // Lazy-load secondary views so initial launch is fast and lightweight
+const AimsView = lazy(() =>
+  import('./components/AimsView').then((m) => ({ default: m.AimsView })),
+);
 const CalendarView = lazy(() =>
   import('./components/CalendarView').then((m) => ({ default: m.CalendarView })),
 );
@@ -114,6 +125,10 @@ const TAB_TITLES: Record<CadenceTab, { title: string; subtitle: string }> = {
   dashboard: {
     title: 'Dashboard',
     subtitle: "Today's progress, completion momentum, blocks, and reflection",
+  },
+  aims: {
+    title: 'Aims',
+    subtitle: 'Long-term goals categorized by focus area, milestones, and linked execution',
   },
   tasks: {
     title: 'Tasks',
@@ -154,6 +169,7 @@ interface InitialBootSnapshot {
   tasks: TaskItem[];
   blocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
+  aims: AimItem[];
   tombstones: TombstoneMapSnapshot;
   preferences: CadencePreferences;
   instantReady: boolean;
@@ -171,6 +187,7 @@ function buildInitialBoot(): InitialBootSnapshot {
       tasks: local.tasks,
       blocks: local.timeBlocks,
       journalEntries: local.journalEntries,
+      aims: local.aims,
       tombstones: loadTombstones('guest'),
       preferences: { ...loadPreferences('guest'), storageMode: 'local' },
       instantReady: true,
@@ -185,6 +202,7 @@ function buildInitialBoot(): InitialBootSnapshot {
       tasks: cached?.tasks ?? [],
       blocks: cached?.timeBlocks ?? [],
       journalEntries: cached?.journalEntries ?? [],
+      aims: cached?.aims ?? [],
       tombstones: loadTombstones(lastUser.uid),
       preferences: { ...loadPreferences(lastUser.uid), storageMode: 'cloud' },
       instantReady: true,
@@ -197,7 +215,13 @@ function buildInitialBoot(): InitialBootSnapshot {
     tasks: [],
     blocks: [],
     journalEntries: [],
-    tombstones: { deletedTasks: {}, deletedBlocks: {}, deletedJournalEntries: {} },
+    aims: [],
+    tombstones: {
+      deletedTasks: {},
+      deletedBlocks: {},
+      deletedJournalEntries: {},
+      deletedAims: {},
+    },
     preferences: { ...DEFAULT_CADENCE_PREFERENCES, storageMode: 'cloud' },
     instantReady: false,
   };
@@ -219,6 +243,7 @@ function CadenceWorkspace() {
   const [journalEntries, setJournalEntries] = useState<JournalEntryItem[]>(
     initialBoot.journalEntries,
   );
+  const [aims, setAims] = useState<AimItem[]>(initialBoot.aims);
   const [tombstones, setTombstones] = useState<TombstoneMapSnapshot>(initialBoot.tombstones);
   const [isDataLoading, setIsDataLoading] = useState<boolean>(!initialBoot.instantReady);
 
@@ -228,6 +253,8 @@ function CadenceWorkspace() {
   const [prefillJournalDayKey, setPrefillJournalDayKey] = useState<string | null>(null);
   const [openTaskCreateNonce, setOpenTaskCreateNonce] = useState(0);
   const [prefillCreateDueDate, setPrefillCreateDueDate] = useState<string | null>(null);
+  const [prefillCreateAimId, setPrefillCreateAimId] = useState<string | null>(null);
+  const [externalTasksAimFilterId, setExternalTasksAimFilterId] = useState<string | null>(null);
   const [editingTaskModalTarget, setEditingTaskModalTarget] = useState<TaskItem | null>(null);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
@@ -257,8 +284,8 @@ function CadenceWorkspace() {
   const isApplyingRemoteSyncRef = useRef(false);
   const hasSyncedHostInitRef = useRef(false);
 
-  const latestDataRef = useRef({ tasks, blocks, journalEntries, tombstones });
-  latestDataRef.current = { tasks, blocks, journalEntries, tombstones };
+  const latestDataRef = useRef({ tasks, blocks, journalEntries, aims, tombstones });
+  latestDataRef.current = { tasks, blocks, journalEntries, aims, tombstones };
 
   if (fatalError) {
     throw fatalError;
@@ -302,6 +329,7 @@ function CadenceWorkspace() {
           setTasks([]);
           setBlocks([]);
           setJournalEntries([]);
+          setAims([]);
           setIsDataLoading(false);
         }
       }
@@ -318,6 +346,7 @@ function CadenceWorkspace() {
       setTasks(local.tasks);
       setBlocks(local.timeBlocks);
       setJournalEntries(local.journalEntries);
+      setAims(local.aims);
       setTombstones(loadTombstones('guest'));
       setIsDataLoading(false);
       return;
@@ -329,18 +358,26 @@ function CadenceWorkspace() {
 
     // Warm cache keeps the UI interactive immediately while Firestore revalidates
     const warm = loadCloudWarmCache(activeUid);
-    if (warm && tasks.length === 0 && blocks.length === 0 && journalEntries.length === 0) {
+    if (
+      warm &&
+      tasks.length === 0 &&
+      blocks.length === 0 &&
+      journalEntries.length === 0 &&
+      aims.length === 0
+    ) {
       setTasks(warm.tasks);
       setBlocks(warm.timeBlocks);
       setJournalEntries(warm.journalEntries);
+      setAims(warm.aims);
       setIsDataLoading(false);
     }
 
     let tasksReady = false;
     let blocksReady = false;
     let journalReady = false;
+    let aimsReady = false;
     const checkReady = () => {
-      if (tasksReady && blocksReady && journalReady) {
+      if (tasksReady && blocksReady && journalReady && aimsReady) {
         setIsDataLoading(false);
       }
     };
@@ -419,10 +456,33 @@ function CadenceWorkspace() {
       },
     );
 
+    const aimsPath = `users/${activeUid}/aims`;
+    const unsubAims = onSnapshot(
+      query(collection(db, 'users', activeUid, 'aims'), orderBy('createdAt', 'desc'), limit(200)),
+      (snap) => {
+        setAims(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<AimItem, 'id'>),
+          })),
+        );
+        aimsReady = true;
+        checkReady();
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, aimsPath);
+        } catch (structuredErr) {
+          setFatalError(structuredErr as Error);
+        }
+      },
+    );
+
     return () => {
       unsubTasks();
       unsubBlocks();
       unsubJournal();
+      unsubAims();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceScopeKey, isLocalMode, user?.uid]);
@@ -435,24 +495,41 @@ function CadenceWorkspace() {
         tasks,
         timeBlocks: blocks,
         journalEntries,
+        aims,
       });
     } else if (user) {
-      saveCloudWarmCache(user.uid, tasks, blocks, journalEntries, tombstones);
+      saveCloudWarmCache(user.uid, tasks, blocks, journalEntries, tombstones, aims);
     }
-  }, [isLocalMode, isDataLoading, workspaceScopeKey, user, tasks, blocks, journalEntries, tombstones]);
+  }, [
+    isLocalMode,
+    isDataLoading,
+    workspaceScopeKey,
+    user,
+    tasks,
+    blocks,
+    journalEntries,
+    aims,
+    tombstones,
+  ]);
 
   // Auto-write to user's linked local desktop .json file when File System Access handle is active
   useEffect(() => {
     if (!linkedDesktopFile || !workspaceScopeKey || isDataLoading) return;
     const timer = setTimeout(() => {
       const cur = latestDataRef.current;
-      const payload = toSyncPayload(cur.tasks, cur.blocks, cur.journalEntries, cur.tombstones);
+      const payload = toSyncPayload(
+        cur.tasks,
+        cur.blocks,
+        cur.journalEntries,
+        cur.tombstones,
+        cur.aims,
+      );
       void writePayloadToDesktopFile(linkedDesktopFile, payload).catch(() => {
         // Ignore if file permission revoked
       });
     }, 350);
     return () => clearTimeout(timer);
-  }, [linkedDesktopFile, workspaceScopeKey, isDataLoading, tasks, blocks, journalEntries, tombstones]);
+  }, [linkedDesktopFile, workspaceScopeKey, isDataLoading, tasks, blocks, journalEntries, aims, tombstones]);
 
   // Persist tombstones
   useEffect(() => {
@@ -462,7 +539,7 @@ function CadenceWorkspace() {
 
   const buildCurrentSyncPayload = useCallback((): SyncPayloadDto => {
     const cur = latestDataRef.current;
-    return toSyncPayload(cur.tasks, cur.blocks, cur.journalEntries, cur.tombstones);
+    return toSyncPayload(cur.tasks, cur.blocks, cur.journalEntries, cur.tombstones, cur.aims);
   }, []);
 
   const applyAuthoritativePayload = useCallback(
@@ -473,6 +550,7 @@ function CadenceWorkspace() {
         deletedTasks: resolvedPayload.deletedTaskIds ?? {},
         deletedBlocks: resolvedPayload.deletedBlockIds ?? {},
         deletedJournalEntries: resolvedPayload.deletedJournalIds ?? {},
+        deletedAims: resolvedPayload.deletedAimIds ?? {},
       };
 
       isApplyingRemoteSyncRef.current = true;
@@ -485,6 +563,7 @@ function CadenceWorkspace() {
           setTasks(nextLocal.tasks);
           setBlocks(nextLocal.timeBlocks);
           setJournalEntries(nextLocal.journalEntries);
+          setAims(nextLocal.aims);
           saveLocalWorkspaceData(nextLocal);
         } else if (user) {
           await applyMergedLanPayloadToFirestore(
@@ -493,6 +572,7 @@ function CadenceWorkspace() {
             cur.blocks,
             cur.journalEntries,
             resolvedPayload,
+            cur.aims,
           );
         }
       } finally {
@@ -513,6 +593,7 @@ function CadenceWorkspace() {
         cur.blocks,
         cur.journalEntries,
         cur.tombstones,
+        cur.aims,
       );
       const mergeResult = mergeSyncPayloads(localPayload, incomingPayload, 'CadenceWebHost');
       await applyAuthoritativePayload(mergeResult.mergedPayload);
@@ -583,7 +664,9 @@ function CadenceWorkspace() {
               msg.payload.tasks.length > 0 ||
               msg.payload.timeBlocks.length > 0 ||
               msg.payload.journalEntries.length > 0 ||
-              Object.keys(msg.payload.deletedTaskIds ?? {}).length > 0;
+              (msg.payload.aims?.length ?? 0) > 0 ||
+              Object.keys(msg.payload.deletedTaskIds ?? {}).length > 0 ||
+              Object.keys(msg.payload.deletedAimIds ?? {}).length > 0;
             if (hasRemoteData && !hasSyncedHostInitRef.current) {
               hasSyncedHostInitRef.current = true;
               void applyMergedPayload(msg.payload);
@@ -671,7 +754,13 @@ function CadenceWorkspace() {
     const timer = setTimeout(() => {
       if (isApplyingRemoteSyncRef.current) return;
       const cur = latestDataRef.current;
-      const payload = toSyncPayload(cur.tasks, cur.blocks, cur.journalEntries, cur.tombstones);
+      const payload = toSyncPayload(
+        cur.tasks,
+        cur.blocks,
+        cur.journalEntries,
+        cur.tombstones,
+        cur.aims,
+      );
       const mode = hasSyncedHostInitRef.current ? 'replace' : 'merge';
       void fetch('/api/v1/host/state', {
         method: 'POST',
@@ -691,6 +780,7 @@ function CadenceWorkspace() {
     tasks,
     blocks,
     journalEntries,
+    aims,
     tombstones,
   ]);
 
@@ -824,13 +914,20 @@ function CadenceWorkspace() {
     }
     return ids;
   }, [blocks]);
+  const activeAimsCount = useMemo(
+    () => aims.filter((a) => a.status === 'ACTIVE').length,
+    [aims],
+  );
   const allTaskCategories = useMemo(() => {
     const set = new Set<string>(PRESET_CATEGORIES);
+    for (const a of aims) {
+      if (a.category) set.add(a.category);
+    }
     for (const t of tasks) {
       if (t.category) set.add(t.category);
     }
     return Array.from(set);
-  }, [tasks]);
+  }, [aims, tasks]);
 
   function handleUpdatePreferences(patch: Partial<CadencePreferences>) {
     setPreferences((prev) => {
@@ -851,7 +948,7 @@ function CadenceWorkspace() {
     setAuthError(null);
     const wasLocal = isLocalMode;
     const localSnapshot = wasLocal
-      ? toSyncPayload(tasks, blocks, journalEntries, tombstones)
+      ? toSyncPayload(tasks, blocks, journalEntries, tombstones, aims)
       : null;
 
     try {
@@ -866,7 +963,8 @@ function CadenceWorkspace() {
         cred.user &&
         (localSnapshot.tasks.length > 0 ||
           localSnapshot.timeBlocks.length > 0 ||
-          localSnapshot.journalEntries.length > 0)
+          localSnapshot.journalEntries.length > 0 ||
+          (localSnapshot.aims?.length ?? 0) > 0)
       ) {
         await applyMergedLanPayloadToFirestore(
           cred.user.uid,
@@ -874,6 +972,7 @@ function CadenceWorkspace() {
           [],
           [],
           localSnapshot,
+          [],
         );
         setToast({ message: 'Switched to Cloud Mode & synced your local workspace' });
       }
@@ -891,6 +990,7 @@ function CadenceWorkspace() {
     setTasks(local.tasks);
     setBlocks(local.timeBlocks);
     setJournalEntries(local.journalEntries);
+    setAims(local.aims);
     setTombstones(loadTombstones('guest'));
     setPreferences({ ...loadPreferences('guest'), storageMode: 'local' });
     setIsDataLoading(false);
@@ -905,6 +1005,7 @@ function CadenceWorkspace() {
         tasks: tasks.map((t) => ({ ...t, userId: 'guest' })),
         timeBlocks: blocks.map((b) => ({ ...b, userId: 'guest' })),
         journalEntries: journalEntries.map((j) => ({ ...j, userId: 'guest' })),
+        aims: aims.map((a) => ({ ...a, userId: 'guest' })),
       };
       saveLocalWorkspaceData(snapshotData);
       saveTombstones('guest', tombstones);
@@ -917,16 +1018,17 @@ function CadenceWorkspace() {
 
     // Switching to Cloud mode
     if (user) {
-      const localSnapshot = toSyncPayload(tasks, blocks, journalEntries, tombstones);
+      const localSnapshot = toSyncPayload(tasks, blocks, journalEntries, tombstones, aims);
       saveStorageMode('cloud');
       setStorageMode('cloud');
       handleUpdatePreferences({ storageMode: 'cloud' });
       if (
         localSnapshot.tasks.length > 0 ||
         localSnapshot.timeBlocks.length > 0 ||
-        localSnapshot.journalEntries.length > 0
+        localSnapshot.journalEntries.length > 0 ||
+        (localSnapshot.aims?.length ?? 0) > 0
       ) {
-        await applyMergedLanPayloadToFirestore(user.uid, [], [], [], localSnapshot);
+        await applyMergedLanPayloadToFirestore(user.uid, [], [], [], localSnapshot, []);
       }
       setToast({ message: 'Switched to Firebase Cloud + Local Cache' });
     } else {
@@ -982,6 +1084,7 @@ function CadenceWorkspace() {
         setTasks([]);
         setBlocks([]);
         setJournalEntries([]);
+        setAims([]);
       }
       return;
     }
@@ -992,6 +1095,11 @@ function CadenceWorkspace() {
   const handleConsumeOpenCreate = useCallback(() => {
     setOpenTaskCreateNonce(0);
     setPrefillCreateDueDate(null);
+    setPrefillCreateAimId(null);
+  }, []);
+
+  const handleConsumeExternalAimFilter = useCallback(() => {
+    setExternalTasksAimFilterId(null);
   }, []);
 
   const handleClearPrefillBlockTask = useCallback(() => {
@@ -1137,6 +1245,7 @@ function CadenceWorkspace() {
         notes: (input.notes ?? '').trim().slice(0, CADENCE_LIMITS.NOTES_MAX),
         priority: input.priority,
         category: input.category.trim() || 'Personal',
+        aimId: input.aimId ?? null,
         dueAtMillis: input.dueAtMillis ?? null,
         reminderEnabled: Boolean(input.reminderEnabled),
         dailyReminderEnabled: Boolean(input.dailyReminderEnabled),
@@ -1174,6 +1283,7 @@ function CadenceWorkspace() {
             priority: nextTask.priority,
             category: nextTask.category,
             linkedTaskId: newId,
+            aimId: nextTask.aimId ?? null,
             completed: false,
             createdAt: null,
             updatedAt: null,
@@ -1209,6 +1319,7 @@ function CadenceWorkspace() {
             priority: input.priority,
             category: input.category,
             linkedTaskId: taskId,
+            aimId: input.aimId ?? null,
           });
         } else {
           setToast({ message: 'Task saved, but today has no open non-overlapping slot' });
@@ -1274,6 +1385,7 @@ function CadenceWorkspace() {
                 notes: (input.notes ?? '').trim().slice(0, CADENCE_LIMITS.NOTES_MAX),
                 priority: input.priority,
                 category: input.category.trim() || 'Personal',
+                aimId: input.aimId ?? null,
                 dueAtMillis: input.dueAtMillis ?? null,
                 reminderEnabled: Boolean(input.reminderEnabled),
                 dailyReminderEnabled: Boolean(input.dailyReminderEnabled),
@@ -1425,6 +1537,7 @@ function CadenceWorkspace() {
         priority: input.priority,
         category: input.category.trim() || 'Work',
         linkedTaskId: input.linkedTaskId ?? null,
+        aimId: input.aimId ?? null,
         completed: false,
         createdAt: null,
         updatedAt: null,
@@ -1479,6 +1592,7 @@ function CadenceWorkspace() {
                 priority: input.priority,
                 category: input.category.trim() || 'Work',
                 linkedTaskId: input.linkedTaskId ?? null,
+                aimId: input.aimId ?? null,
                 completed: Boolean(input.completed),
                 localUpdatedAtMillis: now,
               }
@@ -1664,6 +1778,196 @@ function CadenceWorkspace() {
     }
   }
 
+  // =====================================
+  // AIM (LONG-TERM GOAL) OPERATIONS
+  // =====================================
+
+  async function handleCreateAim(input: AimPayloadInput) {
+    if (!uid) return;
+    const cleanMilestones = cleanSubtasks(input.milestones);
+    const status: AimStatus = input.status ?? 'ACTIVE';
+
+    if (isLocalMode) {
+      const now = Date.now();
+      const newAim: AimItem = {
+        id: `aim_${now}_${Math.random().toString(36).slice(2, 7)}`,
+        userId: 'guest',
+        title: input.title.trim().slice(0, CADENCE_LIMITS.TITLE_MAX),
+        description: (input.description ?? '').trim().slice(0, CADENCE_LIMITS.AIM_DESC_MAX),
+        category: input.category.trim().slice(0, CADENCE_LIMITS.CATEGORY_MAX) || 'Personal',
+        priority: input.priority,
+        horizon: input.horizon,
+        targetDateKey:
+          input.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(input.targetDateKey)
+            ? input.targetDateKey
+            : null,
+        status,
+        achievedAtMillis: status === 'ACHIEVED' ? (input.achievedAtMillis ?? now) : null,
+        milestones: cleanMilestones,
+        createdAt: null,
+        updatedAt: null,
+        localCreatedAtMillis: now,
+        localUpdatedAtMillis: now,
+      };
+      setAims((prev) => [newAim, ...prev]);
+      setToast({ message: `Created aim "${newAim.title}"` });
+      return;
+    }
+
+    try {
+      await createCadenceAim(uid, { ...input, milestones: cleanMilestones });
+      setToast({ message: `Created aim "${input.title.trim()}"` });
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  async function handleUpdateAim(aimId: string, input: AimPayloadInput) {
+    if (!uid) return;
+    const cleanMilestones = cleanSubtasks(input.milestones);
+    const status: AimStatus = input.status ?? 'ACTIVE';
+
+    if (isLocalMode) {
+      const now = Date.now();
+      setAims((prev) =>
+        prev.map((a) =>
+          a.id === aimId
+            ? {
+                ...a,
+                title: input.title.trim().slice(0, CADENCE_LIMITS.TITLE_MAX),
+                description: (input.description ?? '').trim().slice(0, CADENCE_LIMITS.AIM_DESC_MAX),
+                category: input.category.trim().slice(0, CADENCE_LIMITS.CATEGORY_MAX) || 'Personal',
+                priority: input.priority,
+                horizon: input.horizon,
+                targetDateKey:
+                  input.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(input.targetDateKey)
+                    ? input.targetDateKey
+                    : null,
+                status,
+                achievedAtMillis:
+                  status === 'ACHIEVED' ? (input.achievedAtMillis ?? a.achievedAtMillis ?? now) : null,
+                milestones: cleanMilestones,
+                localUpdatedAtMillis: now,
+              }
+            : a,
+        ),
+      );
+      setToast({ message: `Updated aim "${input.title.trim()}"` });
+      return;
+    }
+
+    try {
+      await updateCadenceAim(uid, aimId, { ...input, milestones: cleanMilestones });
+      setToast({ message: `Updated aim "${input.title.trim()}"` });
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  async function handleSetAimStatus(aim: AimItem, status: AimStatus) {
+    if (!uid) return;
+    if (isLocalMode) {
+      const now = Date.now();
+      setAims((prev) =>
+        prev.map((a) =>
+          a.id === aim.id
+            ? {
+                ...a,
+                status,
+                achievedAtMillis: status === 'ACHIEVED' ? now : null,
+                localUpdatedAtMillis: now,
+              }
+            : a,
+        ),
+      );
+    } else {
+      try {
+        await setCadenceAimStatus(uid, aim.id, status);
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+    }
+
+    if (status === 'ACHIEVED') {
+      setToast({ message: `Achieved aim "${aim.title}"` });
+    } else if (status === 'PAUSED') {
+      setToast({ message: `Paused aim "${aim.title}"` });
+    } else {
+      setToast({ message: `Activated aim "${aim.title}"` });
+    }
+  }
+
+  async function handleUpdateAimMilestonesList(aim: AimItem, nextMilestones: SubtaskItem[]) {
+    if (!uid) return;
+    const cleaned = cleanSubtasks(nextMilestones);
+    if (isLocalMode) {
+      const now = Date.now();
+      setAims((prev) =>
+        prev.map((a) =>
+          a.id === aim.id ? { ...a, milestones: cleaned, localUpdatedAtMillis: now } : a,
+        ),
+      );
+      return;
+    }
+
+    try {
+      await updateCadenceAimMilestones(uid, aim.id, cleaned);
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  async function handleToggleAimMilestone(aim: AimItem, milestoneId: string) {
+    const next = (aim.milestones ?? []).map((m) =>
+      m.id === milestoneId ? { ...m, completed: !m.completed } : m,
+    );
+    await handleUpdateAimMilestonesList(aim, next);
+  }
+
+  async function handleAddAimMilestone(aim: AimItem, title: string) {
+    const cleanTitle = title.trim().slice(0, CADENCE_LIMITS.SUBTASK_TITLE_MAX);
+    if (!cleanTitle) return;
+    const existing = aim.milestones ?? [];
+    if (existing.length >= CADENCE_LIMITS.AIM_MILESTONES_MAX) return;
+    const next: SubtaskItem[] = [
+      ...existing,
+      {
+        id: `ms_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        title: cleanTitle,
+        completed: false,
+      },
+    ];
+    await handleUpdateAimMilestonesList(aim, next);
+  }
+
+  async function handleDeleteAimMilestone(aim: AimItem, milestoneId: string) {
+    const next = (aim.milestones ?? []).filter((m) => m.id !== milestoneId);
+    await handleUpdateAimMilestonesList(aim, next);
+  }
+
+  async function handleDeleteAim(aim: AimItem) {
+    if (!uid) return;
+    const now = Date.now();
+    setTombstones((prev) => ({
+      ...prev,
+      deletedAims: { ...(prev.deletedAims ?? {}), [aim.id]: now },
+    }));
+
+    if (isLocalMode) {
+      setAims((prev) => prev.filter((a) => a.id !== aim.id));
+      setToast({ message: `Removed aim "${aim.title}"` });
+      return;
+    }
+
+    try {
+      await deleteCadenceAim(uid, aim.id);
+      setToast({ message: `Removed aim "${aim.title}"` });
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
   async function handleImportTasks(rawTasks: Array<Partial<TaskItem> & { title?: string }>) {
     if (!uid) return 0;
     if (isLocalMode) {
@@ -1684,6 +1988,7 @@ function CadenceWorkspace() {
           notes: typeof t.notes === 'string' ? t.notes.slice(0, CADENCE_LIMITS.NOTES_MAX) : '',
           priority: p,
           category: typeof t.category === 'string' && t.category.trim() ? t.category.trim() : 'Personal',
+          aimId: typeof t.aimId === 'string' && t.aimId.trim() ? t.aimId.trim() : null,
           dueAtMillis: typeof t.dueAtMillis === 'number' ? t.dueAtMillis : null,
           reminderEnabled: Boolean(t.reminderEnabled),
           completed: Boolean(t.completed),
@@ -1765,6 +2070,7 @@ function CadenceWorkspace() {
             setActiveTab(tab);
             setIsMobileSidebarOpen(false);
           }}
+          activeAimsCount={activeAimsCount}
           activeTasksCount={activeTasksCount}
           todayBlocksCount={todayBlocksCount}
           journalStreak={journalStreak}
@@ -1866,6 +2172,7 @@ function CadenceWorkspace() {
                   tasks={tasks}
                   blocks={blocks}
                   journalEntries={journalEntries}
+                  aims={aims}
                   scheduledBlockTaskIds={scheduledBlockTaskIds}
                   onToggleTask={handleToggleTask}
                   onToggleSubtask={handleToggleSubtask}
@@ -1884,12 +2191,47 @@ function CadenceWorkspace() {
                 />
               )}
 
+              {activeTab === 'aims' && (
+                <AimsView
+                  aims={aims}
+                  tasks={tasks}
+                  blocks={blocks}
+                  onCreateAim={handleCreateAim}
+                  onUpdateAim={handleUpdateAim}
+                  onSetAimStatus={handleSetAimStatus}
+                  onToggleMilestone={handleToggleAimMilestone}
+                  onAddMilestone={handleAddAimMilestone}
+                  onDeleteMilestone={handleDeleteAimMilestone}
+                  onDeleteAim={handleDeleteAim}
+                  onToggleTask={handleToggleTask}
+                  onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
+                  onCreateTaskForAim={(aim) => {
+                    setPrefillCreateAimId(aim.id);
+                    setOpenTaskCreateNonce((n) => n + 1);
+                    setActiveTab('tasks');
+                  }}
+                  onScheduleTaskAsBlock={(task) => {
+                    setSelectedDayKey(todayKey);
+                    setPrefillBlockTask(task);
+                    setActiveTab('blocks');
+                  }}
+                  onFilterTasksByAim={(aim) => {
+                    setExternalTasksAimFilterId(aim.id);
+                    setActiveTab('tasks');
+                  }}
+                />
+              )}
+
               {activeTab === 'tasks' && (
                 <TasksView
                   tasks={tasks}
+                  aims={aims}
                   scheduledBlockTaskIds={scheduledBlockTaskIds}
                   openCreateNonce={openTaskCreateNonce}
                   prefillCreateDueDate={prefillCreateDueDate}
+                  prefillCreateAimId={prefillCreateAimId}
+                  externalAimFilterId={externalTasksAimFilterId}
+                  onConsumeExternalAimFilter={handleConsumeExternalAimFilter}
                   onConsumeOpenCreate={handleConsumeOpenCreate}
                   onCreateTask={handleCreateTask}
                   onToggleTask={handleToggleTask}
@@ -1935,6 +2277,7 @@ function CadenceWorkspace() {
                 <TimeBlockingView
                   blocks={blocks}
                   tasks={tasks}
+                  aims={aims}
                   selectedDayKey={selectedDayKey}
                   onChangeDayKey={setSelectedDayKey}
                   prefillTask={prefillBlockTask}
@@ -1997,6 +2340,7 @@ function CadenceWorkspace() {
                   tasks={tasks}
                   blocks={blocks}
                   journalEntries={journalEntries}
+                  aims={aims}
                   onImportTasks={handleImportTasks}
                   onNotifyBanner={(message) => setToast({ message })}
                   onSignOut={handleSignOut}
@@ -2051,6 +2395,7 @@ function CadenceWorkspace() {
           editingTask={
             tasks.find((t) => t.id === editingTaskModalTarget.id) ?? editingTaskModalTarget
           }
+          aims={aims}
           categories={allTaskCategories}
           onClose={() => setEditingTaskModalTarget(null)}
           onCreateTask={handleCreateTask}

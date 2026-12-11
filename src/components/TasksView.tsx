@@ -13,6 +13,7 @@ import {
   Plus,
   Repeat,
   Search,
+  Target,
   Trash2,
   X,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import {
 import {
   CADENCE_LIMITS,
   PRESET_CATEGORIES,
+  type AimItem,
   type TaskFilterScope,
   type TaskItem,
   type TaskPriority,
@@ -36,9 +38,13 @@ import { TaskEditorModal } from './TaskEditorModal';
 
 interface TasksViewProps {
   tasks: TaskItem[];
+  aims?: AimItem[];
   scheduledBlockTaskIds: Set<string>;
   openCreateNonce?: number;
   prefillCreateDueDate?: string | null;
+  prefillCreateAimId?: string | null;
+  externalAimFilterId?: string | null;
+  onConsumeExternalAimFilter?: () => void;
   onConsumeOpenCreate?: () => void;
   onCreateTask: (
     input: TaskPayloadInput,
@@ -71,9 +77,13 @@ const PRIORITY_LABEL_CLASS: Record<TaskPriority, string> = {
 
 export function TasksView({
   tasks,
+  aims = [],
   scheduledBlockTaskIds,
   openCreateNonce,
   prefillCreateDueDate,
+  prefillCreateAimId,
+  externalAimFilterId,
+  onConsumeExternalAimFilter,
   onConsumeOpenCreate,
   onCreateTask,
   onToggleTask,
@@ -88,6 +98,7 @@ export function TasksView({
   const [scope, setScope] = useState<TaskFilterScope>('ALL');
   const [selectedPriority, setSelectedPriority] = useState<TaskPriority | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [selectedAimId, setSelectedAimId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Inline subtask expand & inspector selection
@@ -99,11 +110,13 @@ export function TasksView({
   const [quickTitle, setQuickTitle] = useState('');
   const [quickPriority, setQuickPriority] = useState<TaskPriority>('MEDIUM');
   const [quickCategory, setQuickCategory] = useState('Personal');
+  const [quickAimId, setQuickAimId] = useState('');
   const [isQuickSaving, setIsQuickSaving] = useState(false);
 
   // Create Modal state (Edit uses shared global TaskEditorModal via onOpenTaskEditor)
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createInitialDueDate, setCreateInitialDueDate] = useState('');
+  const [createInitialAimId, setCreateInitialAimId] = useState<string | null>(null);
 
   const [nowMillis, setNowMillis] = useState(() => Date.now());
   useEffect(() => {
@@ -111,15 +124,32 @@ export function TasksView({
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (externalAimFilterId) {
+      setSelectedAimId(externalAimFilterId);
+      setScope('ALL');
+      onConsumeExternalAimFilter?.();
+    }
+  }, [externalAimFilterId, onConsumeExternalAimFilter]);
+
   const scopeCounts = useMemo(() => computeScopeCounts(tasks, nowMillis), [tasks, nowMillis]);
+
+  const aimMap = useMemo(() => {
+    const map: Record<string, AimItem> = {};
+    for (const a of aims) map[a.id] = a;
+    return map;
+  }, [aims]);
 
   const categories = useMemo(() => {
     const set = new Set<string>(PRESET_CATEGORIES);
     for (const t of tasks) {
       if (t.category) set.add(t.category);
     }
+    for (const a of aims) {
+      if (a.category) set.add(a.category);
+    }
     return Array.from(set);
-  }, [tasks]);
+  }, [tasks, aims]);
 
   const filteredTasks = useMemo(
     () =>
@@ -130,8 +160,9 @@ export function TasksView({
         selectedCategory,
         searchQuery,
         nowMillis,
+        selectedAimId,
       ),
-    [tasks, scope, selectedPriority, selectedCategory, searchQuery, nowMillis],
+    [tasks, scope, selectedPriority, selectedCategory, searchQuery, nowMillis, selectedAimId],
   );
 
   const inspectedTask = useMemo(
@@ -139,17 +170,21 @@ export function TasksView({
     [tasks, inspectedTaskId],
   );
 
-  function openCreateModal(initialDueDate = '') {
+  function openCreateModal(initialDueDate = '', initialAim: string | null = null) {
     setCreateInitialDueDate(initialDueDate);
+    setCreateInitialAimId(
+      initialAim ?? (selectedAimId && selectedAimId !== '__UNASSIGNED__' ? selectedAimId : null),
+    );
     setCreateModalOpen(true);
   }
 
   useEffect(() => {
     if (openCreateNonce && openCreateNonce > 0) {
-      openCreateModal(prefillCreateDueDate ?? '');
+      openCreateModal(prefillCreateDueDate ?? '', prefillCreateAimId ?? null);
       onConsumeOpenCreate?.();
     }
-  }, [openCreateNonce, prefillCreateDueDate, onConsumeOpenCreate]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openCreateNonce, prefillCreateDueDate, prefillCreateAimId, onConsumeOpenCreate]);
 
   async function handleInlineSubtaskSubmit(task: TaskItem, e: FormEvent) {
     e.preventDefault();
@@ -173,6 +208,7 @@ export function TasksView({
         dueAtMillis: scope === 'TODAY' ? Date.now() + 3600000 : null,
         reminderEnabled: false,
         subtasks: [],
+        aimId: quickAimId || null,
       });
       setQuickTitle('');
     } finally {
@@ -295,6 +331,31 @@ export function TasksView({
               );
             })}
           </div>
+
+          {aims.length > 0 && (
+            <>
+              <span aria-hidden="true" className="text-[#D5DCE6] dark:text-[#343A48]">
+                ·
+              </span>
+              <label className="inline-flex items-center gap-1.5">
+                <span className="text-[#5E6678] dark:text-[#A2ABB9]">Aim:</span>
+                <select
+                  value={selectedAimId ?? ''}
+                  onChange={(e) => setSelectedAimId(e.target.value || null)}
+                  aria-label="Filter by Aim"
+                  className="text-xs bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1 text-[#1A1D24] dark:text-[#F2F4F8]"
+                >
+                  <option value="">All Aims</option>
+                  <option value="__UNASSIGNED__">No Aim</option>
+                  {aims.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.title} ({a.category})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
         </div>
 
         <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
@@ -338,6 +399,28 @@ export function TasksView({
             </option>
           ))}
         </select>
+        {aims.length > 0 && (
+          <select
+            value={quickAimId}
+            onChange={(e) => {
+              const id = e.target.value;
+              setQuickAimId(id);
+              const matched = aims.find((a) => a.id === id);
+              if (matched?.category) setQuickCategory(matched.category);
+            }}
+            aria-label="Quick add aim"
+            className="text-xs bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8] max-w-[160px]"
+          >
+            <option value="">No Aim</option>
+            {aims
+              .filter((a) => a.status !== 'ACHIEVED')
+              .map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.title}
+                </option>
+              ))}
+          </select>
+        )}
         <button
           type="submit"
           disabled={!quickTitle.trim() || isQuickSaving}
@@ -451,6 +534,17 @@ export function TasksView({
                             </span>
                             <span aria-hidden="true">·</span>
                             <span>{task.category}</span>
+                            {task.aimId && aimMap[task.aimId] && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 text-[#4772FA] dark:text-[#6C92FF] font-medium">
+                                  <Target className="w-3 h-3" />
+                                  <span className="truncate max-w-[160px]">
+                                    {aimMap[task.aimId].title}
+                                  </span>
+                                </span>
+                              </>
+                            )}
                             {dueStr && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -753,6 +847,15 @@ export function TasksView({
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-[#5E6678] dark:text-[#A2ABB9]">{inspectedTask.category}</span>
+              {inspectedTask.aimId && aimMap[inspectedTask.aimId] && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#4772FA] dark:text-[#6C92FF] font-medium">
+                    <Target className="w-3 h-3" />
+                    <span>{aimMap[inspectedTask.aimId].title}</span>
+                  </span>
+                </>
+              )}
               {inspectedTask.dueAtMillis != null && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -788,6 +891,8 @@ export function TasksView({
         <TaskEditorModal
           mode="create"
           initialDueDate={createInitialDueDate}
+          initialAimId={createInitialAimId}
+          aims={aims}
           categories={categories}
           onClose={() => setCreateModalOpen(false)}
           onCreateTask={onCreateTask}

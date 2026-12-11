@@ -448,17 +448,19 @@ function registerLanProtocolRoutes(targetApp: express.Express, reportedPort: num
       dbState.lastPhoneUrl = guessedPhoneUrl;
     }
 
-    const { diffReport, journalPlan } = buildSyncDiffReport(dbState.payload, incoming);
+    const { diffReport, journalPlan, aimPlan } = buildSyncDiffReport(dbState.payload, incoming);
     const now = Date.now();
 
-    // Always auto-merge Journal Entries immediately
-    if (diffReport.autoMergedJournalCount > 0) {
+    // Always auto-merge Journal Entries and Aims immediately
+    if (diffReport.autoMergedJournalCount > 0 || diffReport.autoMergedAimCount > 0) {
       dbState = {
         ...dbState,
         payload: {
           ...dbState.payload,
           journalEntries: journalPlan.mergedItems,
           deletedJournalIds: journalPlan.mergedTombstones,
+          aims: aimPlan.mergedItems,
+          deletedAimIds: aimPlan.mergedTombstones,
           timestampMillis: now,
         },
       };
@@ -473,7 +475,7 @@ function registerLanProtocolRoutes(targetApp: express.Express, reportedPort: num
                 ...dbState.payload,
                 clientDevice: 'CadenceDesktopHost',
                 timestampMillis: now,
-                appliedChanges: diffReport.autoMergedJournalCount,
+                appliedChanges: diffReport.autoMergedJournalCount + diffReport.autoMergedAimCount,
               },
               desktopWins: 0,
               mobileWins: 0,
@@ -530,10 +532,10 @@ function registerLanProtocolRoutes(targetApp: express.Express, reportedPort: num
       status: buildStatusDto(),
     });
 
-    // Return desktop payload (including auto-merged journal) without silently overwriting Tasks/Blocks yet
+    // Return desktop payload (including auto-merged journal & aims) without silently overwriting Tasks/Blocks yet
     res.json({
       ...dbState.payload,
-      appliedChanges: diffReport.autoMergedJournalCount,
+      appliedChanges: diffReport.autoMergedJournalCount + diffReport.autoMergedAimCount,
     });
   });
 }
@@ -572,6 +574,7 @@ async function startServer() {
       tasksCount: dbState.payload.tasks.length,
       blocksCount: dbState.payload.timeBlocks.length,
       journalCount: dbState.payload.journalEntries.length,
+      aimsCount: (dbState.payload.aims ?? []).length,
       backups: listBackups(),
     });
   });
@@ -750,17 +753,19 @@ async function startServer() {
 
       const remoteRaw = await phoneResResult.response.json();
       const mobilePayload = normalizeSyncPayload(remoteRaw);
-      const { diffReport, journalPlan } = buildSyncDiffReport(dbState.payload, mobilePayload);
+      const { diffReport, journalPlan, aimPlan } = buildSyncDiffReport(dbState.payload, mobilePayload);
       const now = Date.now();
 
-      // Auto-merge Journal Entries immediately regardless of Task/Block conflicts
-      if (diffReport.autoMergedJournalCount > 0) {
+      // Auto-merge Journal Entries and Aims immediately regardless of Task/Block conflicts
+      if (diffReport.autoMergedJournalCount > 0 || diffReport.autoMergedAimCount > 0) {
         dbState = {
           ...dbState,
           payload: {
             ...dbState.payload,
             journalEntries: journalPlan.mergedItems,
             deletedJournalIds: journalPlan.mergedTombstones,
+            aims: aimPlan.mergedItems,
+            deletedAimIds: aimPlan.mergedTombstones,
             timestampMillis: now,
           },
         };
@@ -775,7 +780,7 @@ async function startServer() {
                   ...dbState.payload,
                   clientDevice: 'CadenceDesktopHost',
                   timestampMillis: now,
-                  appliedChanges: diffReport.autoMergedJournalCount,
+                  appliedChanges: diffReport.autoMergedJournalCount + diffReport.autoMergedAimCount,
                 },
                 desktopWins: 0,
                 mobileWins: 0,
@@ -844,7 +849,7 @@ async function startServer() {
       };
       saveDesktopDatabase();
 
-      if (diffReport.autoMergedJournalCount > 0) {
+      if (diffReport.autoMergedJournalCount > 0 || diffReport.autoMergedAimCount > 0) {
         broadcastHostEvent(
           'JournalAutoSync',
           dbState.payload,
