@@ -265,8 +265,12 @@
         },
         "horizon": {
           "type": "string",
-          "enum": ["1M", "3M", "6M", "1Y", "ONGOING"],
+          "enum": ["1M", "3M", "6M", "1Y", "YEARS", "ONGOING"],
           "description": "Time horizon for achieving the aim."
+        },
+        "horizonYears": {
+          "type": "integer",
+          "description": "Custom multi-year span between 1 and 200 years when horizon is YEARS."
         },
         "targetDateKey": {
           "type": "string",

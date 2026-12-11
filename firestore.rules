@@ -356,6 +356,7 @@ service cloud.firestore {
                'category',
                'priority',
                'horizon',
+               'horizonYears',
                'targetDateKey',
                'status',
                'achievedAtMillis',
@@ -377,7 +378,8 @@ service cloud.firestore {
              data.priority is string &&
              data.priority in ['HIGH', 'MEDIUM', 'LOW'] &&
              data.horizon is string &&
-             data.horizon in ['1M', '3M', '6M', '1Y', 'ONGOING'] &&
+             data.horizon in ['1M', '3M', '6M', '1Y', 'YEARS', 'ONGOING'] &&
+             (!('horizonYears' in data) || data.horizonYears == null || (data.horizonYears is int && data.horizonYears >= 1 && data.horizonYears <= 200)) &&
              (!('targetDateKey' in data) || data.targetDateKey == null || (data.targetDateKey is string && data.targetDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))) &&
              data.status is string &&
              data.status in ['ACTIVE', 'PAUSED', 'ACHIEVED'] &&
@@ -417,6 +419,7 @@ service cloud.firestore {
                            'category',
                            'priority',
                            'horizon',
+                           'horizonYears',
                            'targetDateKey',
                            'status',
                            'achievedAtMillis',

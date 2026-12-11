@@ -19,8 +19,10 @@ import {
 import {
   computeAimProgress,
   filterAndSortAims,
+  formatAimHorizonLabel,
   formatDurationShort,
   groupAimsByCategory,
+  normalizeAimHorizonYears,
   type AimProgressMetrics,
 } from '../lib/cadenceLogic';
 import type { AimPayloadInput } from '../lib/cadenceFirestore';
@@ -61,13 +63,16 @@ const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
   LOW: 'text-[#149E73] dark:text-[#34D399]',
 };
 
-const HORIZON_LABEL: Record<AimHorizon, string> = {
-  '1M': '1 Month',
-  '3M': '3 Months',
-  '6M': '6 Months',
-  '1Y': '1 Year',
-  ONGOING: 'Ongoing',
-};
+const YEAR_SPAN_PRESETS = [2, 5, 10, 25, 50, 100, 200] as const;
+
+function computeTargetDateYearsAhead(years: number): string {
+  const now = new Date();
+  const futureYear = Math.min(9999, now.getFullYear() + Math.max(1, Math.min(200, years)));
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const lastDay = new Date(futureYear, now.getMonth() + 1, 0).getDate();
+  const day = String(Math.min(now.getDate(), lastDay)).padStart(2, '0');
+  return `${String(futureYear).padStart(4, '0')}-${month}-${day}`;
+}
 
 const STATUS_LABEL: Record<AimStatus, string> = {
   ACTIVE: 'Active',
@@ -106,6 +111,7 @@ export function AimsView({
   const [viewMode, setViewMode] = useState<'category' | 'list'>('category');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [selectedHorizon, setSelectedHorizon] = useState<AimHorizon | 'ALL'>('ALL');
+  const [maxFilterYears, setMaxFilterYears] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [inspectedAimId, setInspectedAimId] = useState<string | null>(null);
   const [milestoneDraft, setMilestoneDraft] = useState('');
@@ -118,6 +124,7 @@ export function AimsView({
   const [formCategory, setFormCategory] = useState('Career');
   const [formPriority, setFormPriority] = useState<TaskPriority>('HIGH');
   const [formHorizon, setFormHorizon] = useState<AimHorizon>('3M');
+  const [formHorizonYears, setFormHorizonYears] = useState<number>(5);
   const [formTargetDate, setFormTargetDate] = useState('');
   const [formStatus, setFormStatus] = useState<AimStatus>('ACTIVE');
   const [formMilestones, setFormMilestones] = useState<SubtaskItem[]>([]);
@@ -204,8 +211,9 @@ export function AimsView({
         selectedCategory,
         selectedHorizon,
         searchQuery,
+        selectedHorizon === 'YEARS' ? maxFilterYears : null,
       ),
-    [aims, statusFilter, selectedCategory, selectedHorizon, searchQuery],
+    [aims, statusFilter, selectedCategory, selectedHorizon, searchQuery, maxFilterYears],
   );
 
   const groupedAims = useMemo(
@@ -270,6 +278,7 @@ export function AimsView({
     setFormCategory(defaultCategory || selectedCategory || 'Career');
     setFormPriority('HIGH');
     setFormHorizon(selectedHorizon !== 'ALL' ? selectedHorizon : '3M');
+    setFormHorizonYears(maxFilterYears ?? 5);
     setFormTargetDate('');
     setFormStatus('ACTIVE');
     setFormMilestones([]);
@@ -284,6 +293,7 @@ export function AimsView({
     setFormCategory(aim.category);
     setFormPriority(aim.priority);
     setFormHorizon(aim.horizon);
+    setFormHorizonYears(normalizeAimHorizonYears('YEARS', aim.horizonYears) ?? 5);
     setFormTargetDate(aim.targetDateKey ?? '');
     setFormStatus(aim.status);
     setFormMilestones([...(aim.milestones ?? [])]);
@@ -310,13 +320,23 @@ export function AimsView({
     const trimmed = formTitle.trim();
     if (!trimmed || isSaving) return;
     setIsSaving(true);
+    const resolvedHorizon: AimHorizon =
+      formHorizon === 'YEARS' && formHorizonYears <= 1 ? '1Y' : formHorizon;
+    const resolvedYears =
+      resolvedHorizon === 'YEARS'
+        ? Math.max(
+            CADENCE_LIMITS.AIM_YEARS_MIN,
+            Math.min(CADENCE_LIMITS.AIM_YEARS_MAX, Math.round(formHorizonYears || 5)),
+          )
+        : null;
     try {
       const payload: AimPayloadInput = {
         title: trimmed,
         description: formDescription,
         category: formCategory.trim() || 'Personal',
         priority: formPriority,
-        horizon: formHorizon,
+        horizon: resolvedHorizon,
+        horizonYears: resolvedYears,
         targetDateKey: formTargetDate || null,
         status: formStatus,
         achievedAtMillis:
@@ -422,7 +442,9 @@ export function AimsView({
                   {aim.category}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">{HORIZON_LABEL[aim.horizon]}</span>
+                <span className="font-mono tabular-nums">
+                  {formatAimHorizonLabel(aim.horizon, aim.horizonYears)}
+                </span>
                 {targetStr && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -643,7 +665,10 @@ export function AimsView({
             <span className="text-[#5E6678] dark:text-[#A2ABB9] mr-1">Horizon:</span>
             <button
               type="button"
-              onClick={() => setSelectedHorizon('ALL')}
+              onClick={() => {
+                setSelectedHorizon('ALL');
+                setMaxFilterYears(null);
+              }}
               className={`px-2.5 py-1 rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                 selectedHorizon === 'ALL'
                   ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E3272] text-[#153494] dark:text-[#DCE6FF] font-medium'
@@ -658,7 +683,11 @@ export function AimsView({
                 <button
                   key={h.id}
                   type="button"
-                  onClick={() => setSelectedHorizon(active ? 'ALL' : h.id)}
+                  onClick={() => {
+                    const next = active ? 'ALL' : h.id;
+                    setSelectedHorizon(next);
+                    if (next !== 'YEARS') setMaxFilterYears(null);
+                  }}
                   className={`px-2.5 py-1 rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                     active
                       ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E3272] text-[#153494] dark:text-[#DCE6FF] font-medium'
@@ -670,6 +699,48 @@ export function AimsView({
               );
             })}
           </div>
+
+          {selectedHorizon === 'YEARS' && (
+            <div className="flex flex-wrap items-center gap-1.5 pl-2 border-l border-[#D5DCE6] dark:border-[#343A48]">
+              <span className="text-[#5E6678] dark:text-[#A2ABB9]">Up to</span>
+              <input
+                type="number"
+                min={CADENCE_LIMITS.AIM_YEARS_MIN}
+                max={CADENCE_LIMITS.AIM_YEARS_MAX}
+                value={maxFilterYears ?? ''}
+                placeholder="200"
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (!raw) {
+                    setMaxFilterYears(null);
+                    return;
+                  }
+                  const num = Math.max(
+                    CADENCE_LIMITS.AIM_YEARS_MIN,
+                    Math.min(CADENCE_LIMITS.AIM_YEARS_MAX, Math.round(Number(raw) || 2)),
+                  );
+                  setMaxFilterYears(num);
+                }}
+                aria-label="Filter aims up to number of years"
+                className="w-16 px-2 py-1 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-mono tabular-nums text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+              />
+              <span className="text-[#5E6678] dark:text-[#A2ABB9]">yrs</span>
+              {[5, 10, 25, 50, 100, 200].map((yr) => (
+                <button
+                  key={yr}
+                  type="button"
+                  onClick={() => setMaxFilterYears(maxFilterYears === yr ? null : yr)}
+                  className={`px-2 py-0.5 rounded-md border font-mono tabular-nums cursor-pointer ${
+                    maxFilterYears === yr
+                      ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E3272] text-[#153494] dark:text-[#DCE6FF] font-medium'
+                      : 'border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#5E6678] dark:text-[#A2ABB9]'
+                  }`}
+                >
+                  {yr}Y
+                </button>
+              ))}
+            </div>
+          )}
 
           {visibleFilterCategories.length > 0 && (
             <>
@@ -786,7 +857,7 @@ export function AimsView({
                     {inspectedAim.category}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>{HORIZON_LABEL[inspectedAim.horizon]}</span>
+                  <span>{formatAimHorizonLabel(inspectedAim.horizon, inspectedAim.horizonYears)}</span>
                   <span aria-hidden="true">·</span>
                   <span className={PRIORITY_TEXT_CLASS[inspectedAim.priority]}>
                     {inspectedAim.priority}
@@ -1165,7 +1236,13 @@ export function AimsView({
                   </span>
                   <select
                     value={formHorizon}
-                    onChange={(e) => setFormHorizon(e.target.value as AimHorizon)}
+                    onChange={(e) => {
+                      const next = e.target.value as AimHorizon;
+                      setFormHorizon(next);
+                      if (next === 'YEARS' && (!formHorizonYears || formHorizonYears < 2)) {
+                        setFormHorizonYears(5);
+                      }
+                    }}
                     className="w-full text-xs bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
                   >
                     {AIM_HORIZONS.map((h) => (
@@ -1203,6 +1280,80 @@ export function AimsView({
                   </select>
                 </label>
               </div>
+
+              {formHorizon === 'YEARS' && (
+                <div className="bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                      Custom Multi-Year Span (2–200 years)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormTargetDate(computeTargetDateYearsAhead(formHorizonYears))
+                      }
+                      className="text-[11px] font-medium text-[#4772FA] dark:text-[#6C92FF] hover:underline whitespace-nowrap cursor-pointer"
+                    >
+                      Set target date (+{formHorizonYears}Y)
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="range"
+                      min={CADENCE_LIMITS.AIM_YEARS_MIN}
+                      max={CADENCE_LIMITS.AIM_YEARS_MAX}
+                      value={Math.max(
+                        CADENCE_LIMITS.AIM_YEARS_MIN,
+                        Math.min(CADENCE_LIMITS.AIM_YEARS_MAX, formHorizonYears || 2),
+                      )}
+                      onChange={(e) => setFormHorizonYears(Number(e.target.value))}
+                      aria-label="Multi-year horizon slider"
+                      className="flex-1 accent-[#4772FA] cursor-pointer"
+                    />
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <input
+                        type="number"
+                        min={1}
+                        max={CADENCE_LIMITS.AIM_YEARS_MAX}
+                        value={formHorizonYears}
+                        onChange={(e) => {
+                          const parsed = Math.round(Number(e.target.value));
+                          if (!Number.isFinite(parsed)) {
+                            setFormHorizonYears(2);
+                            return;
+                          }
+                          setFormHorizonYears(
+                            Math.max(1, Math.min(CADENCE_LIMITS.AIM_YEARS_MAX, parsed)),
+                          );
+                        }}
+                        aria-label="Number of years"
+                        className="w-20 text-xs font-mono tabular-nums bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8]"
+                      />
+                      <span className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                        {formHorizonYears === 1 ? 'year' : 'years'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {YEAR_SPAN_PRESETS.map((yr) => (
+                      <button
+                        key={yr}
+                        type="button"
+                        onClick={() => setFormHorizonYears(yr)}
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-mono tabular-nums cursor-pointer ${
+                          formHorizonYears === yr
+                            ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E3272] text-[#153494] dark:text-[#DCE6FF] font-semibold'
+                            : 'border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#5E6678] dark:text-[#A2ABB9]'
+                        }`}
+                      >
+                        {yr}Y
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Milestones Builder */}
               <div className="bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-3.5 space-y-2.5">

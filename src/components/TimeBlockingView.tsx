@@ -21,6 +21,8 @@ import {
   findFirstAvailableSlot,
   findNextBlockStartAfter,
   findOverlappingTimeBlock,
+  findTimelineEntryForMinute,
+  formatAimHorizonShort,
   formatDayChipLabel,
   formatDurationShort,
   formatIntervalRange,
@@ -162,10 +164,21 @@ export function TimeBlockingView({
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  const entryRefs = useRef<Array<{ start: number; end: number; el: HTMLDivElement | null }>>([]);
+  const slotElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const highlightTimerRef = useRef<number | null>(null);
+  const [activeJumpMinute, setActiveJumpMinute] = useState<number | null>(null);
+  const [highlightedEntryKey, setHighlightedEntryKey] = useState<string | null>(null);
 
   const effectiveStart = Math.max(0, Math.min(1435, dayStartMinute));
   const effectiveEnd = Math.max(effectiveStart + 5, Math.min(1440, dayEndMinute));
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   // Sync when triggered from Tasks/Dashboard "Block Time"
   useEffect(() => {
@@ -238,9 +251,6 @@ export function TimeBlockingView({
       ),
     [selectedDayKey, blocks, effectiveStart, effectiveEnd, slotMinutes],
   );
-
-  // Reset ref array before render pass
-  entryRefs.current = [];
 
   const outsideWindowBlocks = useMemo(
     () =>
@@ -409,15 +419,68 @@ export function TimeBlockingView({
     }
   }
 
-  function handleJumpHour(targetMinute: number) {
-    const match =
-      entryRefs.current.find((r) => targetMinute >= r.start && targetMinute < r.end) ??
-      entryRefs.current.find((r) => r.start >= targetMinute) ??
-      entryRefs.current[entryRefs.current.length - 1];
-    if (match?.el) {
-      match.el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  function scrollElementSmoothly(el: HTMLElement) {
+    let parent: HTMLElement | null = el.parentElement;
+    let scrollContainer: HTMLElement | null = null;
+    while (parent) {
+      const style = window.getComputedStyle(parent);
+      const isScrollableY =
+        (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+        parent.scrollHeight > parent.clientHeight;
+      if (isScrollableY) {
+        scrollContainer = parent;
+        break;
+      }
+      parent = parent.parentElement;
+    }
+
+    if (scrollContainer) {
+      const containerRect = scrollContainer.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      const rawTop = scrollContainer.scrollTop + (elRect.top - containerRect.top) - 20;
+      const maxTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+      const clampedTop = Math.max(0, Math.min(maxTop, rawTop));
+      scrollContainer.scrollTo({ top: clampedTop, behavior: 'smooth' });
+    } else {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }
+
+  function handleJumpHour(targetMinute: number) {
+    setActiveJumpMinute(targetMinute);
+
+    const targetEntry = findTimelineEntryForMinute(timelineEntries, targetMinute);
+    if (!targetEntry) return;
+
+    setHighlightedEntryKey(targetEntry.key);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedEntryKey(null);
+    }, 2000);
+
+    window.requestAnimationFrame(() => {
+      const el =
+        slotElementsRef.current.get(targetEntry.key) ??
+        document.querySelector<HTMLDivElement>(`[data-slot-key="${CSS.escape(targetEntry.key)}"]`);
+      if (el) {
+        scrollElementSmoothly(el);
+      }
+    });
+  }
+
+  const activeJumpEntry = useMemo(
+    () =>
+      activeJumpMinute !== null
+        ? findTimelineEntryForMinute(timelineEntries, activeJumpMinute)
+        : null,
+    [timelineEntries, activeJumpMinute],
+  );
+
+  const activeJumpOutsideWindow =
+    activeJumpMinute !== null &&
+    (activeJumpMinute < effectiveStart || activeJumpMinute >= effectiveEnd);
 
   async function handleBlockInlineSubtaskSubmit(task: TaskItem, e: FormEvent) {
     e.preventDefault();
@@ -839,20 +902,75 @@ export function TimeBlockingView({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#E7ECF3] dark:border-[#272C38]">
-          <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9] mr-1">
-            Jump:
-          </span>
-          {JUMP_HOURS.map((jh) => (
-            <button
-              key={jh.label}
-              type="button"
-              onClick={() => handleJumpHour(jh.minute)}
-              className="px-3 py-1 rounded-lg bg-[#EDF0F7] dark:bg-[#232732] hover:bg-[#E5E9F2] dark:hover:bg-[#2C3140] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap cursor-pointer"
-            >
-              {jh.label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E7ECF3] dark:border-[#272C38]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9] mr-1">
+              Jump:
+            </span>
+            {JUMP_HOURS.map((jh) => {
+              const isActiveJump = activeJumpMinute === jh.minute;
+              return (
+                <button
+                  key={jh.label}
+                  type="button"
+                  onClick={() => handleJumpHour(jh.minute)}
+                  className={`px-3 py-1 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    isActiveJump
+                      ? 'border-[#4772FA] bg-[#4772FA] text-white dark:bg-[#6C92FF] dark:border-[#6C92FF] dark:text-[#0B2066]'
+                      : 'border-[#D5DCE6] dark:border-[#343A48] bg-[#EDF0F7] dark:bg-[#232732] hover:border-[#4772FA] hover:bg-[#E5E9F2] dark:hover:bg-[#2C3140] text-[#1A1D24] dark:text-[#F2F4F8]'
+                  }`}
+                >
+                  {jh.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {activeJumpMinute !== null && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {activeJumpOutsideWindow ? (
+                <>
+                  <span className="text-[#D97706] dark:text-[#FBBF24]">
+                    {formatMinuteOfDay(activeJumpMinute)} is outside your window
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateTimeBlockSettings({
+                        timeBlockDayStartMinute: 0,
+                        timeBlockDayEndMinute: 1440,
+                      });
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-[#4772FA]/40 bg-[#E7EEFF] dark:bg-[#1E3272] text-[#153494] dark:text-[#DCE6FF] font-medium whitespace-nowrap cursor-pointer"
+                  >
+                    Show full 24h
+                  </button>
+                </>
+              ) : activeJumpEntry?.kind === 'gap' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const remainingInGap = Math.max(
+                      CADENCE_LIMITS.DURATION_MIN,
+                      activeJumpEntry.endMinute - activeJumpMinute,
+                    );
+                    openNewBlockModal(
+                      activeJumpMinute,
+                      Math.min(slotMinutes, remainingInGap),
+                    );
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#149E73]/40 bg-[#DDF5EC]/60 dark:bg-[#0D4D3A]/60 text-[#0A4D38] dark:text-[#C4FAEA] font-medium whitespace-nowrap cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Block at {formatMinuteOfDay(activeJumpMinute)}</span>
+                </button>
+              ) : activeJumpEntry?.kind === 'block' ? (
+                <span className="text-[#5E6678] dark:text-[#A2ABB9] truncate max-w-[220px]">
+                  At {formatMinuteOfDay(activeJumpMinute)}: {activeJumpEntry.block.title}
+                </span>
+              ) : null}
+            </div>
+          )}
         </div>
       </div>
 
@@ -892,6 +1010,7 @@ export function TimeBlockingView({
         {timelineEntries.map((entry) => {
           const entryStart = entry.kind === 'gap' ? entry.startMinute : entry.visibleStart;
           const entryEnd = entry.kind === 'gap' ? entry.endMinute : entry.visibleEnd;
+          const isHighlighted = highlightedEntryKey === entry.key;
           const railLabel =
             entry.kind === 'gap'
               ? formatIntervalRange(entry.startMinute, entry.endMinute)
@@ -900,13 +1019,28 @@ export function TimeBlockingView({
           return (
             <div
               key={entry.key}
+              data-slot-key={entry.key}
+              data-start-minute={entryStart}
+              data-end-minute={entryEnd}
               ref={(el) => {
-                entryRefs.current.push({ start: entryStart, end: entryEnd, el });
+                if (el) {
+                  slotElementsRef.current.set(entry.key, el);
+                } else {
+                  slotElementsRef.current.delete(entry.key);
+                }
               }}
-              className="flex flex-col sm:flex-row sm:items-stretch gap-2 sm:gap-4"
+              className={`flex flex-col sm:flex-row sm:items-stretch gap-2 sm:gap-4 rounded-2xl transition-shadow ${
+                isHighlighted ? 'ring-2 ring-[#4772FA] dark:ring-[#6C92FF] ring-offset-2 ring-offset-[#F6F7FB] dark:ring-offset-[#121419]' : ''
+              }`}
             >
               <div className="sm:w-40 shrink-0 sm:pt-3 sm:text-right">
-                <span className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9] whitespace-nowrap">
+                <span
+                  className={`text-xs font-mono tabular-nums whitespace-nowrap ${
+                    isHighlighted
+                      ? 'font-semibold text-[#4772FA] dark:text-[#6C92FF]'
+                      : 'text-[#5E6678] dark:text-[#A2ABB9]'
+                  }`}
+                >
                   {railLabel}
                 </span>
               </div>
@@ -1337,7 +1471,7 @@ export function TimeBlockingView({
                       .filter((a) => a.status !== 'ACHIEVED' || a.id === formAimId)
                       .map((a) => (
                         <option key={a.id} value={a.id}>
-                          {a.title} ({a.category} · {a.horizon})
+                          {a.title} ({a.category} · {formatAimHorizonShort(a.horizon, a.horizonYears)})
                         </option>
                       ))}
                   </select>

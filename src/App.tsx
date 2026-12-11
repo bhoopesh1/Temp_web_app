@@ -1797,6 +1797,13 @@ function CadenceWorkspace() {
         category: input.category.trim().slice(0, CADENCE_LIMITS.CATEGORY_MAX) || 'Personal',
         priority: input.priority,
         horizon: input.horizon,
+        horizonYears:
+          input.horizon === 'YEARS'
+            ? Math.max(
+                CADENCE_LIMITS.AIM_YEARS_MIN,
+                Math.min(CADENCE_LIMITS.AIM_YEARS_MAX, Math.round(input.horizonYears ?? 5)),
+              )
+            : null,
         targetDateKey:
           input.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(input.targetDateKey)
             ? input.targetDateKey
@@ -1839,6 +1846,13 @@ function CadenceWorkspace() {
                 category: input.category.trim().slice(0, CADENCE_LIMITS.CATEGORY_MAX) || 'Personal',
                 priority: input.priority,
                 horizon: input.horizon,
+                horizonYears:
+                  input.horizon === 'YEARS'
+                    ? Math.max(
+                        CADENCE_LIMITS.AIM_YEARS_MIN,
+                        Math.min(CADENCE_LIMITS.AIM_YEARS_MAX, Math.round(input.horizonYears ?? 5)),
+                      )
+                    : null,
                 targetDateKey:
                   input.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(input.targetDateKey)
                     ? input.targetDateKey

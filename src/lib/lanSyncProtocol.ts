@@ -48,7 +48,8 @@ export interface SyncAimDto {
   description: string;
   category: string;
   priority: 'HIGH' | 'MEDIUM' | 'LOW';
-  horizon: '1M' | '3M' | '6M' | '1Y' | 'ONGOING';
+  horizon: '1M' | '3M' | '6M' | '1Y' | 'YEARS' | 'ONGOING';
+  horizonYears?: number | null;
   targetDateKey?: string | null;
   status: 'ACTIVE' | 'PAUSED' | 'ACHIEVED';
   achievedAtMillis?: number | null;
@@ -230,13 +231,27 @@ function clampPriority(raw: unknown): 'HIGH' | 'MEDIUM' | 'LOW' {
   return 'MEDIUM';
 }
 
-function clampHorizon(raw: unknown): '1M' | '3M' | '6M' | '1Y' | 'ONGOING' {
+function clampHorizon(raw: unknown): '1M' | '3M' | '6M' | '1Y' | 'YEARS' | 'ONGOING' {
   if (typeof raw !== 'string') return '3M';
   const upper = raw.trim().toUpperCase();
-  if (upper === '1M' || upper === '3M' || upper === '6M' || upper === '1Y' || upper === 'ONGOING') {
+  if (
+    upper === '1M' ||
+    upper === '3M' ||
+    upper === '6M' ||
+    upper === '1Y' ||
+    upper === 'YEARS' ||
+    upper === 'ONGOING'
+  ) {
     return upper;
   }
   return '3M';
+}
+
+function clampHorizonYears(horizon: string, rawYears: unknown): number | null {
+  if (horizon !== 'YEARS') return null;
+  const parsed =
+    typeof rawYears === 'number' && Number.isFinite(rawYears) ? Math.round(rawYears) : 5;
+  return Math.max(2, Math.min(200, parsed));
 }
 
 function clampAimStatus(raw: unknown): 'ACTIVE' | 'PAUSED' | 'ACHIEVED' {
@@ -570,6 +585,9 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
           ? Math.round(a.achievedAtMillis)
           : null;
 
+      const horizon = clampHorizon(a.horizon);
+      const horizonYears = clampHorizonYears(horizon, a.horizonYears);
+
       aims.push({
         id,
         title,
@@ -577,7 +595,8 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
         category:
           (typeof a.category === 'string' ? a.category.trim().slice(0, 40) : '') || 'Personal',
         priority: clampPriority(a.priority),
-        horizon: clampHorizon(a.horizon),
+        horizon,
+        horizonYears,
         targetDateKey,
         status,
         achievedAtMillis,

@@ -458,6 +458,7 @@ export interface AimPayloadInput {
   category: string;
   priority: TaskPriority;
   horizon: AimHorizon;
+  horizonYears?: number | null;
   targetDateKey?: string | null;
   status?: AimStatus;
   achievedAtMillis?: number | null;
@@ -475,6 +476,14 @@ export async function createCadenceAim(
   const path = `users/${userId}/aims/${aimRef.id}`;
   const status: AimStatus = input.status ?? 'ACTIVE';
 
+  const horizonYears =
+    input.horizon === 'YEARS'
+      ? Math.max(
+          CADENCE_LIMITS.AIM_YEARS_MIN,
+          Math.min(CADENCE_LIMITS.AIM_YEARS_MAX, Math.round(input.horizonYears ?? 5)),
+        )
+      : null;
+
   const payload: Record<string, unknown> = {
     userId,
     title,
@@ -488,6 +497,9 @@ export async function createCadenceAim(
     updatedAt: serverTimestamp(),
   };
 
+  if (horizonYears !== null) {
+    payload.horizonYears = horizonYears;
+  }
   if (input.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(input.targetDateKey)) {
     payload.targetDateKey = input.targetDateKey;
   }
@@ -512,6 +524,13 @@ export async function updateCadenceAim(
   if (!title) return;
 
   const status: AimStatus = input.status ?? 'ACTIVE';
+  const horizonYears =
+    input.horizon === 'YEARS'
+      ? Math.max(
+          CADENCE_LIMITS.AIM_YEARS_MIN,
+          Math.min(CADENCE_LIMITS.AIM_YEARS_MAX, Math.round(input.horizonYears ?? 5)),
+        )
+      : null;
   const path = `users/${userId}/aims/${aimId}`;
   try {
     await updateDoc(doc(db, 'users', userId, 'aims', aimId), {
@@ -520,6 +539,7 @@ export async function updateCadenceAim(
       category: cleanCategory(input.category),
       priority: input.priority,
       horizon: input.horizon,
+      horizonYears,
       targetDateKey:
         input.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(input.targetDateKey)
           ? input.targetDateKey
@@ -820,6 +840,14 @@ export async function applyMergedLanPayloadToFirestore(
     const localUpdated = existing?.updatedAt?.toDate().getTime() ?? 0;
     if (existing && a.updatedAtMillis <= localUpdated) continue;
 
+    const aimHorizonYears =
+      a.horizon === 'YEARS'
+        ? Math.max(
+            CADENCE_LIMITS.AIM_YEARS_MIN,
+            Math.min(CADENCE_LIMITS.AIM_YEARS_MAX, Math.round(a.horizonYears ?? 5)),
+          )
+        : null;
+
     const ref = doc(db, 'users', userId, 'aims', a.id);
     if (existing) {
       batch.update(ref, {
@@ -828,6 +856,7 @@ export async function applyMergedLanPayloadToFirestore(
         category: cleanCategory(a.category),
         priority: a.priority,
         horizon: a.horizon,
+        horizonYears: aimHorizonYears,
         targetDateKey:
           a.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(a.targetDateKey)
             ? a.targetDateKey
@@ -850,6 +879,9 @@ export async function applyMergedLanPayloadToFirestore(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+      if (aimHorizonYears !== null) {
+        data.horizonYears = aimHorizonYears;
+      }
       if (a.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(a.targetDateKey)) {
         data.targetDateKey = a.targetDateKey;
       }

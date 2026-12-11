@@ -3,7 +3,7 @@ import type { Timestamp } from 'firebase/firestore';
 export type TaskPriority = 'HIGH' | 'MEDIUM' | 'LOW';
 export type TaskFilterScope = 'TODAY' | 'UPCOMING' | 'OVERDUE' | 'ALL' | 'COMPLETED';
 export type CalendarRange = '1D' | '3D' | '1W' | '2W' | '1M' | '3M' | '6M' | '1Y';
-export type AimHorizon = '1M' | '3M' | '6M' | '1Y' | 'ONGOING';
+export type AimHorizon = '1M' | '3M' | '6M' | '1Y' | 'YEARS' | 'ONGOING';
 export type AimStatus = 'ACTIVE' | 'PAUSED' | 'ACHIEVED';
 export type JournalMood =
   | 'RADIANT'
@@ -37,6 +37,7 @@ export interface AimItem {
   category: string;
   priority: TaskPriority;
   horizon: AimHorizon;
+  horizonYears?: number | null;
   targetDateKey?: string | null;
   status: AimStatus;
   achievedAtMillis?: number | null;
@@ -165,6 +166,7 @@ export const AIM_HORIZONS: { id: AimHorizon; label: string; shortLabel: string }
   { id: '3M', label: '3 Months', shortLabel: '3M' },
   { id: '6M', label: '6 Months', shortLabel: '6M' },
   { id: '1Y', label: '1 Year', shortLabel: '1Y' },
+  { id: 'YEARS', label: '2–200 Years', shortLabel: '2–200Y' },
   { id: 'ONGOING', label: 'Ongoing Vision', shortLabel: 'Ongoing' },
 ];
 
@@ -232,6 +234,8 @@ export const CADENCE_LIMITS = {
   SUBTASK_TITLE_MAX: 120,
   AIM_DESC_MAX: 1500,
   AIM_MILESTONES_MAX: 30,
+  AIM_YEARS_MIN: 2,
+  AIM_YEARS_MAX: 200,
   JOURNAL_CONTENT_MAX: 5000,
   GRATITUDE_MAX: 600,
   PROMPT_Q_MAX: 220,

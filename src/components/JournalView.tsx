@@ -1,9 +1,22 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Flame, Pencil, Pin, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  Pencil,
+  Pin,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   computeJournalMetrics,
   filterAndSortJournalEntries,
   getTodayDayKey,
+  parseDayKey,
 } from '../lib/cadenceLogic';
 import {
   CADENCE_LIMITS,
@@ -46,6 +59,8 @@ export function JournalView({
   const [selectedMood, setSelectedMood] = useState<JournalMood | null>(null);
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const pendingSelectMatchRef = useRef<{ dayKey: string; title: string } | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<JournalEntryItem | null>(null);
@@ -86,6 +101,53 @@ export function JournalView({
     const base = filterAndSortJournalEntries(entries, selectedMood, searchQuery);
     return pinnedOnly ? base.filter((e) => e.pinned) : base;
   }, [entries, selectedMood, searchQuery, pinnedOnly]);
+
+  useEffect(() => {
+    const pending = pendingSelectMatchRef.current;
+    if (pending) {
+      const created = entries.find(
+        (e) => e.dayKey === pending.dayKey && e.title === pending.title,
+      );
+      if (created) {
+        setSelectedEntryId(created.id);
+        pendingSelectMatchRef.current = null;
+        return;
+      }
+    }
+    if (filteredEntries.length === 0) {
+      if (selectedEntryId !== null) setSelectedEntryId(null);
+      return;
+    }
+    if (!selectedEntryId || !filteredEntries.some((e) => e.id === selectedEntryId)) {
+      setSelectedEntryId(filteredEntries[0].id);
+    }
+  }, [entries, filteredEntries, selectedEntryId]);
+
+  const activePageIndex = useMemo(() => {
+    if (filteredEntries.length === 0) return -1;
+    const idx = selectedEntryId
+      ? filteredEntries.findIndex((e) => e.id === selectedEntryId)
+      : 0;
+    return idx >= 0 ? idx : 0;
+  }, [filteredEntries, selectedEntryId]);
+
+  const activeEntry = activePageIndex >= 0 ? filteredEntries[activePageIndex] : null;
+  const prevEntry = activePageIndex > 0 ? filteredEntries[activePageIndex - 1] : null;
+  const nextEntry =
+    activePageIndex >= 0 && activePageIndex < filteredEntries.length - 1
+      ? filteredEntries[activePageIndex + 1]
+      : null;
+
+  function formatFullPageDate(dayKey: string): string {
+    const parsed = parseDayKey(dayKey);
+    if (!parsed) return dayKey;
+    return parsed.toLocaleDateString('en-US', {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  }
 
   function openNewEntry() {
     setEditingEntry(null);
@@ -153,7 +215,9 @@ export function JournalView({
     try {
       if (editingEntry) {
         await onUpdateEntry(editingEntry.id, payload);
+        setSelectedEntryId(editingEntry.id);
       } else {
+        pendingSelectMatchRef.current = { dayKey: payload.dayKey, title: payload.title };
         await onCreateEntry(payload);
       }
       setModalOpen(false);
@@ -250,115 +314,284 @@ export function JournalView({
         </div>
       </div>
 
-      {/* Entries Grid */}
+      {/* Journal Page View */}
       {filteredEntries.length === 0 ? (
         <div className="bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-10 text-center space-y-3">
+          <div className="w-11 h-11 rounded-2xl bg-[#E7EEFF] dark:bg-[#1E326E] text-[#4772FA] dark:text-[#6C92FF] flex items-center justify-center mx-auto">
+            <BookOpen className="w-5 h-5" />
+          </div>
           <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-            No journal entries yet
+            {entries.length === 0 ? 'No journal pages yet' : 'No matching journal pages'}
           </h2>
           <p className="text-sm text-[#5E6678] dark:text-[#A2ABB9]">
-            Record your daily mood, energy level, gratitude highlights, and reflections.
+            {entries.length === 0
+              ? 'Record your daily mood, energy level, gratitude highlights, and reflections.'
+              : 'Try clearing your mood, pin, or search filters to view your pages.'}
           </p>
-          <button
-            type="button"
-            onClick={openNewEntry}
-            className="px-4 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-semibold cursor-pointer"
-          >
-            Write First Entry
-          </button>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filteredEntries.map((entry) => (
-            <article
-              key={entry.id}
-              className="bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-5 flex flex-col justify-between gap-4"
+          {entries.length === 0 ? (
+            <button
+              type="button"
+              onClick={openNewEntry}
+              className="px-4 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-semibold cursor-pointer"
             >
-              <div className="space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                      <span className="font-mono tabular-nums">{entry.dayKey}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className={`font-medium ${JOURNAL_MOOD_META[entry.mood].toneClass}`}>
-                        {JOURNAL_MOOD_META[entry.mood].label}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">Energy {entry.energyLevel}/5</span>
-                    </div>
-                    <h3 className="mt-1 font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                      {entry.title}
-                    </h3>
-                  </div>
+              Write First Page
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMood(null);
+                setPinnedOnly(false);
+                setSearchQuery('');
+              }}
+              className="px-4 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
+            >
+              Clear Filters
+            </button>
+          )}
+        </div>
+      ) : activeEntry ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Page Index Sidebar */}
+          <aside className="lg:col-span-4 bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#E7ECF3] dark:border-[#272C38] flex items-center justify-between text-xs">
+              <span className="font-semibold text-[#1A1D24] dark:text-[#F2F4F8] inline-flex items-center gap-1.5">
+                <BookOpen className="w-3.5 h-3.5 text-[#4772FA] dark:text-[#6C92FF]" />
+                <span>Pages</span>
+              </span>
+              <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
+                {activePageIndex + 1}/{filteredEntries.length}
+              </span>
+            </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onTogglePin(entry)}
-                      aria-label={entry.pinned ? 'Unpin entry' : 'Pin entry'}
-                      className={`p-1.5 rounded-lg cursor-pointer ${
-                        entry.pinned
-                          ? 'text-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E326E]'
-                          : 'text-[#5E6678] hover:bg-[#F6F7FB] dark:hover:bg-[#232732]'
+            <div className="divide-y divide-[#E7ECF3] dark:divide-[#272C38] max-h-[640px] overflow-y-auto">
+              {filteredEntries.map((entry, idx) => {
+                const isSelected = entry.id === activeEntry.id;
+                const snippet = entry.content || entry.gratitude || entry.promptAnswer;
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() => setSelectedEntryId(entry.id)}
+                    className={`w-full text-left px-4 py-3 transition-colors cursor-pointer space-y-1 ${
+                      isSelected
+                        ? 'bg-[#EDF0F7] dark:bg-[#232732]'
+                        : 'hover:bg-[#F6F7FB] dark:hover:bg-[#181B22]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-mono tabular-nums">{entry.dayKey}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className={`font-medium ${JOURNAL_MOOD_META[entry.mood].toneClass}`}>
+                          {JOURNAL_MOOD_META[entry.mood].label}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {entry.pinned && (
+                          <Pin className="w-3 h-3 text-[#4772FA] dark:text-[#6C92FF]" />
+                        )}
+                        <span className="font-mono tabular-nums">p.{idx + 1}</span>
+                      </div>
+                    </div>
+                    <p
+                      className={`text-sm font-semibold truncate ${
+                        isSelected
+                          ? 'text-[#4772FA] dark:text-[#6C92FF]'
+                          : 'text-[#1A1D24] dark:text-[#F2F4F8]'
                       }`}
                     >
-                      <Pin className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditEntry(entry)}
-                      aria-label={`Edit "${entry.title}"`}
-                      className="p-1.5 rounded-lg text-[#5E6678] hover:bg-[#F6F7FB] dark:hover:bg-[#232732] cursor-pointer"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteEntry(entry)}
-                      aria-label={`Delete "${entry.title}"`}
-                      className="p-1.5 rounded-lg text-[#5E6678] hover:text-[#E13B44] hover:bg-[#F6F7FB] dark:hover:bg-[#232732] cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {entry.content && (
-                  <p className="text-sm text-[#1A1D24]/90 dark:text-[#F2F4F8]/90 leading-relaxed whitespace-pre-line line-clamp-4">
-                    {entry.content}
-                  </p>
-                )}
-
-                {entry.gratitude && (
-                  <div className="text-xs text-[#5E6678] dark:text-[#A2ABB9] bg-[#F6F7FB] dark:bg-[#181B22] rounded-xl p-3">
-                    <span className="font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                      Gratitude:{' '}
-                    </span>
-                    {entry.gratitude}
-                  </div>
-                )}
-
-                {entry.promptAnswer && (
-                  <div className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                    <p className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-                      {entry.promptQuestion}
+                      {entry.title}
                     </p>
-                    <p className="mt-0.5">{entry.promptAnswer}</p>
-                  </div>
-                )}
+                    {snippet && (
+                      <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] truncate">
+                        {snippet}
+                      </p>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
+
+          {/* Main Single-Page Reader */}
+          <article className="lg:col-span-8 bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl overflow-hidden">
+            {/* Page Navigation Toolbar */}
+            <div className="px-6 py-3.5 border-b border-[#E7ECF3] dark:border-[#272C38] bg-[#F6F7FB]/60 dark:bg-[#181B22]/60 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!prevEntry}
+                  onClick={() => prevEntry && setSelectedEntryId(prevEntry.id)}
+                  aria-label="Previous page"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Prev</span>
+                </button>
+                <span className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9] px-1">
+                  Page {activePageIndex + 1} of {filteredEntries.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={!nextEntry}
+                  onClick={() => nextEntry && setSelectedEntryId(nextEntry.id)}
+                  aria-label="Next page"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] disabled:opacity-40 cursor-pointer"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
               </div>
 
-              {entry.tags.length > 0 && (
-                <div className="pt-2 border-t border-[#E7ECF3] dark:border-[#272C38] flex flex-wrap items-center gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                  {entry.tags.map((tag) => (
-                    <span key={tag}>#{tag}</span>
-                  ))}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onTogglePin(activeEntry)}
+                  aria-label={activeEntry.pinned ? 'Unpin entry' : 'Pin entry'}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                    activeEntry.pinned
+                      ? 'border-[#4772FA] text-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E326E] dark:text-[#DCE6FF]'
+                      : 'border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
+                  }`}
+                >
+                  <Pin className="w-3.5 h-3.5" />
+                  <span>{activeEntry.pinned ? 'Pinned' : 'Pin'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openEditEntry(activeEntry)}
+                  aria-label={`Edit "${activeEntry.title}"`}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:border-[#4772FA] cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Edit</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteEntry(activeEntry)}
+                  aria-label={`Delete "${activeEntry.title}"`}
+                  className="p-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Full Page Body */}
+            <div className="p-6 sm:p-8 space-y-6">
+              <header className="space-y-2 pb-5 border-b border-[#E7ECF3] dark:border-[#272C38]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                      {formatFullPageDate(activeEntry.dayKey)}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{activeEntry.dayKey}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className={`font-semibold ${JOURNAL_MOOD_META[activeEntry.mood].toneClass}`}>
+                      {JOURNAL_MOOD_META[activeEntry.mood].label}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono tabular-nums">
+                      Energy {activeEntry.energyLevel}/5
+                    </span>
+                    <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                      {[1, 2, 3, 4, 5].map((lvl) => (
+                        <span
+                          key={lvl}
+                          className={`w-2.5 h-1.5 rounded-sm ${
+                            lvl <= activeEntry.energyLevel
+                              ? 'bg-[#149E73] dark:bg-[#34D399]'
+                              : 'bg-[#E7ECF3] dark:bg-[#272C38]'
+                          }`}
+                        />
+                      ))}
+                    </span>
+                  </div>
                 </div>
+
+                <h2 className="font-display text-2xl font-bold text-[#1A1D24] dark:text-[#F2F4F8] break-words">
+                  {activeEntry.title}
+                </h2>
+              </header>
+
+              {/* Full Reflection Narrative */}
+              <section className="space-y-2">
+                {activeEntry.content ? (
+                  <p className="text-[15px] text-[#1A1D24] dark:text-[#F2F4F8] leading-relaxed whitespace-pre-wrap break-words max-w-3xl">
+                    {activeEntry.content}
+                  </p>
+                ) : (
+                  <p className="text-sm text-[#5E6678] dark:text-[#A2ABB9] italic">
+                    No main reflection body recorded for this page. Click Edit to write more.
+                  </p>
+                )}
+              </section>
+
+              {/* Gratitude Highlight */}
+              {activeEntry.gratitude && (
+                <section className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-4 space-y-1">
+                  <p className="text-xs font-semibold text-[#149E73] dark:text-[#34D399]">
+                    Gratitude &amp; Highlights
+                  </p>
+                  <p className="text-sm text-[#1A1D24] dark:text-[#F2F4F8] leading-relaxed whitespace-pre-wrap break-words">
+                    {activeEntry.gratitude}
+                  </p>
+                </section>
               )}
-            </article>
-          ))}
+
+              {/* Guided Prompt Q&A */}
+              {activeEntry.promptAnswer && (
+                <section className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-4 space-y-1.5">
+                  <p className="text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                    {activeEntry.promptQuestion || 'Guided Prompt'}
+                  </p>
+                  <p className="text-sm text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed whitespace-pre-wrap break-words">
+                    {activeEntry.promptAnswer}
+                  </p>
+                </section>
+              )}
+
+              {/* Tags + Bottom Page Flipper */}
+              <footer className="pt-4 border-t border-[#E7ECF3] dark:border-[#272C38] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                  {activeEntry.tags.length > 0 ? (
+                    activeEntry.tags.map((tag) => <span key={tag}>#{tag}</span>)
+                  ) : (
+                    <span>No tags</span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3 text-xs">
+                  {prevEntry && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedEntryId(prevEntry.id)}
+                      className="inline-flex items-center gap-1 text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span className="truncate max-w-[140px]">{prevEntry.title}</span>
+                    </button>
+                  )}
+                  {nextEntry && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedEntryId(nextEntry.id)}
+                      className="inline-flex items-center gap-1 text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
+                    >
+                      <span className="truncate max-w-[140px]">{nextEntry.title}</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </footer>
+            </div>
+          </article>
         </div>
-      )}
+      ) : null}
 
       {/* Journal Editor Modal */}
       {modalOpen && (

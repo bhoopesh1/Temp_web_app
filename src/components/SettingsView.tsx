@@ -181,6 +181,7 @@ export function SettingsView({
         category: a.category,
         priority: a.priority,
         horizon: a.horizon,
+        horizonYears: a.horizon === 'YEARS' ? (a.horizonYears ?? 5) : null,
         targetDateKey: a.targetDateKey ?? null,
         status: a.status,
         achievedAtMillis: a.achievedAtMillis ?? null,

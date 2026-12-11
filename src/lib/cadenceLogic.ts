@@ -744,6 +744,27 @@ export function buildDayTimelineEntries(
   return entries;
 }
 
+export function findTimelineEntryForMinute(
+  entries: TimelineEntry[],
+  targetMinute: number,
+): TimelineEntry | null {
+  if (entries.length === 0) return null;
+  for (const entry of entries) {
+    const start = entry.kind === 'gap' ? entry.startMinute : entry.visibleStart;
+    const end = entry.kind === 'gap' ? entry.endMinute : entry.visibleEnd;
+    if (targetMinute >= start && targetMinute < end) {
+      return entry;
+    }
+  }
+  for (const entry of entries) {
+    const start = entry.kind === 'gap' ? entry.startMinute : entry.visibleStart;
+    if (start >= targetMinute) {
+      return entry;
+    }
+  }
+  return entries[entries.length - 1] ?? null;
+}
+
 // ==========================================
 // AIMS (LONG-TERM GOALS) HELPERS
 // ==========================================
@@ -834,12 +855,70 @@ export function computeAimProgress(
   };
 }
 
+export function normalizeAimHorizonYears(
+  horizon: AimHorizon,
+  rawYears?: number | null,
+): number | null {
+  if (horizon !== 'YEARS') return null;
+  const parsed =
+    typeof rawYears === 'number' && Number.isFinite(rawYears) ? Math.round(rawYears) : 5;
+  return Math.max(
+    CADENCE_LIMITS.AIM_YEARS_MIN,
+    Math.min(CADENCE_LIMITS.AIM_YEARS_MAX, parsed),
+  );
+}
+
+export function formatAimHorizonLabel(
+  horizon: AimHorizon,
+  horizonYears?: number | null,
+): string {
+  switch (horizon) {
+    case '1M':
+      return '1 Month';
+    case '3M':
+      return '3 Months';
+    case '6M':
+      return '6 Months';
+    case '1Y':
+      return '1 Year';
+    case 'YEARS': {
+      const yrs = normalizeAimHorizonYears('YEARS', horizonYears) ?? 5;
+      return `${yrs} Years`;
+    }
+    case 'ONGOING':
+      return 'Ongoing Vision';
+  }
+}
+
+export function formatAimHorizonShort(
+  horizon: AimHorizon,
+  horizonYears?: number | null,
+): string {
+  switch (horizon) {
+    case '1M':
+      return '1M';
+    case '3M':
+      return '3M';
+    case '6M':
+      return '6M';
+    case '1Y':
+      return '1Y';
+    case 'YEARS': {
+      const yrs = normalizeAimHorizonYears('YEARS', horizonYears) ?? 5;
+      return `${yrs}Y`;
+    }
+    case 'ONGOING':
+      return 'Ongoing';
+  }
+}
+
 export function filterAndSortAims(
   aims: AimItem[],
   statusFilter: AimStatus | 'ALL' = 'ALL',
   categoryFilter: string | null = null,
   horizonFilter: AimHorizon | 'ALL' = 'ALL',
   searchQuery = '',
+  maxHorizonYears: number | null = null,
 ): AimItem[] {
   const q = searchQuery.trim().toLowerCase();
   const statusOrder: Record<AimStatus, number> = {
@@ -857,7 +936,8 @@ export function filterAndSortAims(
     '3M': 1,
     '6M': 2,
     '1Y': 3,
-    ONGOING: 4,
+    YEARS: 4,
+    ONGOING: 5,
   };
 
   return [...aims]
@@ -867,11 +947,19 @@ export function filterAndSortAims(
         return false;
       }
       if (horizonFilter !== 'ALL' && a.horizon !== horizonFilter) return false;
+      if (horizonFilter === 'YEARS' && maxHorizonYears != null) {
+        const yrs = normalizeAimHorizonYears('YEARS', a.horizonYears) ?? 5;
+        if (yrs > maxHorizonYears) return false;
+      }
       if (q) {
+        const horizonText = formatAimHorizonLabel(a.horizon, a.horizonYears).toLowerCase();
+        const horizonShort = formatAimHorizonShort(a.horizon, a.horizonYears).toLowerCase();
         const match =
           a.title.toLowerCase().includes(q) ||
           a.description.toLowerCase().includes(q) ||
           a.category.toLowerCase().includes(q) ||
+          horizonText.includes(q) ||
+          horizonShort.includes(q) ||
           (a.milestones ?? []).some((m) => m.title.toLowerCase().includes(q));
         if (!match) return false;
       }
@@ -886,6 +974,11 @@ export function filterAndSortAims(
       }
       if (horizonOrder[a.horizon] !== horizonOrder[b.horizon]) {
         return horizonOrder[a.horizon] - horizonOrder[b.horizon];
+      }
+      if (a.horizon === 'YEARS' && b.horizon === 'YEARS') {
+        const aYrs = normalizeAimHorizonYears('YEARS', a.horizonYears) ?? 5;
+        const bYrs = normalizeAimHorizonYears('YEARS', b.horizonYears) ?? 5;
+        if (aYrs !== bYrs) return aYrs - bYrs;
       }
       const aDate = a.targetDateKey ?? '9999-12-31';
       const bDate = b.targetDateKey ?? '9999-12-31';

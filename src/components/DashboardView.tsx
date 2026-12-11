@@ -16,6 +16,7 @@ import {
   computeDashboardMetrics,
   computeJournalMetrics,
   filterAndSortAims,
+  formatAimHorizonShort,
   formatDueAtMillis,
   formatRange,
   getSubtaskProgress,
@@ -449,7 +450,7 @@ export function DashboardView({
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
                         <span>
-                          {aim.category} · {aim.horizon}
+                          {aim.category} · {formatAimHorizonShort(aim.horizon, aim.horizonYears)}
                         </span>
                         <span className="font-mono tabular-nums">
                           {prog.doneMilestones}/{prog.totalMilestones} ms · {prog.completedTasks}/

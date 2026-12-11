@@ -8,6 +8,7 @@ import {
   type TaskPriority,
 } from '../types/cadence';
 import type { TaskPayloadInput } from '../lib/cadenceFirestore';
+import { formatAimHorizonShort } from '../lib/cadenceLogic';
 
 interface TaskEditorModalProps {
   mode: 'create' | 'edit';
@@ -377,7 +378,7 @@ export function TaskEditorModal({
                   .filter((a) => a.status !== 'ACHIEVED' || a.id === formAimId)
                   .map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.title} ({a.category} · {a.horizon})
+                      {a.title} ({a.category} · {formatAimHorizonShort(a.horizon, a.horizonYears)})
                     </option>
                   ))}
               </select>

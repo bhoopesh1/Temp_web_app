@@ -334,6 +334,10 @@ export function toSyncPayload(
       category: a.category,
       priority: a.priority,
       horizon: a.horizon,
+      horizonYears:
+        a.horizon === 'YEARS'
+          ? Math.max(2, Math.min(200, Math.round(a.horizonYears ?? 5)))
+          : null,
       targetDateKey: a.targetDateKey ?? null,
       status: a.status,
       achievedAtMillis: a.status === 'ACHIEVED' ? (a.achievedAtMillis ?? updatedAtMillis) : null,
@@ -430,6 +434,10 @@ export function fromSyncPayload(payload: SyncPayloadDto, userId = 'guest'): Loca
       category: a.category,
       priority: a.priority,
       horizon: a.horizon,
+      horizonYears:
+        a.horizon === 'YEARS'
+          ? Math.max(2, Math.min(200, Math.round(a.horizonYears ?? 5)))
+          : null,
       targetDateKey: a.targetDateKey ?? null,
       status: a.status,
       achievedAtMillis: a.achievedAtMillis ?? null,
