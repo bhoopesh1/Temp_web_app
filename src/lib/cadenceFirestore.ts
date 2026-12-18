@@ -80,6 +80,10 @@ export interface TaskPayloadInput {
   dailyReminderEnabled?: boolean;
   dailyReminderHour?: number;
   dailyReminderMinute?: number;
+  dailyReminderRandomEnabled?: boolean;
+  dailyReminderRandomCount?: number;
+  dailyReminderRandomStartHour?: number;
+  dailyReminderRandomEndHour?: number;
   subtasks?: SubtaskItem[];
   aimId?: string | null;
 }
@@ -120,6 +124,17 @@ export async function createCadenceTask(
       0,
       Math.min(59, Math.round(input.dailyReminderMinute ?? 0)),
     );
+  }
+  if (input.dailyReminderRandomEnabled !== undefined) {
+    const startHr = Math.max(0, Math.min(23, Math.round(input.dailyReminderRandomStartHour ?? 9)));
+    const endHr = Math.max(startHr, Math.min(23, Math.round(input.dailyReminderRandomEndHour ?? 21)));
+    payload.dailyReminderRandomEnabled = Boolean(input.dailyReminderRandomEnabled);
+    payload.dailyReminderRandomCount = Math.max(
+      1,
+      Math.min(6, Math.round(input.dailyReminderRandomCount ?? 2)),
+    );
+    payload.dailyReminderRandomStartHour = startHr;
+    payload.dailyReminderRandomEndHour = endHr;
   }
 
   try {
@@ -182,6 +197,19 @@ export async function updateCadenceTask(
     dailyReminderEnabled: Boolean(input.dailyReminderEnabled),
     dailyReminderHour: Math.max(0, Math.min(23, Math.round(input.dailyReminderHour ?? 9))),
     dailyReminderMinute: Math.max(0, Math.min(59, Math.round(input.dailyReminderMinute ?? 0))),
+    dailyReminderRandomEnabled: Boolean(input.dailyReminderRandomEnabled),
+    dailyReminderRandomCount: Math.max(
+      1,
+      Math.min(6, Math.round(input.dailyReminderRandomCount ?? 2)),
+    ),
+    dailyReminderRandomStartHour: Math.max(
+      0,
+      Math.min(23, Math.round(input.dailyReminderRandomStartHour ?? 9)),
+    ),
+    dailyReminderRandomEndHour: Math.max(
+      Math.max(0, Math.min(23, Math.round(input.dailyReminderRandomStartHour ?? 9))),
+      Math.min(23, Math.round(input.dailyReminderRandomEndHour ?? 21)),
+    ),
     completed: Boolean(input.completed),
     completedAtMillis: input.completed ? (input.completedAtMillis ?? Date.now()) : null,
     subtasks: cleanSubtasks(input.subtasks),
@@ -226,6 +254,17 @@ export async function restoreCadenceTask(userId: string, task: TaskItem): Promis
     payload.dailyReminderEnabled = task.dailyReminderEnabled;
     payload.dailyReminderHour = task.dailyReminderHour ?? 9;
     payload.dailyReminderMinute = task.dailyReminderMinute ?? 0;
+  }
+  if (task.dailyReminderRandomEnabled !== undefined) {
+    const startHr = Math.max(0, Math.min(23, Math.round(task.dailyReminderRandomStartHour ?? 9)));
+    const endHr = Math.max(startHr, Math.min(23, Math.round(task.dailyReminderRandomEndHour ?? 21)));
+    payload.dailyReminderRandomEnabled = Boolean(task.dailyReminderRandomEnabled);
+    payload.dailyReminderRandomCount = Math.max(
+      1,
+      Math.min(6, Math.round(task.dailyReminderRandomCount ?? 2)),
+    );
+    payload.dailyReminderRandomStartHour = startHr;
+    payload.dailyReminderRandomEndHour = endHr;
   }
 
   try {
@@ -691,6 +730,19 @@ export async function applyMergedLanPayloadToFirestore(
         dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
         dailyReminderHour: t.dailyReminderHour ?? 9,
         dailyReminderMinute: t.dailyReminderMinute ?? 0,
+        dailyReminderRandomEnabled: Boolean(t.dailyReminderRandomEnabled),
+        dailyReminderRandomCount: Math.max(
+          1,
+          Math.min(6, Math.round(t.dailyReminderRandomCount ?? 2)),
+        ),
+        dailyReminderRandomStartHour: Math.max(
+          0,
+          Math.min(23, Math.round(t.dailyReminderRandomStartHour ?? 9)),
+        ),
+        dailyReminderRandomEndHour: Math.max(
+          Math.max(0, Math.min(23, Math.round(t.dailyReminderRandomStartHour ?? 9))),
+          Math.min(23, Math.round(t.dailyReminderRandomEndHour ?? 21)),
+        ),
         completed: Boolean(t.completed),
         completedAtMillis: t.completed ? (t.completedAtMillis ?? Date.now()) : null,
         subtasks: cleanSubtasks(t.subtasks),
@@ -708,6 +760,19 @@ export async function applyMergedLanPayloadToFirestore(
         dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
         dailyReminderHour: t.dailyReminderHour ?? 9,
         dailyReminderMinute: t.dailyReminderMinute ?? 0,
+        dailyReminderRandomEnabled: Boolean(t.dailyReminderRandomEnabled),
+        dailyReminderRandomCount: Math.max(
+          1,
+          Math.min(6, Math.round(t.dailyReminderRandomCount ?? 2)),
+        ),
+        dailyReminderRandomStartHour: Math.max(
+          0,
+          Math.min(23, Math.round(t.dailyReminderRandomStartHour ?? 9)),
+        ),
+        dailyReminderRandomEndHour: Math.max(
+          Math.max(0, Math.min(23, Math.round(t.dailyReminderRandomStartHour ?? 9))),
+          Math.min(23, Math.round(t.dailyReminderRandomEndHour ?? 21)),
+        ),
         completed: Boolean(t.completed),
         subtasks: cleanSubtasks(t.subtasks),
         createdAt: serverTimestamp(),

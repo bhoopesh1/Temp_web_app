@@ -63,7 +63,14 @@ export function CalendarView({
   );
 
   const unscheduledTasks = useMemo(
-    () => tasks.filter((t) => !t.completed && t.dueAtMillis == null && !t.dailyReminderEnabled),
+    () =>
+      tasks.filter(
+        (t) =>
+          !t.completed &&
+          t.dueAtMillis == null &&
+          !t.dailyReminderEnabled &&
+          !t.dailyReminderRandomEnabled,
+      ),
     [tasks],
   );
 
@@ -364,7 +371,13 @@ export function CalendarView({
                             </span>
                           )}
                           <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
-                            {t.dailyReminderEnabled ? 'Daily' : t.category}
+                            {t.dailyReminderEnabled && t.dailyReminderRandomEnabled
+                              ? 'Daily + Random'
+                              : t.dailyReminderEnabled
+                                ? 'Daily'
+                                : t.dailyReminderRandomEnabled
+                                  ? `Random ${t.dailyReminderRandomCount ?? 2}×`
+                                  : t.category}
                           </span>
                         </div>
 
@@ -674,9 +687,13 @@ export function CalendarView({
                             {subProgress.done}/{subProgress.total}
                           </span>
                         )}
-                        {t.dailyReminderEnabled && (
+                        {(t.dailyReminderEnabled || t.dailyReminderRandomEnabled) && (
                           <span className="text-[10px] font-mono text-[#4772FA] dark:text-[#6C92FF] shrink-0">
-                            Daily
+                            {t.dailyReminderEnabled && t.dailyReminderRandomEnabled
+                              ? 'Daily+Rand'
+                              : t.dailyReminderEnabled
+                                ? 'Daily'
+                                : `Rand ${t.dailyReminderRandomCount ?? 2}×`}
                           </span>
                         )}
                       </div>

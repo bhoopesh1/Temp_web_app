@@ -6,7 +6,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Link2,
-  ListChecks,
   Lock,
   Pencil,
   Plus,
@@ -18,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   buildDayTimelineEntries,
+  capitalizeLeadingLetter,
   findFirstAvailableSlot,
   findNextBlockStartAfter,
   findOverlappingTimeBlock,
@@ -45,6 +45,7 @@ import {
   type TimeBlockItem,
 } from '../types/cadence';
 import type { TimeBlockInput } from '../lib/cadenceFirestore';
+import { TimeBlockPopover } from './TimeBlockPopover';
 
 interface TimeBlockingViewProps {
   blocks: TimeBlockItem[];
@@ -75,6 +76,8 @@ interface TimeBlockingViewProps {
   onToggleTask: (task: TaskItem) => void;
   onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
   onAddSubtask: (task: TaskItem, title: string) => Promise<void>;
+  onDeleteSubtask?: (task: TaskItem, subtaskId: string) => Promise<void>;
+  onReorderSubtasks?: (task: TaskItem, fromIndex: number, toIndex: number) => Promise<void>;
   onOpenTaskEditor: (task: TaskItem) => void;
 }
 
@@ -136,14 +139,18 @@ export function TimeBlockingView({
   onToggleTask,
   onToggleSubtask,
   onAddSubtask,
+  onDeleteSubtask,
+  onReorderSubtasks,
   onOpenTaskEditor,
 }: TimeBlockingViewProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customSlotMinutes, setCustomSlotMinutes] = useState(String(slotMinutes));
 
-  // Focused linked time block for viewing and checking off subtasks
-  const [focusedSubtaskBlockIds, setFocusedSubtaskBlockIds] = useState<Record<string, boolean>>({});
-  const [inlineSubtaskDrafts, setInlineSubtaskDrafts] = useState<Record<string, string>>({});
+  // Aligned block popover for viewing/checking off subtasks & block lists
+  const [activePopover, setActivePopover] = useState<{
+    blockId: string;
+    anchorEl: HTMLElement;
+  } | null>(null);
 
   // Modal state
   const [modalOpen, setModalOpen] = useState<boolean>(Boolean(prefillTask));
@@ -482,12 +489,20 @@ export function TimeBlockingView({
     activeJumpMinute !== null &&
     (activeJumpMinute < effectiveStart || activeJumpMinute >= effectiveEnd);
 
-  async function handleBlockInlineSubtaskSubmit(task: TaskItem, e: FormEvent) {
-    e.preventDefault();
-    const raw = (inlineSubtaskDrafts[task.id] ?? '').trim();
-    if (!raw) return;
-    setInlineSubtaskDrafts((prev) => ({ ...prev, [task.id]: '' }));
-    await onAddSubtask(task, raw);
+  const activePopoverBlock = activePopover
+    ? blocks.find((b) => b.id === activePopover.blockId) ?? null
+    : null;
+  const activePopoverTask = activePopoverBlock?.linkedTaskId
+    ? taskMap[activePopoverBlock.linkedTaskId]
+    : undefined;
+  const activePopoverAimId =
+    activePopoverBlock?.aimId ?? activePopoverTask?.aimId ?? null;
+  const activePopoverAim = activePopoverAimId ? aimMap[activePopoverAimId] : undefined;
+
+  function openBlockPopover(blockId: string, anchorEl: HTMLElement) {
+    setActivePopover((prev) =>
+      prev?.blockId === blockId ? null : { blockId, anchorEl },
+    );
   }
 
   function renderBlockCard(
@@ -503,12 +518,8 @@ export function TimeBlockingView({
     const linkedTask = block.linkedTaskId ? taskMap[block.linkedTaskId] : undefined;
     const resolvedAimId = block.aimId ?? linkedTask?.aimId ?? null;
     const linkedAim = resolvedAimId ? aimMap[resolvedAimId] : undefined;
-    const isSubtasksFocused = Boolean(linkedTask && focusedSubtaskBlockIds[block.id]);
-    const linkedSubtasks = linkedTask?.subtasks ?? [];
+    const isPopoverOpen = activePopover?.blockId === block.id;
     const subProgress = linkedTask ? getSubtaskProgress(linkedTask) : { done: 0, total: 0 };
-    const mainTaskBlocked = linkedTask
-      ? !linkedTask.completed && hasIncompleteSubtasks(linkedTask)
-      : false;
     const blockLockedBySubtasks = Boolean(
       linkedTask && !block.completed && hasIncompleteSubtasks(linkedTask),
     );
@@ -518,23 +529,15 @@ export function TimeBlockingView({
         ? Math.max(CADENCE_LIMITS.DURATION_MIN, options.visibleEnd - options.visibleStart)
         : block.durationMinutes;
 
-    const minCardHeight = isSubtasksFocused
-      ? undefined
-      : Math.min(200, Math.max(78, Math.round(spanMinutes * 1.15)));
+    const minCardHeight = Math.min(200, Math.max(78, Math.round(spanMinutes * 1.15)));
 
     return (
       <div
         key={block.id}
-        style={minCardHeight ? { minHeight: `${minCardHeight}px` } : undefined}
-        onClick={() => {
-          if (linkedTask) {
-            setFocusedSubtaskBlockIds((prev) => ({
-              ...prev,
-              [block.id]: !prev[block.id],
-            }));
-          }
-        }}
+        style={{ minHeight: `${minCardHeight}px` }}
+        onClick={(e) => openBlockPopover(block.id, e.currentTarget)}
         onDoubleClick={() => {
+          setActivePopover(null);
           if (linkedTask) {
             onOpenTaskEditor(linkedTask);
           } else {
@@ -543,14 +546,12 @@ export function TimeBlockingView({
         }}
         title={
           linkedTask
-            ? 'Single-tap to view & check off subtasks · Double-tap to edit task'
-            : 'Double-tap to edit time block'
+            ? 'Single-tap to open subtask list · Double-tap to edit task'
+            : 'Single-tap to view block list · Double-tap to edit time block'
         }
-        className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-colors select-none ${
-          linkedTask || !options?.isCarryOver ? 'cursor-pointer' : ''
-        } ${pStyle.border} ${pStyle.bg} ${
-          isSubtasksFocused ? 'ring-1 ring-[#4772FA]/45' : ''
-        }`}
+        className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-colors select-none cursor-pointer ${
+          pStyle.border
+        } ${pStyle.bg} ${isPopoverOpen ? 'ring-1 ring-[#4772FA]/55' : ''}`}
       >
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0 flex-1">
@@ -559,7 +560,8 @@ export function TimeBlockingView({
               onClick={(e) => {
                 e.stopPropagation();
                 if (blockLockedBySubtasks) {
-                  setFocusedSubtaskBlockIds((prev) => ({ ...prev, [block.id]: true }));
+                  const cardEl = e.currentTarget.closest('[title]') as HTMLElement | null;
+                  if (cardEl) openBlockPopover(block.id, cardEl);
                 }
                 onToggleBlockCompleted(block);
               }}
@@ -654,9 +656,11 @@ export function TimeBlockingView({
                   {block.notes}
                 </p>
               )}
-              {linkedTask && !isSubtasksFocused && (
+              {!isPopoverOpen && (
                 <p className="mt-1.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
-                  Tap to check off subtasks · Double-tap to edit task
+                  {linkedTask
+                    ? 'Tap to view subtask list · Double-tap to edit task'
+                    : 'Tap to view block list · Double-tap to edit block'}
                 </p>
               )}
             </div>
@@ -686,127 +690,6 @@ export function TimeBlockingView({
             </button>
           </div>
         </div>
-
-        {/* Focused Subtasks Panel for Linked Time Block */}
-        {linkedTask && isSubtasksFocused && (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            onDoubleClick={(e) => e.stopPropagation()}
-            className="pt-3 mt-1 border-t border-[#D5DCE6]/80 dark:border-[#343A48] space-y-2.5 cursor-default select-text"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-                <ListChecks className="w-3.5 h-3.5 text-[#4772FA]" />
-                <span>Linked Task Subtasks</span>
-                <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
-                  ({subProgress.done}/{subProgress.total})
-                </span>
-              </span>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => onToggleTask(linkedTask)}
-                  title={
-                    mainTaskBlocked
-                      ? 'Complete all subtasks before completing main task'
-                      : linkedTask.completed
-                        ? 'Reopen main task'
-                        : 'Mark main task completed'
-                  }
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap cursor-pointer ${
-                    linkedTask.completed
-                      ? 'border-[#149E73] bg-[#DDF5EC] dark:bg-[#0D4D3A] text-[#0A4D38] dark:text-[#C4FAEA]'
-                      : mainTaskBlocked
-                        ? 'border-[#D5DCE6] dark:border-[#343A48] bg-white/70 dark:bg-[#181B22] text-[#5E6678] dark:text-[#A2ABB9]'
-                        : 'border-[#149E73]/50 bg-white dark:bg-[#1C2029] text-[#149E73] dark:text-[#34D399]'
-                  }`}
-                >
-                  {mainTaskBlocked ? (
-                    <Lock className="w-3 h-3" />
-                  ) : (
-                    <Check className="w-3 h-3" />
-                  )}
-                  <span>
-                    {linkedTask.completed
-                      ? 'Task Completed'
-                      : mainTaskBlocked
-                        ? 'Finish subtasks first'
-                        : 'Complete Task'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenTaskEditor(linkedTask)}
-                  className="px-2.5 py-1 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[11px] font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:border-[#4772FA] whitespace-nowrap cursor-pointer"
-                >
-                  Edit Task
-                </button>
-              </div>
-            </div>
-
-            {linkedSubtasks.length > 0 ? (
-              <ul className="space-y-1.5">
-                {linkedSubtasks.map((sub) => (
-                  <li
-                    key={sub.id}
-                    className="flex items-center gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-white/90 dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#343A48]"
-                  >
-                    <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={sub.completed}
-                        onChange={() => void onToggleSubtask(linkedTask, sub.id)}
-                        className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
-                      />
-                      <span
-                        className={`break-words ${
-                          sub.completed
-                            ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                            : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                        }`}
-                      >
-                        {sub.title}
-                      </span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                No subtasks yet. Add steps below or double-tap the block to edit this task.
-              </p>
-            )}
-
-            {linkedSubtasks.length < CADENCE_LIMITS.SUBTASKS_MAX && (
-              <form
-                onSubmit={(e) => void handleBlockInlineSubtaskSubmit(linkedTask, e)}
-                className="flex items-center gap-2"
-              >
-                <input
-                  type="text"
-                  value={inlineSubtaskDrafts[linkedTask.id] ?? ''}
-                  maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
-                  onChange={(e) =>
-                    setInlineSubtaskDrafts((prev) => ({
-                      ...prev,
-                      [linkedTask.id]: e.target.value,
-                    }))
-                  }
-                  placeholder="Add subtask step..."
-                  className="flex-1 text-xs bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={!(inlineSubtaskDrafts[linkedTask.id] ?? '').trim()}
-                  className="px-3 py-1.5 rounded-lg bg-[#4772FA] disabled:opacity-40 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
-                >
-                  Add
-                </button>
-              </form>
-            )}
-          </div>
-        )}
       </div>
     );
   }
@@ -1345,9 +1228,10 @@ export function TimeBlockingView({
                   type="text"
                   autoFocus
                   required
+                  autoCapitalize="sentences"
                   value={formTitle}
                   maxLength={CADENCE_LIMITS.TITLE_MAX}
-                  onChange={(e) => setFormTitle(e.target.value)}
+                  onChange={(e) => setFormTitle(capitalizeLeadingLetter(e.target.value))}
                   placeholder="Deep work sprint"
                   className="w-full text-sm bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3.5 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
                 />
@@ -1482,9 +1366,10 @@ export function TimeBlockingView({
                 <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">Notes</span>
                 <textarea
                   rows={3}
+                  autoCapitalize="sentences"
                   value={formNotes}
                   maxLength={CADENCE_LIMITS.NOTES_MAX}
-                  onChange={(e) => setFormNotes(e.target.value)}
+                  onChange={(e) => setFormNotes(capitalizeLeadingLetter(e.target.value))}
                   placeholder="Session focus..."
                   className="w-full text-sm bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-3 text-[#1A1D24] dark:text-[#F2F4F8]"
                 />
@@ -1510,6 +1395,25 @@ export function TimeBlockingView({
           </div>
         </div>
       )}
+
+      {/* Viewport-Aware Aligned Block List Popover */}
+      <TimeBlockPopover
+        anchorEl={activePopover?.anchorEl ?? null}
+        block={activePopoverBlock}
+        linkedTask={activePopoverTask}
+        linkedAim={activePopoverAim}
+        onClose={() => setActivePopover(null)}
+        onToggleBlockCompleted={onToggleBlockCompleted}
+        onUpdateBlock={onUpdateBlock}
+        onDeleteBlock={onDeleteBlock}
+        onEditBlock={openEditBlockModal}
+        onToggleTask={onToggleTask}
+        onToggleSubtask={onToggleSubtask}
+        onAddSubtask={onAddSubtask}
+        onDeleteSubtask={onDeleteSubtask}
+        onReorderSubtasks={onReorderSubtasks}
+        onOpenTaskEditor={onOpenTaskEditor}
+      />
     </div>
   );
 }

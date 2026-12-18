@@ -61,6 +61,10 @@ export interface TaskItem {
   dailyReminderEnabled?: boolean;
   dailyReminderHour?: number;
   dailyReminderMinute?: number;
+  dailyReminderRandomEnabled?: boolean;
+  dailyReminderRandomCount?: number;
+  dailyReminderRandomStartHour?: number;
+  dailyReminderRandomEndHour?: number;
   completed: boolean;
   completedAtMillis?: number | null;
   subtasks?: SubtaskItem[];

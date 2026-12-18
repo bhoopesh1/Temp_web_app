@@ -1,6 +1,8 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   BookOpen,
   Check,
   CheckSquare,
@@ -12,6 +14,7 @@ import {
   Target,
 } from 'lucide-react';
 import {
+  capitalizeLeadingLetter,
   computeAimProgress,
   computeDashboardMetrics,
   computeJournalMetrics,
@@ -24,6 +27,7 @@ import {
   hasIncompleteSubtasks,
   isTaskOverdue,
 } from '../lib/cadenceLogic';
+import type { TimeBlockInput } from '../lib/cadenceFirestore';
 import {
   CADENCE_LIMITS,
   type AimItem,
@@ -33,6 +37,7 @@ import {
   type TaskPriority,
   type TimeBlockItem,
 } from '../types/cadence';
+import { TimeBlockPopover } from './TimeBlockPopover';
 
 interface DashboardViewProps {
   tasks: TaskItem[];
@@ -43,6 +48,14 @@ interface DashboardViewProps {
   onToggleTask: (task: TaskItem) => void;
   onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
   onAddSubtask: (task: TaskItem, title: string) => Promise<void>;
+  onDeleteSubtask?: (task: TaskItem, subtaskId: string) => Promise<void>;
+  onReorderSubtasks?: (task: TaskItem, fromIndex: number, toIndex: number) => Promise<void>;
+  onToggleBlockCompleted?: (block: TimeBlockItem) => void;
+  onUpdateBlock?: (
+    blockId: string,
+    input: TimeBlockInput & { completed: boolean },
+  ) => Promise<void>;
+  onDeleteBlock?: (block: TimeBlockItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
   onNavigate: (tab: CadenceTab) => void;
   onQuickNewTask: () => void;
@@ -64,13 +77,21 @@ export function DashboardView({
   onToggleTask,
   onToggleSubtask,
   onAddSubtask,
+  onDeleteSubtask,
+  onReorderSubtasks,
+  onToggleBlockCompleted,
+  onUpdateBlock,
+  onDeleteBlock,
   onOpenTaskEditor,
   onNavigate,
   onQuickNewTask,
   onScheduleTaskAsBlock,
 }: DashboardViewProps) {
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
-  const [expandedBlockIds, setExpandedBlockIds] = useState<Record<string, boolean>>({});
+  const [activePopover, setActivePopover] = useState<{
+    blockId: string;
+    anchorEl: HTMLElement;
+  } | null>(null);
   const [subtaskDrafts, setSubtaskDrafts] = useState<Record<string, string>>({});
 
   const nowMillis = Date.now();
@@ -91,6 +112,22 @@ export function DashboardView({
     return map;
   }, [tasks]);
 
+  const aimMap = useMemo(() => {
+    const map: Record<string, AimItem> = {};
+    for (const a of aims) map[a.id] = a;
+    return map;
+  }, [aims]);
+
+  const activePopoverBlock = activePopover
+    ? blocks.find((b) => b.id === activePopover.blockId) ?? null
+    : null;
+  const activePopoverTask = activePopoverBlock?.linkedTaskId
+    ? taskMap[activePopoverBlock.linkedTaskId]
+    : undefined;
+  const activePopoverAimId =
+    activePopoverBlock?.aimId ?? activePopoverTask?.aimId ?? null;
+  const activePopoverAim = activePopoverAimId ? aimMap[activePopoverAimId] : undefined;
+
   const maxWeeklyCount = Math.max(
     1,
     ...metrics.weeklySeries.map((pt) => pt.completedCount),
@@ -98,7 +135,7 @@ export function DashboardView({
 
   async function handleSubtaskDraftSubmit(task: TaskItem, e: FormEvent) {
     e.preventDefault();
-    const raw = (subtaskDrafts[task.id] ?? '').trim();
+    const raw = capitalizeLeadingLetter((subtaskDrafts[task.id] ?? '').trim());
     if (!raw) return;
     setSubtaskDrafts((prev) => ({ ...prev, [task.id]: '' }));
     await onAddSubtask(task, raw);
@@ -298,30 +335,31 @@ export function DashboardView({
               <div className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
                 {todayBlocks.slice(0, 4).map((b) => {
                   const linkedTask = b.linkedTaskId ? taskMap[b.linkedTaskId] : undefined;
-                  const blockExpanded = Boolean(linkedTask && expandedBlockIds[b.id]);
+                  const isPopoverOpen = activePopover?.blockId === b.id;
                   const linkedSubProgress = linkedTask ? getSubtaskProgress(linkedTask) : null;
 
                   return (
                     <div
                       key={b.id}
-                      onClick={() => {
-                        if (linkedTask) {
-                          setExpandedBlockIds((prev) => ({
-                            ...prev,
-                            [b.id]: !prev[b.id],
-                          }));
-                        } else {
-                          onNavigate('blocks');
-                        }
+                      onClick={(e) => {
+                        const targetEl = e.currentTarget;
+                        setActivePopover((prev) =>
+                          prev?.blockId === b.id ? null : { blockId: b.id, anchorEl: targetEl },
+                        );
                       }}
                       onDoubleClick={() => {
+                        setActivePopover(null);
                         if (linkedTask) {
                           onOpenTaskEditor(linkedTask);
                         } else {
                           onNavigate('blocks');
                         }
                       }}
-                      className="py-3 space-y-2 cursor-pointer select-none"
+                      className={`py-3 px-2 -mx-2 rounded-xl space-y-2 cursor-pointer select-none transition-colors ${
+                        isPopoverOpen
+                          ? 'bg-[#E7EEFF]/55 dark:bg-[#1E326E]/35'
+                          : 'hover:bg-[#F6F7FB] dark:hover:bg-[#232732]/60'
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0">
@@ -355,42 +393,6 @@ export function DashboardView({
                           {b.priority}
                         </span>
                       </div>
-
-                      {linkedTask && blockExpanded && (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          onDoubleClick={(e) => e.stopPropagation()}
-                          className="pl-2 space-y-1.5 cursor-default select-text"
-                        >
-                          {(linkedTask.subtasks ?? []).map((sub) => (
-                            <label
-                              key={sub.id}
-                              className="flex items-center gap-2 text-xs px-2.5 py-1 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] cursor-pointer"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={sub.completed}
-                                onChange={() => void onToggleSubtask(linkedTask, sub.id)}
-                                className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
-                              />
-                              <span
-                                className={`truncate ${
-                                  sub.completed
-                                    ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                                    : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                                }`}
-                              >
-                                {sub.title}
-                              </span>
-                            </label>
-                          ))}
-                          {(linkedTask.subtasks ?? []).length === 0 && (
-                            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
-                              No subtasks yet. Double-tap to edit task.
-                            </p>
-                          )}
-                        </div>
-                      )}
                     </div>
                   );
                 })}
@@ -629,14 +631,17 @@ export function DashboardView({
                         >
                           {subtasks.length > 0 && (
                             <ul className="space-y-1.5">
-                              {subtasks.map((sub) => (
-                                <li key={sub.id}>
-                                  <label className="flex items-center gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] cursor-pointer">
+                              {subtasks.map((sub, idx) => (
+                                <li
+                                  key={sub.id}
+                                  className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38]"
+                                >
+                                  <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
                                     <input
                                       type="checkbox"
                                       checked={sub.completed}
                                       onChange={() => void onToggleSubtask(task, sub.id)}
-                                      className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
+                                      className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
                                     />
                                     <span
                                       className={`truncate ${
@@ -648,6 +653,28 @@ export function DashboardView({
                                       {sub.title}
                                     </span>
                                   </label>
+                                  {onReorderSubtasks && subtasks.length > 1 && (
+                                    <div className="flex items-center gap-0.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={idx === 0}
+                                        onClick={() => void onReorderSubtasks(task, idx, idx - 1)}
+                                        aria-label={`Move "${sub.title}" up`}
+                                        className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                                      >
+                                        <ArrowUp className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={idx === subtasks.length - 1}
+                                        onClick={() => void onReorderSubtasks(task, idx, idx + 1)}
+                                        aria-label={`Move "${sub.title}" down`}
+                                        className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                                      >
+                                        <ArrowDown className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  )}
                                 </li>
                               ))}
                             </ul>
@@ -660,12 +687,13 @@ export function DashboardView({
                             >
                               <input
                                 type="text"
+                                autoCapitalize="sentences"
                                 value={subtaskDrafts[task.id] ?? ''}
                                 maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
                                 onChange={(e) =>
                                   setSubtaskDrafts((prev) => ({
                                     ...prev,
-                                    [task.id]: e.target.value,
+                                    [task.id]: capitalizeLeadingLetter(e.target.value),
                                   }))
                                 }
                                 placeholder="Add subtask step..."
@@ -715,6 +743,24 @@ export function DashboardView({
           </section>
         </div>
       </div>
+
+      <TimeBlockPopover
+        anchorEl={activePopover?.anchorEl ?? null}
+        block={activePopoverBlock}
+        linkedTask={activePopoverTask}
+        linkedAim={activePopoverAim}
+        onClose={() => setActivePopover(null)}
+        onToggleBlockCompleted={onToggleBlockCompleted}
+        onUpdateBlock={onUpdateBlock}
+        onDeleteBlock={onDeleteBlock}
+        onEditBlock={() => onNavigate('blocks')}
+        onToggleTask={onToggleTask}
+        onToggleSubtask={onToggleSubtask}
+        onAddSubtask={onAddSubtask}
+        onDeleteSubtask={onDeleteSubtask}
+        onReorderSubtasks={onReorderSubtasks}
+        onOpenTaskEditor={onOpenTaskEditor}
+      />
     </div>
   );
 }

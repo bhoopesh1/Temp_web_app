@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { ArrowDown, ArrowUp, GripVertical, Shuffle, X } from 'lucide-react';
 import {
   CADENCE_LIMITS,
   type AimItem,
@@ -8,7 +8,14 @@ import {
   type TaskPriority,
 } from '../types/cadence';
 import type { TaskPayloadInput } from '../lib/cadenceFirestore';
-import { formatAimHorizonShort } from '../lib/cadenceLogic';
+import {
+  capitalizeLeadingLetter,
+  computeDailyRandomReminderSlots,
+  formatAimHorizonShort,
+  formatMinuteOfDay,
+  getTodayDayKey,
+  reorderListItems,
+} from '../lib/cadenceLogic';
 
 interface TaskEditorModalProps {
   mode: 'create' | 'edit';
@@ -51,6 +58,10 @@ function combineDateTimeMillis(dateStr: string, timeStr: string): number | null 
   const hour = Number.isFinite(hh) ? hh : 9;
   const minute = Number.isFinite(mm) ? mm : 0;
   return new Date(y, m - 1, d, hour, minute, 0, 0).getTime();
+}
+
+function formatHourChoice(hour: number): string {
+  return formatMinuteOfDay(hour * 60);
 }
 
 export function TaskEditorModal({
@@ -105,12 +116,43 @@ export function TaskEditorModal({
     }
     return '09:00';
   });
+  const [formDailyRandomReminder, setFormDailyRandomReminder] = useState(
+    mode === 'edit' && editingTask ? Boolean(editingTask.dailyReminderRandomEnabled) : false,
+  );
+  const [formDailyRandomCount, setFormDailyRandomCount] = useState(
+    mode === 'edit' && editingTask ? (editingTask.dailyReminderRandomCount ?? 2) : 2,
+  );
+  const [formDailyRandomStartHour, setFormDailyRandomStartHour] = useState(
+    mode === 'edit' && editingTask ? (editingTask.dailyReminderRandomStartHour ?? 9) : 9,
+  );
+  const [formDailyRandomEndHour, setFormDailyRandomEndHour] = useState(
+    mode === 'edit' && editingTask ? (editingTask.dailyReminderRandomEndHour ?? 21) : 21,
+  );
   const [formSubtasks, setFormSubtasks] = useState<SubtaskItem[]>(
     mode === 'edit' && editingTask ? [...(editingTask.subtasks ?? [])] : [],
   );
   const [newSubtaskInput, setNewSubtaskInput] = useState('');
+  const [draggedSubIdx, setDraggedSubIdx] = useState<number | null>(null);
+  const [dragOverSubIdx, setDragOverSubIdx] = useState<number | null>(null);
   const [createSeparateBlock, setCreateSeparateBlock] = useState(false);
   const [isModalSaving, setIsModalSaving] = useState(false);
+
+  const previewRandomSlots = useMemo(() => {
+    if (!formDailyRandomReminder) return [];
+    return computeDailyRandomReminderSlots(
+      editingTask?.id ?? 'new-task-preview',
+      getTodayDayKey(),
+      formDailyRandomCount,
+      formDailyRandomStartHour,
+      formDailyRandomEndHour,
+    );
+  }, [
+    editingTask?.id,
+    formDailyRandomReminder,
+    formDailyRandomCount,
+    formDailyRandomStartHour,
+    formDailyRandomEndHour,
+  ]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -121,7 +163,10 @@ export function TaskEditorModal({
   }, [onClose]);
 
   function handleAddModalSubtask() {
-    const clean = newSubtaskInput.trim().slice(0, CADENCE_LIMITS.SUBTASK_TITLE_MAX);
+    const clean = capitalizeLeadingLetter(newSubtaskInput.trim()).slice(
+      0,
+      CADENCE_LIMITS.SUBTASK_TITLE_MAX,
+    );
     if (!clean || formSubtasks.length >= CADENCE_LIMITS.SUBTASKS_MAX) return;
     setFormSubtasks((prev) => [
       ...prev,
@@ -136,7 +181,7 @@ export function TaskEditorModal({
 
   async function handleSaveModal(e: FormEvent) {
     e.preventDefault();
-    const trimmed = formTitle.trim();
+    const trimmed = capitalizeLeadingLetter(formTitle.trim());
     if (!trimmed || isModalSaving) return;
     setIsModalSaving(true);
 
@@ -144,6 +189,12 @@ export function TaskEditorModal({
     const [dailyH, dailyM] = formDailyTime.split(':').map(Number);
     const parsedDailyH = Number.isFinite(dailyH) ? dailyH : 9;
     const parsedDailyM = Number.isFinite(dailyM) ? dailyM : 0;
+    const normalizedRandomStart = Math.max(0, Math.min(23, formDailyRandomStartHour));
+    const normalizedRandomEnd = Math.max(
+      normalizedRandomStart,
+      Math.min(23, formDailyRandomEndHour),
+    );
+    const normalizedRandomCount = Math.max(1, Math.min(6, formDailyRandomCount));
 
     try {
       if (mode === 'edit' && editingTask) {
@@ -159,6 +210,10 @@ export function TaskEditorModal({
           dailyReminderEnabled: formDailyReminder,
           dailyReminderHour: parsedDailyH,
           dailyReminderMinute: parsedDailyM,
+          dailyReminderRandomEnabled: formDailyRandomReminder,
+          dailyReminderRandomCount: normalizedRandomCount,
+          dailyReminderRandomStartHour: normalizedRandomStart,
+          dailyReminderRandomEndHour: normalizedRandomEnd,
           subtasks: formSubtasks,
           aimId: formAimId || null,
           completed: nextCompleted,
@@ -176,6 +231,10 @@ export function TaskEditorModal({
             dailyReminderEnabled: formDailyReminder,
             dailyReminderHour: parsedDailyH,
             dailyReminderMinute: parsedDailyM,
+            dailyReminderRandomEnabled: formDailyRandomReminder,
+            dailyReminderRandomCount: normalizedRandomCount,
+            dailyReminderRandomStartHour: normalizedRandomStart,
+            dailyReminderRandomEndHour: normalizedRandomEnd,
             subtasks: formSubtasks,
             aimId: formAimId || null,
           },
@@ -217,9 +276,10 @@ export function TaskEditorModal({
               type="text"
               autoFocus
               required
+              autoCapitalize="sentences"
               value={formTitle}
               maxLength={CADENCE_LIMITS.TITLE_MAX}
-              onChange={(e) => setFormTitle(e.target.value)}
+              onChange={(e) => setFormTitle(capitalizeLeadingLetter(e.target.value))}
               placeholder="Draft quarterly editorial calendar"
               className="w-full text-sm bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3.5 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
             />
@@ -229,9 +289,10 @@ export function TaskEditorModal({
             <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">Notes</span>
             <textarea
               rows={2}
+              autoCapitalize="sentences"
               value={formNotes}
               maxLength={CADENCE_LIMITS.NOTES_MAX}
-              onChange={(e) => setFormNotes(e.target.value)}
+              onChange={(e) => setFormNotes(capitalizeLeadingLetter(e.target.value))}
               placeholder="Optional details or milestones..."
               className="w-full text-sm bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-3 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
             />
@@ -242,48 +303,114 @@ export function TaskEditorModal({
               <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
                 Subtasks ({formSubtasks.length}/{CADENCE_LIMITS.SUBTASKS_MAX})
               </span>
+              {formSubtasks.length > 1 && (
+                <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                  Drag or use arrows to rearrange
+                </span>
+              )}
             </div>
 
             {formSubtasks.length > 0 && (
-              <ul className="space-y-1.5 max-h-36 overflow-y-auto">
-                {formSubtasks.map((sub) => (
+              <ul className="space-y-1.5 max-h-44 overflow-y-auto">
+                {formSubtasks.map((sub, idx) => (
                   <li
                     key={sub.id}
-                    className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#343A48]"
-                  >
-                    <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={sub.completed}
-                        onChange={() =>
-                          setFormSubtasks((prev) =>
-                            prev.map((s) =>
-                              s.id === sub.id ? { ...s, completed: !s.completed } : s,
-                            ),
-                          )
-                        }
-                        className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
-                      />
-                      <span
-                        className={`truncate ${
-                          sub.completed
-                            ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                            : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                        }`}
-                      >
-                        {sub.title}
-                      </span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFormSubtasks((prev) => prev.filter((s) => s.id !== sub.id))
+                    draggable={formSubtasks.length > 1}
+                    onDragStart={() => setDraggedSubIdx(idx)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (dragOverSubIdx !== idx) setDragOverSubIdx(idx);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedSubIdx !== null && draggedSubIdx !== idx) {
+                        setFormSubtasks((prev) => reorderListItems(prev, draggedSubIdx, idx));
                       }
-                      aria-label={`Remove "${sub.title}"`}
-                      className="text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                      setDraggedSubIdx(null);
+                      setDragOverSubIdx(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedSubIdx(null);
+                      setDragOverSubIdx(null);
+                    }}
+                    className={`flex items-center justify-between gap-2 text-xs px-2 py-1.5 rounded-lg bg-white dark:bg-[#1C2029] border transition-colors ${
+                      dragOverSubIdx === idx && draggedSubIdx !== idx
+                        ? 'border-[#4772FA] dark:border-[#6C92FF]'
+                        : 'border-[#E7ECF3] dark:border-[#343A48]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      {formSubtasks.length > 1 && (
+                        <span
+                          title="Drag to reorder"
+                          className="text-[#94A3B8] dark:text-[#64748B] cursor-grab active:cursor-grabbing shrink-0"
+                        >
+                          <GripVertical className="w-3.5 h-3.5" />
+                        </span>
+                      )}
+                      <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={sub.completed}
+                          onChange={() =>
+                            setFormSubtasks((prev) =>
+                              prev.map((s) =>
+                                s.id === sub.id ? { ...s, completed: !s.completed } : s,
+                              ),
+                            )
+                          }
+                          className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                        />
+                        <span
+                          className={`truncate ${
+                            sub.completed
+                              ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                              : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                          }`}
+                        >
+                          {sub.title}
+                        </span>
+                      </label>
+                    </div>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {formSubtasks.length > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() =>
+                              setFormSubtasks((prev) => reorderListItems(prev, idx, idx - 1))
+                            }
+                            aria-label={`Move "${sub.title}" up`}
+                            className="p-1 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === formSubtasks.length - 1}
+                            onClick={() =>
+                              setFormSubtasks((prev) => reorderListItems(prev, idx, idx + 1))
+                            }
+                            aria-label={`Move "${sub.title}" down`}
+                            className="p-1 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormSubtasks((prev) => prev.filter((s) => s.id !== sub.id))
+                        }
+                        aria-label={`Remove "${sub.title}"`}
+                        className="p-1 rounded text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -293,9 +420,10 @@ export function TaskEditorModal({
               <div className="flex items-center gap-2">
                 <input
                   type="text"
+                  autoCapitalize="sentences"
                   value={newSubtaskInput}
                   maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
-                  onChange={(e) => setNewSubtaskInput(e.target.value)}
+                  onChange={(e) => setNewSubtaskInput(capitalizeLeadingLetter(e.target.value))}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -339,12 +467,13 @@ export function TaskEditorModal({
               </span>
               <input
                 type="text"
+                autoCapitalize="sentences"
                 list="cadence-modal-categories"
                 value={formCategory}
                 maxLength={CADENCE_LIMITS.CATEGORY_MAX}
                 onChange={(e) => {
                   setCategoryTouched(true);
-                  setFormCategory(e.target.value);
+                  setFormCategory(capitalizeLeadingLetter(e.target.value));
                 }}
                 className="w-full text-xs bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
               />
@@ -442,6 +571,96 @@ export function TaskEditorModal({
                   onChange={(e) => setFormDailyTime(e.target.value)}
                   className="text-xs font-mono tabular-nums bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1 text-[#1A1D24] dark:text-[#F2F4F8]"
                 />
+              )}
+            </div>
+
+            <div className="pt-2 border-t border-[#E7ECF3] dark:border-[#343A48] space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formDailyRandomReminder}
+                    onChange={(e) => setFormDailyRandomReminder(e.target.checked)}
+                    className="accent-[#149E73] w-4 h-4"
+                  />
+                  <span className="text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] inline-flex items-center gap-1.5">
+                    <Shuffle className="w-3.5 h-3.5 text-[#149E73]" />
+                    <span>Random reminders at random times</span>
+                  </span>
+                </label>
+                {formDailyRandomReminder && (
+                  <span className="text-[11px] font-mono tabular-nums text-[#149E73] dark:text-[#34D399]">
+                    {formDailyRandomCount}×/day
+                  </span>
+                )}
+              </div>
+
+              {formDailyRandomReminder && (
+                <div className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-3 space-y-2.5">
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">Count</span>
+                      <select
+                        value={formDailyRandomCount}
+                        onChange={(e) => setFormDailyRandomCount(Number(e.target.value) || 2)}
+                        className="w-full text-xs font-mono bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8]"
+                      >
+                        {[1, 2, 3, 4, 5, 6].map((n) => (
+                          <option key={n} value={n}>
+                            {n} per day
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">From</span>
+                      <select
+                        value={formDailyRandomStartHour}
+                        onChange={(e) => {
+                          const nextStart = Number(e.target.value);
+                          setFormDailyRandomStartHour(nextStart);
+                          if (formDailyRandomEndHour < nextStart) {
+                            setFormDailyRandomEndHour(nextStart);
+                          }
+                        }}
+                        className="w-full text-xs font-mono bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8]"
+                      >
+                        {Array.from({ length: 24 }, (_, hr) => (
+                          <option key={hr} value={hr}>
+                            {formatHourChoice(hr)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">Until</span>
+                      <select
+                        value={formDailyRandomEndHour}
+                        onChange={(e) => setFormDailyRandomEndHour(Number(e.target.value))}
+                        className="w-full text-xs font-mono bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8]"
+                      >
+                        {Array.from({ length: 24 }, (_, hr) => hr)
+                          .filter((hr) => hr >= formDailyRandomStartHour)
+                          .map((hr) => (
+                            <option key={hr} value={hr}>
+                              {formatHourChoice(hr)}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {previewRandomSlots.length > 0 && (
+                    <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] font-mono tabular-nums">
+                      Today&apos;s random times:{' '}
+                      <span className="text-[#1A1D24] dark:text-[#F2F4F8] font-medium">
+                        {previewRandomSlots.map((m) => formatMinuteOfDay(m)).join(' · ')}
+                      </span>
+                    </p>
+                  )}
+                </div>
               )}
             </div>
 

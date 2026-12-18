@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Bell,
   CalendarClock,
   Check,
@@ -13,11 +15,13 @@ import {
   Plus,
   Repeat,
   Search,
+  Shuffle,
   Target,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  capitalizeLeadingLetter,
   computeScopeCounts,
   filterAndSortTasks,
   formatDueAtMillis,
@@ -58,6 +62,7 @@ interface TasksViewProps {
   onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
   onAddSubtask: (task: TaskItem, title: string) => Promise<void>;
   onDeleteSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
+  onReorderSubtasks?: (task: TaskItem, fromIndex: number, toIndex: number) => Promise<void>;
   onDeleteTask: (task: TaskItem) => void;
   onScheduleTaskAsBlock: (task: TaskItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
@@ -91,6 +96,7 @@ export function TasksView({
   onToggleSubtask,
   onAddSubtask,
   onDeleteSubtask,
+  onReorderSubtasks,
   onDeleteTask,
   onScheduleTaskAsBlock,
   onOpenTaskEditor,
@@ -188,7 +194,7 @@ export function TasksView({
 
   async function handleInlineSubtaskSubmit(task: TaskItem, e: FormEvent) {
     e.preventDefault();
-    const raw = (inlineSubtaskDrafts[task.id] ?? '').trim();
+    const raw = capitalizeLeadingLetter((inlineSubtaskDrafts[task.id] ?? '').trim());
     if (!raw) return;
     setInlineSubtaskDrafts((prev) => ({ ...prev, [task.id]: '' }));
     await onAddSubtask(task, raw);
@@ -196,7 +202,7 @@ export function TasksView({
 
   async function handleQuickAdd(e: FormEvent) {
     e.preventDefault();
-    const trimmed = quickTitle.trim();
+    const trimmed = capitalizeLeadingLetter(quickTitle.trim());
     if (!trimmed || isQuickSaving) return;
     setIsQuickSaving(true);
     try {
@@ -371,9 +377,10 @@ export function TasksView({
         <Plus className="w-4 h-4 text-[#4772FA] dark:text-[#6C92FF] shrink-0" />
         <input
           type="text"
+          autoCapitalize="sentences"
           value={quickTitle}
           maxLength={CADENCE_LIMITS.TITLE_MAX}
-          onChange={(e) => setQuickTitle(e.target.value)}
+          onChange={(e) => setQuickTitle(capitalizeLeadingLetter(e.target.value))}
           placeholder="Quick add a task..."
           className="flex-1 min-w-[200px] bg-transparent text-sm text-[#1A1D24] dark:text-[#F2F4F8] placeholder:text-[#5E6678]/70 dark:placeholder:text-[#A2ABB9]/60 focus:outline-none py-1"
         />
@@ -579,6 +586,15 @@ export function TasksView({
                                 </span>
                               </>
                             )}
+                            {task.dailyReminderRandomEnabled && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[#149E73] dark:text-[#34D399]">
+                                  <Shuffle className="w-3 h-3" />
+                                  <span>Random {task.dailyReminderRandomCount ?? 2}×/day</span>
+                                </span>
+                              </>
+                            )}
                             {inBlocks && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -656,7 +672,7 @@ export function TasksView({
                       >
                         {subtasks.length > 0 && (
                           <ul className="space-y-1.5">
-                            {subtasks.map((sub) => (
+                            {subtasks.map((sub, idx) => (
                               <li
                                 key={sub.id}
                                 className="flex items-center justify-between gap-2 text-xs py-1 px-2.5 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38]"
@@ -678,14 +694,38 @@ export function TasksView({
                                     {sub.title}
                                   </span>
                                 </label>
-                                <button
-                                  type="button"
-                                  onClick={() => void onDeleteSubtask(task, sub.id)}
-                                  aria-label={`Remove subtask "${sub.title}"`}
-                                  className="text-[#5E6678] hover:text-[#E13B44] p-0.5 cursor-pointer"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  {onReorderSubtasks && subtasks.length > 1 && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={idx === 0}
+                                        onClick={() => void onReorderSubtasks(task, idx, idx - 1)}
+                                        aria-label={`Move "${sub.title}" up`}
+                                        className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                                      >
+                                        <ArrowUp className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={idx === subtasks.length - 1}
+                                        onClick={() => void onReorderSubtasks(task, idx, idx + 1)}
+                                        aria-label={`Move "${sub.title}" down`}
+                                        className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                                      >
+                                        <ArrowDown className="w-3 h-3" />
+                                      </button>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => void onDeleteSubtask(task, sub.id)}
+                                    aria-label={`Remove subtask "${sub.title}"`}
+                                    className="text-[#5E6678] hover:text-[#E13B44] p-0.5 cursor-pointer"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
                               </li>
                             ))}
                           </ul>
@@ -698,12 +738,13 @@ export function TasksView({
                           >
                             <input
                               type="text"
+                              autoCapitalize="sentences"
                               value={inlineSubtaskDrafts[task.id] ?? ''}
                               maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
                               onChange={(e) =>
                                 setInlineSubtaskDrafts((prev) => ({
                                   ...prev,
-                                  [task.id]: e.target.value,
+                                  [task.id]: capitalizeLeadingLetter(e.target.value),
                                 }))
                               }
                               placeholder="Add a subtask step..."
@@ -768,7 +809,7 @@ export function TasksView({
 
               {(inspectedTask.subtasks ?? []).length > 0 ? (
                 <ul className="space-y-1.5 max-h-60 overflow-y-auto">
-                  {(inspectedTask.subtasks ?? []).map((sub) => (
+                  {(inspectedTask.subtasks ?? []).map((sub, idx) => (
                     <li
                       key={sub.id}
                       className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38]"
@@ -790,13 +831,38 @@ export function TasksView({
                           {sub.title}
                         </span>
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => void onDeleteSubtask(inspectedTask, sub.id)}
-                        className="text-[#5E6678] hover:text-[#E13B44] p-0.5 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {onReorderSubtasks && (inspectedTask.subtasks ?? []).length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => void onReorderSubtasks(inspectedTask, idx, idx - 1)}
+                              aria-label={`Move "${sub.title}" up`}
+                              className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === (inspectedTask.subtasks ?? []).length - 1}
+                              onClick={() => void onReorderSubtasks(inspectedTask, idx, idx + 1)}
+                              aria-label={`Move "${sub.title}" down`}
+                              className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteSubtask(inspectedTask, sub.id)}
+                          aria-label={`Remove subtask "${sub.title}"`}
+                          className="text-[#5E6678] hover:text-[#E13B44] p-0.5 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </li>
                   ))}
                 </ul>
@@ -813,12 +879,13 @@ export function TasksView({
                 >
                   <input
                     type="text"
+                    autoCapitalize="sentences"
                     value={inlineSubtaskDrafts[inspectedTask.id] ?? ''}
                     maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
                     onChange={(e) =>
                       setInlineSubtaskDrafts((prev) => ({
                         ...prev,
-                        [inspectedTask.id]: e.target.value,
+                        [inspectedTask.id]: capitalizeLeadingLetter(e.target.value),
                       }))
                     }
                     placeholder="Add subtask..."

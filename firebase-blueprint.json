@@ -46,6 +46,22 @@
           "type": "integer",
           "description": "Local minute of hour (0-59) for the recurring daily reminder."
         },
+        "dailyReminderRandomEnabled": {
+          "type": "boolean",
+          "description": "Whether this task sends additional random daily reminder notifications within a configured time window."
+        },
+        "dailyReminderRandomCount": {
+          "type": "integer",
+          "description": "Number of random daily reminders per day (1-6)."
+        },
+        "dailyReminderRandomStartHour": {
+          "type": "integer",
+          "description": "Start hour (0-23) for random daily reminders."
+        },
+        "dailyReminderRandomEndHour": {
+          "type": "integer",
+          "description": "End hour (0-23) for random daily reminders."
+        },
         "completed": {
           "type": "boolean",
           "description": "Whether the task has been completed."

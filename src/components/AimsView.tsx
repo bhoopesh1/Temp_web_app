@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   ArrowUpRight,
   Check,
   CheckCircle2,
@@ -17,12 +19,14 @@ import {
   X,
 } from 'lucide-react';
 import {
+  capitalizeLeadingLetter,
   computeAimProgress,
   filterAndSortAims,
   formatAimHorizonLabel,
   formatDurationShort,
   groupAimsByCategory,
   normalizeAimHorizonYears,
+  reorderListItems,
   type AimProgressMetrics,
 } from '../lib/cadenceLogic';
 import type { AimPayloadInput } from '../lib/cadenceFirestore';
@@ -302,7 +306,9 @@ export function AimsView({
   }
 
   function handleAddModalMilestone() {
-    const clean = newModalMilestone.trim().slice(0, CADENCE_LIMITS.SUBTASK_TITLE_MAX);
+    const clean = capitalizeLeadingLetter(
+      newModalMilestone.trim().slice(0, CADENCE_LIMITS.SUBTASK_TITLE_MAX),
+    );
     if (!clean || formMilestones.length >= CADENCE_LIMITS.AIM_MILESTONES_MAX) return;
     setFormMilestones((prev) => [
       ...prev,
@@ -317,7 +323,7 @@ export function AimsView({
 
   async function handleSaveAimModal(e: FormEvent) {
     e.preventDefault();
-    const trimmed = formTitle.trim();
+    const trimmed = capitalizeLeadingLetter(formTitle.trim());
     if (!trimmed || isSaving) return;
     setIsSaving(true);
     const resolvedHorizon: AimHorizon =
@@ -332,8 +338,8 @@ export function AimsView({
     try {
       const payload: AimPayloadInput = {
         title: trimmed,
-        description: formDescription,
-        category: formCategory.trim() || 'Personal',
+        description: capitalizeLeadingLetter(formDescription),
+        category: capitalizeLeadingLetter(formCategory.trim()) || 'Personal',
         priority: formPriority,
         horizon: resolvedHorizon,
         horizonYears: resolvedYears,
@@ -359,7 +365,7 @@ export function AimsView({
   async function handleInspectorMilestoneSubmit(e: FormEvent) {
     e.preventDefault();
     if (!inspectedAim) return;
-    const clean = milestoneDraft.trim();
+    const clean = capitalizeLeadingLetter(milestoneDraft.trim());
     if (!clean) return;
     setMilestoneDraft('');
     await onAddMilestone(inspectedAim, clean);
@@ -990,9 +996,10 @@ export function AimsView({
                 >
                   <input
                     type="text"
+                    autoCapitalize="sentences"
                     value={milestoneDraft}
                     maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
-                    onChange={(e) => setMilestoneDraft(e.target.value)}
+                    onChange={(e) => setMilestoneDraft(capitalizeLeadingLetter(e.target.value))}
                     placeholder="Add milestone..."
                     className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
                   />
@@ -1169,9 +1176,10 @@ export function AimsView({
                   type="text"
                   autoFocus
                   required
+                  autoCapitalize="sentences"
                   value={formTitle}
                   maxLength={CADENCE_LIMITS.TITLE_MAX}
-                  onChange={(e) => setFormTitle(e.target.value)}
+                  onChange={(e) => setFormTitle(capitalizeLeadingLetter(e.target.value))}
                   placeholder="Ship Med Project v1 & run 10K"
                   className="w-full text-sm bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3.5 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
                 />
@@ -1183,9 +1191,10 @@ export function AimsView({
                 </span>
                 <textarea
                   rows={3}
+                  autoCapitalize="sentences"
                   value={formDescription}
                   maxLength={CADENCE_LIMITS.AIM_DESC_MAX}
-                  onChange={(e) => setFormDescription(e.target.value)}
+                  onChange={(e) => setFormDescription(capitalizeLeadingLetter(e.target.value))}
                   placeholder="Why this goal matters and what done looks like..."
                   className="w-full text-sm bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-3 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
                 />
@@ -1199,10 +1208,11 @@ export function AimsView({
                   <input
                     type="text"
                     required
+                    autoCapitalize="sentences"
                     list="cadence-aim-categories"
                     value={formCategory}
                     maxLength={CADENCE_LIMITS.CATEGORY_MAX}
-                    onChange={(e) => setFormCategory(e.target.value)}
+                    onChange={(e) => setFormCategory(capitalizeLeadingLetter(e.target.value))}
                     placeholder="Career, Health, Learning..."
                     className="w-full text-xs bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
                   />
@@ -1365,7 +1375,7 @@ export function AimsView({
 
                 {formMilestones.length > 0 && (
                   <ul className="space-y-1.5 max-h-36 overflow-y-auto">
-                    {formMilestones.map((ms) => (
+                    {formMilestones.map((ms, idx) => (
                       <li
                         key={ms.id}
                         className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#343A48]"
@@ -1393,16 +1403,44 @@ export function AimsView({
                             {ms.title}
                           </span>
                         </label>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setFormMilestones((prev) => prev.filter((m) => m.id !== ms.id))
-                          }
-                          aria-label={`Remove "${ms.title}"`}
-                          className="text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {formMilestones.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() =>
+                                  setFormMilestones((prev) => reorderListItems(prev, idx, idx - 1))
+                                }
+                                aria-label={`Move "${ms.title}" up`}
+                                className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === formMilestones.length - 1}
+                                onClick={() =>
+                                  setFormMilestones((prev) => reorderListItems(prev, idx, idx + 1))
+                                }
+                                aria-label={`Move "${ms.title}" down`}
+                                className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFormMilestones((prev) => prev.filter((m) => m.id !== ms.id))
+                            }
+                            aria-label={`Remove "${ms.title}"`}
+                            className="text-[#5E6678] hover:text-[#E13B44] p-0.5 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </li>
                     ))}
                   </ul>
@@ -1412,9 +1450,10 @@ export function AimsView({
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
+                      autoCapitalize="sentences"
                       value={newModalMilestone}
                       maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
-                      onChange={(e) => setNewModalMilestone(e.target.value)}
+                      onChange={(e) => setNewModalMilestone(capitalizeLeadingLetter(e.target.value))}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault();

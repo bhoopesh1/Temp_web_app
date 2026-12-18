@@ -67,6 +67,10 @@ service cloud.firestore {
                'dailyReminderEnabled',
                'dailyReminderHour',
                'dailyReminderMinute',
+               'dailyReminderRandomEnabled',
+               'dailyReminderRandomCount',
+               'dailyReminderRandomStartHour',
+               'dailyReminderRandomEndHour',
                'completed',
                'completedAtMillis',
                'subtasks',
@@ -92,6 +96,10 @@ service cloud.firestore {
              (!('dailyReminderEnabled' in data) || data.dailyReminderEnabled is bool) &&
              (!('dailyReminderHour' in data) || (data.dailyReminderHour is int && data.dailyReminderHour >= 0 && data.dailyReminderHour <= 23)) &&
              (!('dailyReminderMinute' in data) || (data.dailyReminderMinute is int && data.dailyReminderMinute >= 0 && data.dailyReminderMinute <= 59)) &&
+             (!('dailyReminderRandomEnabled' in data) || data.dailyReminderRandomEnabled is bool) &&
+             (!('dailyReminderRandomCount' in data) || (data.dailyReminderRandomCount is int && data.dailyReminderRandomCount >= 1 && data.dailyReminderRandomCount <= 6)) &&
+             (!('dailyReminderRandomStartHour' in data) || (data.dailyReminderRandomStartHour is int && data.dailyReminderRandomStartHour >= 0 && data.dailyReminderRandomStartHour <= 23)) &&
+             (!('dailyReminderRandomEndHour' in data) || (data.dailyReminderRandomEndHour is int && data.dailyReminderRandomEndHour >= 0 && data.dailyReminderRandomEndHour <= 23 && (!('dailyReminderRandomStartHour' in data) || data.dailyReminderRandomEndHour >= data.dailyReminderRandomStartHour))) &&
              data.completed is bool &&
              (!('completedAtMillis' in data) || data.completedAtMillis == null || (data.completedAtMillis is int && data.completedAtMillis >= 0)) &&
              (!('subtasks' in data) || isValidSubtasksList(data.subtasks)) &&
@@ -134,6 +142,10 @@ service cloud.firestore {
                            'dailyReminderEnabled',
                            'dailyReminderHour',
                            'dailyReminderMinute',
+                           'dailyReminderRandomEnabled',
+                           'dailyReminderRandomCount',
+                           'dailyReminderRandomStartHour',
+                           'dailyReminderRandomEndHour',
                            'completed',
                            'completedAtMillis',
                            'subtasks',

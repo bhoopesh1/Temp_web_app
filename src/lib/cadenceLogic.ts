@@ -153,7 +153,7 @@ export function isTaskOverdue(task: TaskItem, nowMillis = Date.now()): boolean {
 
 export function isTaskToday(task: TaskItem, nowMillis = Date.now()): boolean {
   if (task.completed) return false;
-  if (task.dailyReminderEnabled) return true;
+  if (task.dailyReminderEnabled || task.dailyReminderRandomEnabled) return true;
   if (task.dueAtMillis == null) return true;
   const endToday = endOfDayMillis(nowMillis);
   return task.dueAtMillis <= endToday;
@@ -318,7 +318,12 @@ export function computeDashboardMetrics(
       if (t.priority === 'HIGH') highPriorityActive += 1;
       if (t.priority === 'MEDIUM') mediumPriorityActive += 1;
       if (t.priority === 'LOW') lowPriorityActive += 1;
-      if (dueToday || t.dailyReminderEnabled || t.dueAtMillis == null) {
+      if (
+        dueToday ||
+        t.dailyReminderEnabled ||
+        t.dailyReminderRandomEnabled ||
+        t.dueAtMillis == null
+      ) {
         todayPoolIds.add(t.id);
       }
     }
@@ -487,7 +492,7 @@ export function buildCalendarTasksByDay(
         grouped[deadlineKey].push(task);
       }
     }
-    if (task.dailyReminderEnabled && !task.completed) {
+    if ((task.dailyReminderEnabled || task.dailyReminderRandomEnabled) && !task.completed) {
       const endKey =
         deadlineKey && deadlineKey < todayKey
           ? null
@@ -1031,4 +1036,147 @@ export function groupAimsByCategory(
     })
     .sort((a, b) => b.activeCount - a.activeCount || a.category.localeCompare(b.category));
 }
+
+// ==========================================
+// INPUT FORMATTING, REORDER, CHECKLIST & RANDOM REMINDER HELPERS
+// ==========================================
+
+export function capitalizeLeadingLetter(value: string): string {
+  if (!value) return value;
+  return value.replace(/^(\s*)(\p{Ll})/u, (_, ws: string, letter: string) => `${ws}${letter.toUpperCase()}`);
+}
+
+export function reorderListItems<T>(items: T[], fromIndex: number, toIndex: number): T[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= items.length ||
+    toIndex >= items.length
+  ) {
+    return items;
+  }
+  const next = [...items];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+export function computeDailyRandomReminderSlots(
+  taskId: string,
+  dayKey: string,
+  count = 2,
+  startHour = 9,
+  endHour = 21,
+): number[] {
+  const safeCount = Math.max(1, Math.min(6, Math.round(count)));
+  const safeStartHr = Math.max(0, Math.min(23, Math.round(startHour)));
+  const safeEndHr = Math.max(safeStartHr, Math.min(23, Math.round(endHour)));
+
+  const startMin = safeStartHr * 60;
+  const endMin =
+    safeEndHr > safeStartHr
+      ? Math.min(1439, safeEndHr * 60)
+      : Math.min(1439, safeStartHr * 60 + 59);
+  const totalSpan = Math.max(1, endMin - startMin + 1);
+
+  const seedStr = `${taskId}|${dayKey}|${safeCount}|${safeStartHr}|${safeEndHr}`;
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+
+  const nextRand = () => {
+    h += 0x6d2b79f5;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const slots: number[] = [];
+  const used = new Set<number>();
+
+  for (let i = 0; i < safeCount; i++) {
+    const bucketStart = startMin + Math.floor((i * totalSpan) / safeCount);
+    const bucketEnd = Math.max(
+      bucketStart,
+      startMin + Math.floor(((i + 1) * totalSpan) / safeCount) - 1,
+    );
+    const bucketLen = Math.max(1, bucketEnd - bucketStart + 1);
+    let candidate = Math.min(endMin, bucketStart + Math.floor(nextRand() * bucketLen));
+    while (used.has(candidate) && candidate < endMin) {
+      candidate += 1;
+    }
+    while (used.has(candidate) && candidate > startMin) {
+      candidate -= 1;
+    }
+    if (!used.has(candidate)) {
+      used.add(candidate);
+      slots.push(candidate);
+    }
+  }
+
+  return slots.sort((a, b) => a - b);
+}
+
+export interface NoteChecklistLine {
+  lineIndex: number;
+  text: string;
+  isChecklist: boolean;
+  checked: boolean;
+  rawLine: string;
+}
+
+const NOTE_CHECKLIST_RE = /^(\s*(?:[-*]\s*)?)\[([ xX]?)\]\s*(.*)$/;
+
+export function parseNoteChecklistLines(notes: string): NoteChecklistLine[] {
+  if (!notes) return [];
+  return notes.split(/\r?\n/).map((rawLine, lineIndex) => {
+    const match = NOTE_CHECKLIST_RE.exec(rawLine);
+    if (match) {
+      const marker = match[2] ?? '';
+      return {
+        lineIndex,
+        text: match[3] ?? '',
+        isChecklist: true,
+        checked: marker.toLowerCase() === 'x',
+        rawLine,
+      };
+    }
+    return {
+      lineIndex,
+      text: rawLine,
+      isChecklist: false,
+      checked: false,
+      rawLine,
+    };
+  });
+}
+
+export function toggleNoteChecklistLine(notes: string, lineIndex: number): string {
+  const lines = (notes || '').split(/\r?\n/);
+  if (lineIndex < 0 || lineIndex >= lines.length) return notes;
+  const match = NOTE_CHECKLIST_RE.exec(lines[lineIndex]);
+  if (!match) return notes;
+  const prefix = match[1] ?? '';
+  const currentlyChecked = (match[2] ?? '').toLowerCase() === 'x';
+  const body = match[3] ?? '';
+  lines[lineIndex] = `${prefix}[${currentlyChecked ? ' ' : 'x'}] ${body}`;
+  return lines.join('\n');
+}
+
+export function appendNoteChecklistLine(
+  notes: string,
+  text: string,
+  maxLength = CADENCE_LIMITS.NOTES_MAX,
+): string {
+  const clean = text.trim();
+  if (!clean) return notes;
+  const entry = `[ ] ${clean}`;
+  const trimmedNotes = (notes ?? '').trimEnd();
+  const next = trimmedNotes ? `${trimmedNotes}\n${entry}` : entry;
+  return next.slice(0, maxLength);
+}
+
 

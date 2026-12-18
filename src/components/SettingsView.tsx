@@ -1,8 +1,10 @@
-import { useState, type ChangeEvent } from 'react';
+import { useState, type ChangeEvent, type ReactNode } from 'react';
 import {
   Bell,
   BellOff,
   Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Cloud,
   Copy,
@@ -14,6 +16,7 @@ import {
   Smartphone,
   Sun,
   Upload,
+  User,
   Wifi,
 } from 'lucide-react';
 import { firebaseConfig } from '../lib/firebase';
@@ -56,6 +59,15 @@ interface SettingsViewProps {
   onSignOut: () => void;
 }
 
+type SettingsSegmentId =
+  | 'storage'
+  | 'wifi'
+  | 'blocks'
+  | 'notifications'
+  | 'appearance'
+  | 'backup'
+  | 'account';
+
 export function SettingsView({
   uid,
   userDisplayName,
@@ -88,6 +100,19 @@ export function SettingsView({
   const [importText, setImportText] = useState('');
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+  const [openSegments, setOpenSegments] = useState<Record<SettingsSegmentId, boolean>>({
+    storage: false,
+    wifi: false,
+    blocks: false,
+    notifications: false,
+    appearance: false,
+    backup: false,
+    account: false,
+  });
+
+  function toggleSegment(id: SettingsSegmentId) {
+    setOpenSegments((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
 
   const fsApiSupported = isFileSystemAccessSupported();
 
@@ -148,6 +173,10 @@ export function SettingsView({
         dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
         dailyReminderHour: t.dailyReminderHour ?? 9,
         dailyReminderMinute: t.dailyReminderMinute ?? 0,
+        dailyReminderRandomEnabled: Boolean(t.dailyReminderRandomEnabled),
+        dailyReminderRandomCount: t.dailyReminderRandomCount ?? 2,
+        dailyReminderRandomStartHour: t.dailyReminderRandomStartHour ?? 9,
+        dailyReminderRandomEndHour: t.dailyReminderRandomEndHour ?? 21,
         completed: t.completed,
         completedAtMillis: t.completedAtMillis ?? null,
         subtasks: t.subtasks ?? [],
@@ -241,629 +270,706 @@ export function SettingsView({
     }
   }
 
-  return (
-    <div className="max-w-4xl mx-auto space-y-6 pb-8">
-      {/* Desktop App & Local Data Storage */}
-      <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#E7EEFF] dark:bg-[#1E326E] flex items-center justify-center text-[#153494] dark:text-[#DCE6FF]">
-              <HardDrive className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                Desktop App &amp; Local Data Storage
-              </h2>
-              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                Choose where Cadence stores your tasks, blocks, and journal for instant offline startup
-              </p>
-            </div>
-          </div>
-
-          <span className="text-xs font-medium text-[#149E73] dark:text-[#34D399]">
-            {storageMode === 'local' ? 'Local On-Device Active' : 'Cloud + Local Cache'}
-          </span>
-        </div>
-
-        {/* Mode Switcher */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={() => onSwitchStorageMode('local')}
-            className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
-              storageMode === 'local'
-                ? 'border-[#149E73] bg-[#DDF5EC]/50 dark:bg-[#0D4D3A]/40'
-                : 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] hover:bg-[#EDF0F7] dark:hover:bg-[#232732]'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                Local On-Device (Desktop)
-              </span>
-              {storageMode === 'local' && <Check className="w-4 h-4 text-[#149E73]" />}
-            </div>
-            <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] mt-1">
-              Stores everything locally on this computer for instant 0ms open and direct Wi-Fi mobile sync.
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onSwitchStorageMode('cloud')}
-            className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
-              storageMode === 'cloud'
-                ? 'border-[#4772FA] bg-[#E7EEFF]/60 dark:bg-[#1E326E]/40'
-                : 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] hover:bg-[#EDF0F7] dark:hover:bg-[#232732]'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                Firebase Cloud + Local Cache
-              </span>
-              {storageMode === 'cloud' && <Check className="w-4 h-4 text-[#4772FA]" />}
-            </div>
-            <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] mt-1">
-              Syncs via Google Firebase Firestore with an instant local startup cache when opening.
-            </p>
-          </button>
-        </div>
-
-        {/* Disk Persistence Info & Desktop File Link */}
-        <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-[#5E6678] dark:text-[#A2ABB9]">Desktop Host Disk File:</span>
-            <span className="font-mono text-[#1A1D24] dark:text-[#F2F4F8] break-all">
-              {hostStatus?.storageFilePath ?? '.cadence-host-state.json'}
-            </span>
-          </div>
-
-          <label className="flex items-center justify-between text-xs cursor-pointer">
-            <span className="text-[#5E6678] dark:text-[#A2ABB9]">
-              Auto-save workspace changes directly to desktop disk file
-            </span>
-            <input
-              type="checkbox"
-              checked={preferences.desktopAutoSaveToDisk}
-              onChange={(e) =>
-                onUpdatePreferences({ desktopAutoSaveToDisk: e.target.checked })
-              }
-              className="w-4 h-4 accent-[#149E73]"
-            />
-          </label>
-
-          {fsApiSupported && (
-            <div className="pt-2 border-t border-[#E7ECF3] dark:border-[#272C38] flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs">
-                <p className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-                  {linkedDesktopFileName
-                    ? `Linked Local File: ${linkedDesktopFileName}`
-                    : 'Choose a custom local .json database file'}
-                </p>
-                <p className="text-[#5E6678] dark:text-[#A2ABB9]">
-                  {linkedDesktopFileName
-                    ? 'Edits automatically write to this file on your computer'
-                    : 'Great when packaging as a desktop app to save in Documents/Cadence'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void onLinkDesktopFile()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#4772FA] text-white text-xs font-medium cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{linkedDesktopFileName ? 'Change File' : 'Link New File'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void onOpenDesktopFile()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
-                >
-                  <FolderOpen className="w-3.5 h-3.5" />
-                  <span>Open File</span>
-                </button>
-                {linkedDesktopFileName && (
-                  <button
-                    type="button"
-                    onClick={() => void onSaveToDesktopFileNow()}
-                    className="px-3 py-1.5 rounded-lg border border-[#149E73]/40 text-xs font-medium text-[#149E73] cursor-pointer"
-                  >
-                    Write Now
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Local Wi-Fi Host & Mobile Sync */}
-      <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#DDF5EC] dark:bg-[#0D4D3A] flex items-center justify-center text-[#0A4D38] dark:text-[#C4FAEA]">
-              <Wifi className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                Local Wi-Fi Host &amp; Android Sync
-              </h2>
-              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                Sync directly with Cadence Android over Wi-Fi or Windows Mobile Hotspot
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onOpenWifiHost}
-            className="px-4 py-2 rounded-xl bg-[#149E73] hover:bg-[#0F835F] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
-          >
-            Configure Wi-Fi Host &amp; Sync
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-3.5">
-            <span className="text-[#5E6678] dark:text-[#A2ABB9]">Host URL for Mobile</span>
-            <p className="font-mono font-medium text-[#4772FA] dark:text-[#6C92FF] mt-1 break-all">
-              {hostStatus?.suggestedHotspotUrl ?? 'http://192.168.137.1:8765'}
-            </p>
-          </div>
-          <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-3.5">
-            <span className="text-[#5E6678] dark:text-[#A2ABB9]">Pairing Key</span>
-            <p className="font-mono font-bold tracking-wider text-[#1A1D24] dark:text-[#F2F4F8] mt-1">
-              {hostStatus?.pairingToken ?? 'Loading...'}
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* Time Blocking Summary Shortcut */}
-      <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <Clock className="w-5 h-5 text-[#4772FA]" />
-          <div>
-            <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-              Time Blocking Defaults
-            </h2>
-            <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] font-mono tabular-nums mt-0.5">
-              Slot {formatDurationShort(preferences.timeBlockSlotMinutes)} · Default start{' '}
-              {formatMinuteOfDay(preferences.timeBlockDefaultStartMinute)}
-            </p>
-          </div>
-        </div>
+  function renderSegmentCard(opts: {
+    id: SettingsSegmentId;
+    icon: ReactNode;
+    iconBgClass: string;
+    title: string;
+    subtitle: string;
+    summary: string;
+    summaryToneClass?: string;
+    children: ReactNode;
+  }) {
+    const isOpen = openSegments[opts.id];
+    return (
+      <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl overflow-hidden transition-colors">
         <button
           type="button"
-          onClick={onOpenTimeBlocks}
-          className="px-4 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
+          onClick={() => toggleSegment(opts.id)}
+          aria-expanded={isOpen}
+          className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left hover:bg-[#F6F7FB] dark:hover:bg-[#232732]/60 transition-colors cursor-pointer"
         >
-          Customize in Blocks
-        </button>
-      </section>
-
-      {/* Push Notifications & Morning Digest */}
-      <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-5">
-        <div className="flex items-center gap-2.5">
-          {notifPermission === 'granted' ? (
-            <Bell className="w-5 h-5 text-[#149E73]" />
-          ) : (
-            <BellOff className="w-5 h-5 text-[#E13B44]" />
-          )}
-          <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-            Push Notifications &amp; Morning Digest
-          </h2>
-        </div>
-
-        {notifPermission !== 'granted' && (
-          <div className="bg-[#FEF3C7]/60 dark:bg-[#4B3309]/40 border border-[#D97706]/30 rounded-xl p-4 space-y-3">
-            <p className="text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-              Desktop browser notifications are currently{' '}
-              {notifPermission === 'denied' ? 'blocked' : 'disabled'}
-            </p>
-            <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-              Grant notification permission so due-time alerts and your morning digest can reach
-              you on desktop.
-            </p>
-            <button
-              type="button"
-              onClick={handleEnableNotifications}
-              className="px-4 py-2 rounded-full bg-[#4772FA] hover:bg-[#3860DF] text-white text-xs font-semibold cursor-pointer"
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${opts.iconBgClass}`}
             >
-              Enable notifications
-            </button>
+              {opts.icon}
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                {opts.title}
+              </h2>
+              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] truncate">
+                {opts.subtitle}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <span
+              className={`hidden sm:inline text-xs font-medium whitespace-nowrap ${
+                opts.summaryToneClass ?? 'text-[#5E6678] dark:text-[#A2ABB9]'
+              }`}
+            >
+              {opts.summary}
+            </span>
+            <span className="w-7 h-7 rounded-lg bg-[#F6F7FB] dark:bg-[#232732] border border-[#E7ECF3] dark:border-[#343A48] flex items-center justify-center text-[#5E6678] dark:text-[#A2ABB9]">
+              {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+            </span>
+          </div>
+        </button>
+
+        {isOpen && (
+          <div className="px-5 pb-5 pt-4 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-4">
+            {opts.children}
           </div>
         )}
-
-        <div className="space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-                Task due-time alerts
-              </p>
-              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                Notify when scheduled tasks are due
-              </p>
-            </div>
-            <input
-              type="checkbox"
-              checked={preferences.dueTimeAlertsEnabled}
-              onChange={(e) => onUpdatePreferences({ dueTimeAlertsEnabled: e.target.checked })}
-              aria-label="Task due-time alerts"
-              className="w-5 h-5 accent-[#4772FA] cursor-pointer"
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-                Daily morning digest
-              </p>
-              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                Daily summary of today&apos;s tasks and top priority
-              </p>
-            </div>
-            <input
-              type="checkbox"
-              checked={preferences.morningDigestEnabled}
-              onChange={(e) => onUpdatePreferences({ morningDigestEnabled: e.target.checked })}
-              aria-label="Daily morning digest"
-              className="w-5 h-5 accent-[#4772FA] cursor-pointer"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            <label className="flex items-center justify-between px-4 py-2.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-xs">
-              <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">Digest time</span>
-              <input
-                type="time"
-                value={digestTimeValue}
-                onChange={(e) => {
-                  const [hh, mm] = e.target.value.split(':').map(Number);
-                  onUpdatePreferences({
-                    digestHour: Number.isFinite(hh) ? hh : 8,
-                    digestMinute: Number.isFinite(mm) ? mm : 0,
-                  });
-                }}
-                className="font-mono tabular-nums bg-transparent text-[#1A1D24] dark:text-[#F2F4F8] focus:outline-none"
-              />
-            </label>
-
-            <button
-              type="button"
-              onClick={handleSendTestAlert}
-              className="px-4 py-2.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#181B22] hover:bg-[#F6F7FB] dark:hover:bg-[#232732] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
-            >
-              Test alert
-            </button>
-          </div>
-        </div>
-
-        {/* Interval Notifications Card */}
-        <div className="pt-4 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-                Interval Focus Reminders
-              </p>
-              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                Periodic check-ins at fixed or randomized intervals
-              </p>
-            </div>
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EDF0F7] dark:bg-[#181B22]">
-              {(['OFF', 'SPECIFIED', 'RANDOM'] as IntervalNotificationMode[]).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() =>
-                    onUpdatePreferences({
-                      intervalNotificationMode: mode,
-                      intervalNotificationsEnabled: mode !== 'OFF',
-                    })
-                  }
-                  className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer ${
-                    preferences.intervalNotificationMode === mode
-                      ? 'bg-white dark:bg-[#1C2029] text-[#4772FA] dark:text-[#6C92FF]'
-                      : 'text-[#5E6678] dark:text-[#A2ABB9]'
-                  }`}
-                >
-                  {mode}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {preferences.intervalNotificationMode === 'SPECIFIED' && (
-            <label className="flex items-center justify-between text-xs bg-[#F6F7FB] dark:bg-[#181B22] rounded-xl px-4 py-2.5">
-              <span className="text-[#1A1D24] dark:text-[#F2F4F8]">Every (minutes)</span>
-              <input
-                type="number"
-                min={5}
-                max={240}
-                value={preferences.specifiedIntervalMinutes}
-                onChange={(e) =>
-                  onUpdatePreferences({ specifiedIntervalMinutes: Number(e.target.value) || 30 })
-                }
-                className="w-20 text-right font-mono tabular-nums bg-transparent text-[#1A1D24] dark:text-[#F2F4F8]"
-              />
-            </label>
-          )}
-
-          {preferences.intervalNotificationMode === 'RANDOM' && (
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <label className="flex items-center justify-between bg-[#F6F7FB] dark:bg-[#181B22] rounded-xl px-4 py-2.5">
-                <span className="text-[#1A1D24] dark:text-[#F2F4F8]">Min (min)</span>
-                <input
-                  type="number"
-                  min={5}
-                  max={180}
-                  value={preferences.randomMinIntervalMinutes}
-                  onChange={(e) =>
-                    onUpdatePreferences({ randomMinIntervalMinutes: Number(e.target.value) || 15 })
-                  }
-                  className="w-16 text-right font-mono tabular-nums bg-transparent text-[#1A1D24] dark:text-[#F2F4F8]"
-                />
-              </label>
-              <label className="flex items-center justify-between bg-[#F6F7FB] dark:bg-[#181B22] rounded-xl px-4 py-2.5">
-                <span className="text-[#1A1D24] dark:text-[#F2F4F8]">Max (min)</span>
-                <input
-                  type="number"
-                  min={10}
-                  max={360}
-                  value={preferences.randomMaxIntervalMinutes}
-                  onChange={(e) =>
-                    onUpdatePreferences({ randomMaxIntervalMinutes: Number(e.target.value) || 60 })
-                  }
-                  className="w-16 text-right font-mono tabular-nums bg-transparent text-[#1A1D24] dark:text-[#F2F4F8]"
-                />
-              </label>
-            </div>
-          )}
-
-          {preferences.intervalNotificationMode !== 'OFF' && (
-            <label className="flex items-center justify-between text-xs pt-1 cursor-pointer">
-              <span className="text-[#5E6678] dark:text-[#A2ABB9]">
-                Pause overnight quiet hours (10:00 PM – 8:00 AM)
-              </span>
-              <input
-                type="checkbox"
-                checked={preferences.intervalPauseOvernight}
-                onChange={(e) =>
-                  onUpdatePreferences({ intervalPauseOvernight: e.target.checked })
-                }
-                className="w-4 h-4 accent-[#4772FA]"
-              />
-            </label>
-          )}
-        </div>
       </section>
+    );
+  }
 
-      {/* Appearance */}
-      <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          {preferences.darkMode ? (
-            <Moon className="w-5 h-5 text-[#6C92FF]" />
-          ) : (
-            <Sun className="w-5 h-5 text-[#D97706]" />
-          )}
-          <div>
-            <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-              Appearance
-            </h2>
-            <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-              Switch between Cadence Light and Dark modes
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EDF0F7] dark:bg-[#181B22]">
-          <button
-            type="button"
-            onClick={() => onUpdatePreferences({ darkMode: false })}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-              !preferences.darkMode
-                ? 'bg-white text-[#1A1D24]'
-                : 'text-[#5E6678] dark:text-[#A2ABB9]'
-            }`}
-          >
-            Light
-          </button>
-          <button
-            type="button"
-            onClick={() => onUpdatePreferences({ darkMode: true })}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-              preferences.darkMode
-                ? 'bg-[#1C2029] text-[#F2F4F8]'
-                : 'text-[#5E6678] dark:text-[#A2ABB9]'
-            }`}
-          >
-            Dark
-          </button>
-        </div>
-      </section>
-
-      {/* Cloud Sync & JSON Backup */}
-      <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-5">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <Smartphone className="w-5 h-5 text-[#4772FA] dark:text-[#6C92FF]" />
-            <div>
-              <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                Cloud Sync &amp; JSON Backup
-              </h2>
-              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                {isGuest
-                  ? 'Local Desktop Storage active — tasks are saved locally on this computer and via Wi-Fi Host'
-                  : 'Shared Firebase Cloud Firestore schema across Mobile & Desktop'}
-              </p>
-            </div>
-          </div>
-
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#149E73] dark:text-[#34D399]">
-            <Cloud className="w-4 h-4" />
-            <span>{isGuest ? 'Local Host' : 'Cloud Synced'}</span>
-          </span>
-        </div>
-
-        {!isGuest && (
+  return (
+    <div className="max-w-3xl mx-auto space-y-3 pb-10">
+      {/* 1. Desktop App & Local Data Storage */}
+      {renderSegmentCard({
+        id: 'storage',
+        icon: <HardDrive className="w-5 h-5" />,
+        iconBgClass:
+          'bg-[#E7EEFF] dark:bg-[#1E326E] text-[#153494] dark:text-[#DCE6FF]',
+        title: 'Desktop App & Local Data Storage',
+        subtitle: 'Choose local disk storage or Firebase Cloud with instant startup cache',
+        summary: storageMode === 'local' ? 'Local On-Device' : 'Cloud + Cache',
+        summaryToneClass: 'text-[#149E73] dark:text-[#34D399]',
+        children: (
           <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-3.5 space-y-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => onSwitchStorageMode('local')}
+                className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+                  storageMode === 'local'
+                    ? 'border-[#149E73] bg-[#DDF5EC]/50 dark:bg-[#0D4D3A]/40'
+                    : 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] hover:bg-[#EDF0F7] dark:hover:bg-[#232732]'
+                }`}
+              >
                 <div className="flex items-center justify-between">
-                  <span className="text-[#5E6678] dark:text-[#A2ABB9]">Firebase Project ID</span>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(firebaseConfig.projectId, 'proj')}
-                    className="text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
-                  >
-                    {copiedKey === 'proj' ? 'Copied' : 'Copy'}
-                  </button>
+                  <span className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                    Local On-Device (Desktop)
+                  </span>
+                  {storageMode === 'local' && <Check className="w-4 h-4 text-[#149E73]" />}
                 </div>
-                <p className="font-mono text-[#1A1D24] dark:text-[#F2F4F8] break-all">
-                  {firebaseConfig.projectId}
+                <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] mt-1">
+                  Stores everything locally on this computer for instant open and direct Wi-Fi mobile sync.
                 </p>
-              </div>
+              </button>
 
-              <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-3.5 space-y-1">
+              <button
+                type="button"
+                onClick={() => onSwitchStorageMode('cloud')}
+                className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+                  storageMode === 'cloud'
+                    ? 'border-[#4772FA] bg-[#E7EEFF]/60 dark:bg-[#1E326E]/40'
+                    : 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] hover:bg-[#EDF0F7] dark:hover:bg-[#232732]'
+                }`}
+              >
                 <div className="flex items-center justify-between">
-                  <span className="text-[#5E6678] dark:text-[#A2ABB9]">Firestore Database ID</span>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(firebaseConfig.firestoreDatabaseId, 'db')}
-                    className="text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
-                  >
-                    {copiedKey === 'db' ? 'Copied' : 'Copy'}
-                  </button>
+                  <span className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                    Firebase Cloud + Local Cache
+                  </span>
+                  {storageMode === 'cloud' && <Check className="w-4 h-4 text-[#4772FA]" />}
                 </div>
-                <p className="font-mono text-[#1A1D24] dark:text-[#F2F4F8] break-all">
-                  {firebaseConfig.firestoreDatabaseId}
+                <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] mt-1">
+                  Syncs via Google Firebase Firestore with an instant local startup cache when opening.
                 </p>
-              </div>
+              </button>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
-                  Android config XML (<span className="font-mono">firebase_applet_config.xml</span>):
+            <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[#5E6678] dark:text-[#A2ABB9]">Desktop Host Disk File:</span>
+                <span className="font-mono text-[#1A1D24] dark:text-[#F2F4F8] break-all">
+                  {hostStatus?.storageFilePath ?? '.cadence-host-state.json'}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(androidXmlSnippet, 'xml')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
-                >
-                  {copiedKey === 'xml' ? (
-                    <>
-                      <Check className="w-3 h-3 text-[#149E73]" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" />
-                      <span>Copy XML</span>
-                    </>
-                  )}
-                </button>
               </div>
-              <pre className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-3.5 text-xs font-mono text-[#1A1D24] dark:text-[#F2F4F8] overflow-x-auto">
-                {androidXmlSnippet}
-              </pre>
-              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                Signed in as{' '}
-                <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">{userEmail}</span> ·
-                UID: <span className="font-mono">{uid}</span>
-              </p>
+
+              <label className="flex items-center justify-between text-xs cursor-pointer">
+                <span className="text-[#5E6678] dark:text-[#A2ABB9]">
+                  Auto-save workspace changes directly to desktop disk file
+                </span>
+                <input
+                  type="checkbox"
+                  checked={preferences.desktopAutoSaveToDisk}
+                  onChange={(e) =>
+                    onUpdatePreferences({ desktopAutoSaveToDisk: e.target.checked })
+                  }
+                  className="w-4 h-4 accent-[#149E73]"
+                />
+              </label>
+
+              {fsApiSupported && (
+                <div className="pt-2 border-t border-[#E7ECF3] dark:border-[#272C38] flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs">
+                    <p className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                      {linkedDesktopFileName
+                        ? `Linked Local File: ${linkedDesktopFileName}`
+                        : 'Choose a custom local .json database file'}
+                    </p>
+                    <p className="text-[#5E6678] dark:text-[#A2ABB9]">
+                      {linkedDesktopFileName
+                        ? 'Edits automatically write to this file on your computer'
+                        : 'Great when packaging as a desktop app to save in Documents/Cadence'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void onLinkDesktopFile()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#4772FA] text-white text-xs font-medium cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{linkedDesktopFileName ? 'Change File' : 'Link New File'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onOpenDesktopFile()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>Open File</span>
+                    </button>
+                    {linkedDesktopFileName && (
+                      <button
+                        type="button"
+                        onClick={() => void onSaveToDesktopFileNow()}
+                        className="px-3 py-1.5 rounded-lg border border-[#149E73]/40 text-xs font-medium text-[#149E73] cursor-pointer"
+                      >
+                        Write Now
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </>
-        )}
+        ),
+      })}
 
-        {/* JSON Export & Import */}
-        <div className="pt-4 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                Backup &amp; Task Import (JSON)
-              </p>
-              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                Export all {aims.length} aims, {tasks.length} tasks, {blocks.length} blocks, and{' '}
-                {journalEntries.length} journal entries, or import tasks JSON.
-              </p>
+      {/* 2. Local Wi-Fi Host & Android Sync */}
+      {renderSegmentCard({
+        id: 'wifi',
+        icon: <Wifi className="w-5 h-5" />,
+        iconBgClass:
+          'bg-[#DDF5EC] dark:bg-[#0D4D3A] text-[#0A4D38] dark:text-[#C4FAEA]',
+        title: 'Local Wi-Fi Host & Android Sync',
+        subtitle: 'Pair and sync directly with Cadence Android over Wi-Fi or Windows Hotspot',
+        summary: hostStatus?.pairingToken ? `Key ${hostStatus.pairingToken}` : 'Configure Host',
+        summaryToneClass: 'font-mono text-[#149E73] dark:text-[#34D399]',
+        children: (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-3.5">
+                <span className="text-[#5E6678] dark:text-[#A2ABB9]">Host URL for Mobile</span>
+                <p className="font-mono font-medium text-[#4772FA] dark:text-[#6C92FF] mt-1 break-all">
+                  {hostStatus?.suggestedHotspotUrl ?? 'http://192.168.137.1:8765'}
+                </p>
+              </div>
+              <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-3.5">
+                <span className="text-[#5E6678] dark:text-[#A2ABB9]">Pairing Key</span>
+                <p className="font-mono font-bold tracking-wider text-[#1A1D24] dark:text-[#F2F4F8] mt-1">
+                  {hostStatus?.pairingToken ?? 'Loading...'}
+                </p>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
+
+            <div className="flex justify-end">
               <button
                 type="button"
-                onClick={handleExportAll}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
+                onClick={onOpenWifiHost}
+                className="px-4 py-2 rounded-xl bg-[#149E73] hover:bg-[#0F835F] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export Backup</span>
-              </button>
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                <span>Load JSON</span>
-                <input
-                  type="file"
-                  accept="application/json,.json"
-                  onChange={handleFileChange}
-                  className="hidden"
-                />
-              </label>
-            </div>
-          </div>
-
-          {importText && (
-            <div className="space-y-2">
-              <textarea
-                rows={4}
-                value={importText}
-                onChange={(e) => setImportText(e.target.value)}
-                className="w-full text-xs font-mono bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-3 text-[#1A1D24] dark:text-[#F2F4F8]"
-              />
-              <button
-                type="button"
-                disabled={isImporting}
-                onClick={handleImport}
-                className="px-4 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-semibold cursor-pointer"
-              >
-                {isImporting ? 'Importing...' : 'Import Tasks'}
+                Open Wi-Fi Host &amp; Sync Setup
               </button>
             </div>
-          )}
+          </>
+        ),
+      })}
 
-          {importStatus && <p className="text-xs font-medium text-[#149E73]">{importStatus}</p>}
-        </div>
-      </section>
-
-      {/* Account Session */}
-      <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <p className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-            {isGuest ? 'Local Desktop Session (Wi-Fi Host)' : userDisplayName}
-          </p>
-          <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-            {isGuest
-              ? 'All data stored locally on this computer. Link Google anytime to enable cloud sync.'
-              : userEmail}
-          </p>
-        </div>
-        <div className="flex items-center gap-2.5">
-          {isGuest && (
+      {/* 3. Time Blocking Defaults */}
+      {renderSegmentCard({
+        id: 'blocks',
+        icon: <Clock className="w-5 h-5" />,
+        iconBgClass:
+          'bg-[#E7EEFF] dark:bg-[#1E326E] text-[#4772FA] dark:text-[#6C92FF]',
+        title: 'Time Blocking Defaults',
+        subtitle: 'Default block size, start minute, and daily planning window',
+        summary: `${formatDurationShort(preferences.timeBlockSlotMinutes)} · ${formatMinuteOfDay(
+          preferences.timeBlockDefaultStartMinute,
+        )}`,
+        summaryToneClass: 'font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]',
+        children: (
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1 text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+              <p>
+                Default slot size:{' '}
+                <span className="font-mono font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                  {formatDurationShort(preferences.timeBlockSlotMinutes)}
+                </span>
+              </p>
+              <p>
+                Default start time:{' '}
+                <span className="font-mono font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                  {formatMinuteOfDay(preferences.timeBlockDefaultStartMinute)}
+                </span>
+              </p>
+            </div>
             <button
               type="button"
-              onClick={onLinkGoogleAccount}
-              className="px-4 py-2 rounded-xl bg-[#4772FA] hover:bg-[#3860DF] text-white text-xs font-semibold cursor-pointer"
+              onClick={onOpenTimeBlocks}
+              className="px-4 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
             >
-              Link Google Account
+              Customize in Blocks
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="px-4 py-2 rounded-xl border border-[#E13B44]/40 text-xs font-semibold text-[#E13B44] hover:bg-[#FDE8E9]/40 cursor-pointer"
-          >
-            {isGuest ? 'Switch Account' : 'Sign out'}
-          </button>
-        </div>
-      </section>
+          </div>
+        ),
+      })}
+
+      {/* 4. Push Notifications & Morning Digest */}
+      {renderSegmentCard({
+        id: 'notifications',
+        icon:
+          notifPermission === 'granted' ? (
+            <Bell className="w-5 h-5" />
+          ) : (
+            <BellOff className="w-5 h-5" />
+          ),
+        iconBgClass:
+          notifPermission === 'granted'
+            ? 'bg-[#DDF5EC] dark:bg-[#0D4D3A] text-[#149E73] dark:text-[#34D399]'
+            : 'bg-[#FDE8E9] dark:bg-[#4E171B] text-[#E13B44] dark:text-[#FF6B72]',
+        title: 'Push Notifications & Reminders',
+        subtitle: 'Due alerts, morning digest schedule, and interval check-ins',
+        summary: `${preferences.morningDigestEnabled ? `Digest ${digestTimeValue}` : 'Digest Off'} · ${preferences.intervalNotificationMode}`,
+        children: (
+          <>
+            {notifPermission !== 'granted' && (
+              <div className="bg-[#FEF3C7]/60 dark:bg-[#4B3309]/40 border border-[#D97706]/30 rounded-xl p-4 space-y-3">
+                <p className="text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                  Desktop browser notifications are currently{' '}
+                  {notifPermission === 'denied' ? 'blocked' : 'disabled'}
+                </p>
+                <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                  Grant notification permission so due-time alerts, daily reminders, and your
+                  morning digest reach your desktop notifications.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleEnableNotifications}
+                  className="px-4 py-2 rounded-xl bg-[#4772FA] hover:bg-[#3860DF] text-white text-xs font-semibold cursor-pointer"
+                >
+                  Enable notifications
+                </button>
+              </div>
+            )}
+
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                    Task due-time alerts
+                  </p>
+                  <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                    Notify when scheduled tasks or daily reminders are due
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={preferences.dueTimeAlertsEnabled}
+                  onChange={(e) => onUpdatePreferences({ dueTimeAlertsEnabled: e.target.checked })}
+                  aria-label="Task due-time alerts"
+                  className="w-5 h-5 accent-[#4772FA] cursor-pointer"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                    Daily morning digest
+                  </p>
+                  <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                    Daily summary of today&apos;s tasks and top priority
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={preferences.morningDigestEnabled}
+                  onChange={(e) => onUpdatePreferences({ morningDigestEnabled: e.target.checked })}
+                  aria-label="Daily morning digest"
+                  className="w-5 h-5 accent-[#4772FA] cursor-pointer"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <label className="flex items-center justify-between px-4 py-2.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-xs">
+                  <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">Digest time</span>
+                  <input
+                    type="time"
+                    value={digestTimeValue}
+                    onChange={(e) => {
+                      const [hh, mm] = e.target.value.split(':').map(Number);
+                      onUpdatePreferences({
+                        digestHour: Number.isFinite(hh) ? hh : 8,
+                        digestMinute: Number.isFinite(mm) ? mm : 0,
+                      });
+                    }}
+                    className="font-mono tabular-nums bg-transparent text-[#1A1D24] dark:text-[#F2F4F8] focus:outline-none"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={handleSendTestAlert}
+                  className="px-4 py-2.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#181B22] hover:bg-[#F6F7FB] dark:hover:bg-[#232732] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
+                >
+                  Test alert
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                    Interval Focus Reminders
+                  </p>
+                  <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                    Periodic check-ins at fixed or randomized intervals
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EDF0F7] dark:bg-[#181B22]">
+                  {(['OFF', 'SPECIFIED', 'RANDOM'] as IntervalNotificationMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          intervalNotificationMode: mode,
+                          intervalNotificationsEnabled: mode !== 'OFF',
+                        })
+                      }
+                      className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                        preferences.intervalNotificationMode === mode
+                          ? 'bg-white dark:bg-[#1C2029] text-[#4772FA] dark:text-[#6C92FF]'
+                          : 'text-[#5E6678] dark:text-[#A2ABB9]'
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {preferences.intervalNotificationMode === 'SPECIFIED' && (
+                <label className="flex items-center justify-between text-xs bg-[#F6F7FB] dark:bg-[#181B22] rounded-xl px-4 py-2.5">
+                  <span className="text-[#1A1D24] dark:text-[#F2F4F8]">Every (minutes)</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={240}
+                    value={preferences.specifiedIntervalMinutes}
+                    onChange={(e) =>
+                      onUpdatePreferences({ specifiedIntervalMinutes: Number(e.target.value) || 30 })
+                    }
+                    className="w-20 text-right font-mono tabular-nums bg-transparent text-[#1A1D24] dark:text-[#F2F4F8]"
+                  />
+                </label>
+              )}
+
+              {preferences.intervalNotificationMode === 'RANDOM' && (
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <label className="flex items-center justify-between bg-[#F6F7FB] dark:bg-[#181B22] rounded-xl px-4 py-2.5">
+                    <span className="text-[#1A1D24] dark:text-[#F2F4F8]">Min (min)</span>
+                    <input
+                      type="number"
+                      min={5}
+                      max={180}
+                      value={preferences.randomMinIntervalMinutes}
+                      onChange={(e) =>
+                        onUpdatePreferences({ randomMinIntervalMinutes: Number(e.target.value) || 15 })
+                      }
+                      className="w-16 text-right font-mono tabular-nums bg-transparent text-[#1A1D24] dark:text-[#F2F4F8]"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between bg-[#F6F7FB] dark:bg-[#181B22] rounded-xl px-4 py-2.5">
+                    <span className="text-[#1A1D24] dark:text-[#F2F4F8]">Max (min)</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={360}
+                      value={preferences.randomMaxIntervalMinutes}
+                      onChange={(e) =>
+                        onUpdatePreferences({ randomMaxIntervalMinutes: Number(e.target.value) || 60 })
+                      }
+                      className="w-16 text-right font-mono tabular-nums bg-transparent text-[#1A1D24] dark:text-[#F2F4F8]"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {preferences.intervalNotificationMode !== 'OFF' && (
+                <label className="flex items-center justify-between text-xs pt-1 cursor-pointer">
+                  <span className="text-[#5E6678] dark:text-[#A2ABB9]">
+                    Pause overnight quiet hours (10:00 PM – 8:00 AM)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={preferences.intervalPauseOvernight}
+                    onChange={(e) =>
+                      onUpdatePreferences({ intervalPauseOvernight: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#4772FA]"
+                  />
+                </label>
+              )}
+            </div>
+          </>
+        ),
+      })}
+
+      {/* 5. Appearance */}
+      {renderSegmentCard({
+        id: 'appearance',
+        icon: preferences.darkMode ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5" />,
+        iconBgClass: preferences.darkMode
+          ? 'bg-[#1E326E] text-[#6C92FF]'
+          : 'bg-[#FEF3C7] text-[#D97706]',
+        title: 'Appearance',
+        subtitle: 'Switch between Cadence Light and Dark modes',
+        summary: preferences.darkMode ? 'Dark Mode' : 'Light Mode',
+        children: (
+          <div className="flex items-center justify-between gap-4">
+            <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+              Choose your preferred workspace color theme
+            </p>
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EDF0F7] dark:bg-[#181B22]">
+              <button
+                type="button"
+                onClick={() => onUpdatePreferences({ darkMode: false })}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                  !preferences.darkMode
+                    ? 'bg-white text-[#1A1D24]'
+                    : 'text-[#5E6678] dark:text-[#A2ABB9]'
+                }`}
+              >
+                Light
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdatePreferences({ darkMode: true })}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                  preferences.darkMode
+                    ? 'bg-[#1C2029] text-[#F2F4F8]'
+                    : 'text-[#5E6678] dark:text-[#A2ABB9]'
+                }`}
+              >
+                Dark
+              </button>
+            </div>
+          </div>
+        ),
+      })}
+
+      {/* 6. Cloud Sync & JSON Backup */}
+      {renderSegmentCard({
+        id: 'backup',
+        icon: <Smartphone className="w-5 h-5" />,
+        iconBgClass:
+          'bg-[#E7EEFF] dark:bg-[#1E326E] text-[#4772FA] dark:text-[#6C92FF]',
+        title: 'Cloud Sync & JSON Backup',
+        subtitle: isGuest
+          ? 'Export full workspace backup or import tasks JSON'
+          : 'Shared Firebase schema and JSON export/import backup',
+        summary: isGuest ? `${tasks.length} tasks · Backup` : 'Cloud Synced',
+        summaryToneClass: 'text-[#149E73] dark:text-[#34D399]',
+        children: (
+          <>
+            {!isGuest && (
+              <>
+                <div className="flex items-center justify-between text-xs text-[#149E73] dark:text-[#34D399]">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Cloud className="w-4 h-4" />
+                    <span>Shared Firebase Cloud Firestore schema</span>
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-3.5 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#5E6678] dark:text-[#A2ABB9]">Firebase Project ID</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(firebaseConfig.projectId, 'proj')}
+                        className="text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
+                      >
+                        {copiedKey === 'proj' ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                    <p className="font-mono text-[#1A1D24] dark:text-[#F2F4F8] break-all">
+                      {firebaseConfig.projectId}
+                    </p>
+                  </div>
+
+                  <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-3.5 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#5E6678] dark:text-[#A2ABB9]">Firestore Database ID</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(firebaseConfig.firestoreDatabaseId, 'db')}
+                        className="text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
+                      >
+                        {copiedKey === 'db' ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                    <p className="font-mono text-[#1A1D24] dark:text-[#F2F4F8] break-all">
+                      {firebaseConfig.firestoreDatabaseId}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                      Android config XML (<span className="font-mono">firebase_applet_config.xml</span>):
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(androidXmlSnippet, 'xml')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
+                    >
+                      {copiedKey === 'xml' ? (
+                        <>
+                          <Check className="w-3 h-3 text-[#149E73]" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy XML</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <pre className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-3.5 text-xs font-mono text-[#1A1D24] dark:text-[#F2F4F8] overflow-x-auto">
+                    {androidXmlSnippet}
+                  </pre>
+                  <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                    Signed in as{' '}
+                    <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">{userEmail}</span> ·
+                    UID: <span className="font-mono">{uid}</span>
+                  </p>
+                </div>
+              </>
+            )}
+
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                    Backup &amp; Task Import (JSON)
+                  </p>
+                  <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                    Export all {aims.length} aims, {tasks.length} tasks, {blocks.length} blocks, and{' '}
+                    {journalEntries.length} journal entries, or import tasks JSON.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportAll}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export Backup</span>
+                  </button>
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Load JSON</span>
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      onChange={handleFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {importText && (
+                <div className="space-y-2">
+                  <textarea
+                    rows={4}
+                    value={importText}
+                    onChange={(e) => setImportText(e.target.value)}
+                    className="w-full text-xs font-mono bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-3 text-[#1A1D24] dark:text-[#F2F4F8]"
+                  />
+                  <button
+                    type="button"
+                    disabled={isImporting}
+                    onClick={handleImport}
+                    className="px-4 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {isImporting ? 'Importing...' : 'Import Tasks'}
+                  </button>
+                </div>
+              )}
+
+              {importStatus && <p className="text-xs font-medium text-[#149E73]">{importStatus}</p>}
+            </div>
+          </>
+        ),
+      })}
+
+      {/* 7. Account Session */}
+      {renderSegmentCard({
+        id: 'account',
+        icon: <User className="w-5 h-5" />,
+        iconBgClass:
+          'bg-[#EDF0F7] dark:bg-[#232732] text-[#1A1D24] dark:text-[#F2F4F8]',
+        title: 'Account Session',
+        subtitle: isGuest ? 'Local Desktop Session (Wi-Fi Host)' : userDisplayName,
+        summary: isGuest ? 'On-Device Mode' : userEmail || 'Signed in',
+        children: (
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                {isGuest ? 'Local Desktop Session (Wi-Fi Host)' : userDisplayName}
+              </p>
+              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                {isGuest
+                  ? 'All data stored locally on this computer. Link Google anytime to enable cloud sync.'
+                  : userEmail}
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5">
+              {isGuest && (
+                <button
+                  type="button"
+                  onClick={onLinkGoogleAccount}
+                  className="px-4 py-2 rounded-xl bg-[#4772FA] hover:bg-[#3860DF] text-white text-xs font-semibold cursor-pointer"
+                >
+                  Link Google Account
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="px-4 py-2 rounded-xl border border-[#E13B44]/40 text-xs font-semibold text-[#E13B44] hover:bg-[#FDE8E9]/40 cursor-pointer"
+              >
+                {isGuest ? 'Switch Account' : 'Sign out'}
+              </button>
+            </div>
+          </div>
+        ),
+      })}
     </div>
   );
 }

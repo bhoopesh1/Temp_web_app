@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  capitalizeLeadingLetter,
   computeJournalMetrics,
   filterAndSortJournalEntries,
   getTodayDayKey,
@@ -625,9 +626,10 @@ export function JournalView({
                     type="text"
                     required
                     autoFocus
+                    autoCapitalize="sentences"
                     value={formTitle}
                     maxLength={CADENCE_LIMITS.TITLE_MAX}
-                    onChange={(e) => setFormTitle(e.target.value)}
+                    onChange={(e) => setFormTitle(capitalizeLeadingLetter(e.target.value))}
                     placeholder="Quiet focus and a clear evening"
                     className="w-full text-sm bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3.5 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
                   />
@@ -699,9 +701,10 @@ export function JournalView({
                 </span>
                 <input
                   type="text"
+                  autoCapitalize="sentences"
                   value={formGratitude}
                   maxLength={CADENCE_LIMITS.GRATITUDE_MAX}
-                  onChange={(e) => setFormGratitude(e.target.value)}
+                  onChange={(e) => setFormGratitude(capitalizeLeadingLetter(e.target.value))}
                   placeholder="Morning coffee, supportive teammate..."
                   className="w-full text-sm bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3.5 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
                 />
@@ -723,9 +726,10 @@ export function JournalView({
                 </div>
                 <textarea
                   rows={2}
+                  autoCapitalize="sentences"
                   value={formPromptA}
                   maxLength={CADENCE_LIMITS.PROMPT_A_MAX}
-                  onChange={(e) => setFormPromptA(e.target.value)}
+                  onChange={(e) => setFormPromptA(capitalizeLeadingLetter(e.target.value))}
                   placeholder="Your response..."
                   className="w-full text-sm bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
                 />
@@ -737,9 +741,10 @@ export function JournalView({
                 </span>
                 <textarea
                   rows={4}
+                  autoCapitalize="sentences"
                   value={formContent}
                   maxLength={CADENCE_LIMITS.JOURNAL_CONTENT_MAX}
-                  onChange={(e) => setFormContent(e.target.value)}
+                  onChange={(e) => setFormContent(capitalizeLeadingLetter(e.target.value))}
                   placeholder="Write freely about your day..."
                   className="w-full text-sm bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-3 text-[#1A1D24] dark:text-[#F2F4F8]"
                 />

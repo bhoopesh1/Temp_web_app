@@ -19,6 +19,10 @@ export interface SyncTaskDto {
   dailyReminderEnabled?: boolean;
   dailyReminderHour?: number;
   dailyReminderMinute?: number;
+  dailyReminderRandomEnabled?: boolean;
+  dailyReminderRandomCount?: number;
+  dailyReminderRandomStartHour?: number;
+  dailyReminderRandomEndHour?: number;
   completed: boolean;
   completedAtMillis?: number | null;
   subtasks?: SyncSubtaskDto[];
@@ -433,6 +437,26 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
           typeof t.dailyReminderMinute === 'number'
             ? Math.max(0, Math.min(59, Math.round(t.dailyReminderMinute)))
             : 0,
+        dailyReminderRandomEnabled: Boolean(t.dailyReminderRandomEnabled),
+        dailyReminderRandomCount:
+          typeof t.dailyReminderRandomCount === 'number'
+            ? Math.max(1, Math.min(6, Math.round(t.dailyReminderRandomCount)))
+            : 2,
+        dailyReminderRandomStartHour:
+          typeof t.dailyReminderRandomStartHour === 'number'
+            ? Math.max(0, Math.min(23, Math.round(t.dailyReminderRandomStartHour)))
+            : 9,
+        dailyReminderRandomEndHour: (() => {
+          const startHr =
+            typeof t.dailyReminderRandomStartHour === 'number'
+              ? Math.max(0, Math.min(23, Math.round(t.dailyReminderRandomStartHour)))
+              : 9;
+          const endHr =
+            typeof t.dailyReminderRandomEndHour === 'number'
+              ? Math.max(0, Math.min(23, Math.round(t.dailyReminderRandomEndHour)))
+              : 21;
+          return Math.max(startHr, endHr);
+        })(),
         completed,
         completedAtMillis,
         subtasks,
@@ -834,6 +858,14 @@ function getTaskChangedFields(a: SyncTaskDto, b: SyncTaskDto): string[] {
     (a.dailyReminderMinute ?? 0) !== (b.dailyReminderMinute ?? 0)
   ) {
     changed.push('Daily reminder');
+  }
+  if (
+    Boolean(a.dailyReminderRandomEnabled) !== Boolean(b.dailyReminderRandomEnabled) ||
+    (a.dailyReminderRandomCount ?? 2) !== (b.dailyReminderRandomCount ?? 2) ||
+    (a.dailyReminderRandomStartHour ?? 9) !== (b.dailyReminderRandomStartHour ?? 9) ||
+    (a.dailyReminderRandomEndHour ?? 21) !== (b.dailyReminderRandomEndHour ?? 21)
+  ) {
+    changed.push('Random reminder');
   }
   if (!areSubtasksEqual(a.subtasks, b.subtasks)) changed.push('Subtasks');
   return changed;

@@ -38,6 +38,7 @@ import {
   type TimeBlockInput,
 } from './lib/cadenceFirestore';
 import {
+  computeDailyRandomReminderSlots,
   computeJournalMetrics,
   findFirstAvailableSlot,
   findOverlappingTimeBlock,
@@ -46,6 +47,7 @@ import {
   getSubtaskProgress,
   getTodayDayKey,
   hasIncompleteSubtasks,
+  reorderListItems,
 } from './lib/cadenceLogic';
 import {
   mergeSyncPayloads,
@@ -791,16 +793,24 @@ function CadenceWorkspace() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  // Local browser notification checks for due tasks & morning digest
+  // Local reminder checks for due tasks, morning digest, fixed daily & random reminders
   useEffect(() => {
-    if (!uid || typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+    if (!uid) {
       return;
     }
+
+    const notify = (title: string, body: string) => {
+      setToast({ message: `${title}: ${body}` });
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        new Notification(title, { body });
+      }
+    };
 
     const checkReminders = () => {
       const now = Date.now();
       const d = new Date(now);
       const todayKey = getTodayDayKey();
+      const curMin = d.getHours() * 60 + d.getMinutes();
 
       if (preferences.dueTimeAlertsEnabled) {
         for (const t of tasks) {
@@ -809,9 +819,45 @@ function CadenceWorkspace() {
           const alertKey = `${t.id}_${t.dueAtMillis}`;
           if (diff >= 0 && diff <= 120000 && !alertedTaskKeysRef.current.has(alertKey)) {
             alertedTaskKeysRef.current.add(alertKey);
-            new Notification('Cadence Task Due', {
-              body: `${t.title} (${t.priority} · ${t.category})`,
-            });
+            notify('Cadence Task Due', `${t.title} (${t.priority} · ${t.category})`);
+          }
+        }
+      }
+
+      for (const t of tasks) {
+        if (t.completed) continue;
+
+        if (t.dailyReminderEnabled) {
+          const targetMin = (t.dailyReminderHour ?? 9) * 60 + (t.dailyReminderMinute ?? 0);
+          const dailyKey = `daily_${t.id}_${todayKey}_${targetMin}`;
+          if (
+            curMin >= targetMin &&
+            curMin <= targetMin + 1 &&
+            !alertedTaskKeysRef.current.has(dailyKey)
+          ) {
+            alertedTaskKeysRef.current.add(dailyKey);
+            notify('Cadence Daily Reminder', `${t.title} (${t.priority} · ${t.category})`);
+          }
+        }
+
+        if (t.dailyReminderRandomEnabled) {
+          const slots = computeDailyRandomReminderSlots(
+            t.id,
+            todayKey,
+            t.dailyReminderRandomCount ?? 2,
+            t.dailyReminderRandomStartHour ?? 9,
+            t.dailyReminderRandomEndHour ?? 21,
+          );
+          for (const slotMin of slots) {
+            const randKey = `random_${t.id}_${todayKey}_${slotMin}`;
+            if (
+              curMin >= slotMin &&
+              curMin <= slotMin + 1 &&
+              !alertedTaskKeysRef.current.has(randKey)
+            ) {
+              alertedTaskKeysRef.current.add(randKey);
+              notify('Cadence Random Check-In', `${t.title} (${t.priority} · ${t.category})`);
+            }
           }
         }
       }
@@ -824,12 +870,14 @@ function CadenceWorkspace() {
       ) {
         digestSentDayRef.current = todayKey;
         const activeCount = tasks.filter((t) => !t.completed).length;
-        new Notification('Cadence Morning Digest', {
-          body: `You have ${activeCount} active task${activeCount === 1 ? '' : 's'} queued today.`,
-        });
+        notify(
+          'Cadence Morning Digest',
+          `You have ${activeCount} active task${activeCount === 1 ? '' : 's'} queued today.`,
+        );
       }
     };
 
+    checkReminders();
     const interval = setInterval(checkReminders, 30000);
     return () => clearInterval(interval);
   }, [
@@ -845,8 +893,6 @@ function CadenceWorkspace() {
   useEffect(() => {
     if (
       !uid ||
-      typeof Notification === 'undefined' ||
-      Notification.permission !== 'granted' ||
       !preferences.intervalNotificationsEnabled ||
       preferences.intervalNotificationMode === 'OFF'
     ) {
@@ -870,12 +916,14 @@ function CadenceWorkspace() {
         const isOvernight = hour >= 22 || hour < 7;
         if (!preferences.intervalPauseOvernight || !isOvernight) {
           const activeCount = tasks.filter((t) => !t.completed).length;
-          new Notification('Cadence Focus Check-In', {
-            body:
-              activeCount > 0
-                ? `${activeCount} active task${activeCount === 1 ? '' : 's'} remaining.`
-                : 'Take a breath and check your time blocks.',
-          });
+          const body =
+            activeCount > 0
+              ? `${activeCount} active task${activeCount === 1 ? '' : 's'} remaining.`
+              : 'Take a breath and check your time blocks.';
+          setToast({ message: `Focus Check-In: ${body}` });
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            new Notification('Cadence Focus Check-In', { body });
+          }
         }
         scheduleNext();
       }, computeNextDelayMs());
@@ -1251,6 +1299,19 @@ function CadenceWorkspace() {
         dailyReminderEnabled: Boolean(input.dailyReminderEnabled),
         dailyReminderHour: input.dailyReminderHour ?? 9,
         dailyReminderMinute: input.dailyReminderMinute ?? 0,
+        dailyReminderRandomEnabled: Boolean(input.dailyReminderRandomEnabled),
+        dailyReminderRandomCount: Math.max(
+          1,
+          Math.min(6, Math.round(input.dailyReminderRandomCount ?? 2)),
+        ),
+        dailyReminderRandomStartHour: Math.max(
+          0,
+          Math.min(23, Math.round(input.dailyReminderRandomStartHour ?? 9)),
+        ),
+        dailyReminderRandomEndHour: Math.max(
+          Math.max(0, Math.min(23, Math.round(input.dailyReminderRandomStartHour ?? 9))),
+          Math.min(23, Math.round(input.dailyReminderRandomEndHour ?? 21)),
+        ),
         completed: false,
         completedAtMillis: null,
         subtasks: cleanSubs,
@@ -1391,6 +1452,19 @@ function CadenceWorkspace() {
                 dailyReminderEnabled: Boolean(input.dailyReminderEnabled),
                 dailyReminderHour: input.dailyReminderHour ?? 9,
                 dailyReminderMinute: input.dailyReminderMinute ?? 0,
+                dailyReminderRandomEnabled: Boolean(input.dailyReminderRandomEnabled),
+                dailyReminderRandomCount: Math.max(
+                  1,
+                  Math.min(6, Math.round(input.dailyReminderRandomCount ?? 2)),
+                ),
+                dailyReminderRandomStartHour: Math.max(
+                  0,
+                  Math.min(23, Math.round(input.dailyReminderRandomStartHour ?? 9)),
+                ),
+                dailyReminderRandomEndHour: Math.max(
+                  Math.max(0, Math.min(23, Math.round(input.dailyReminderRandomStartHour ?? 9))),
+                  Math.min(23, Math.round(input.dailyReminderRandomEndHour ?? 21)),
+                ),
                 subtasks: cleanSubtasks(input.subtasks),
                 completed: Boolean(input.completed),
                 completedAtMillis: input.completed ? (input.completedAtMillis ?? now) : null,
@@ -1453,6 +1527,11 @@ function CadenceWorkspace() {
 
   async function handleDeleteSubtask(task: TaskItem, subtaskId: string) {
     const next = (task.subtasks ?? []).filter((s) => s.id !== subtaskId);
+    await handleUpdateSubtasksList(task, next);
+  }
+
+  async function handleReorderSubtasks(task: TaskItem, fromIndex: number, toIndex: number) {
+    const next = reorderListItems(task.subtasks ?? [], fromIndex, toIndex);
     await handleUpdateSubtasksList(task, next);
   }
 
@@ -2005,6 +2084,18 @@ function CadenceWorkspace() {
           aimId: typeof t.aimId === 'string' && t.aimId.trim() ? t.aimId.trim() : null,
           dueAtMillis: typeof t.dueAtMillis === 'number' ? t.dueAtMillis : null,
           reminderEnabled: Boolean(t.reminderEnabled),
+          dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
+          dailyReminderHour: typeof t.dailyReminderHour === 'number' ? t.dailyReminderHour : 9,
+          dailyReminderMinute: typeof t.dailyReminderMinute === 'number' ? t.dailyReminderMinute : 0,
+          dailyReminderRandomEnabled: Boolean(t.dailyReminderRandomEnabled),
+          dailyReminderRandomCount:
+            typeof t.dailyReminderRandomCount === 'number' ? t.dailyReminderRandomCount : 2,
+          dailyReminderRandomStartHour:
+            typeof t.dailyReminderRandomStartHour === 'number'
+              ? t.dailyReminderRandomStartHour
+              : 9,
+          dailyReminderRandomEndHour:
+            typeof t.dailyReminderRandomEndHour === 'number' ? t.dailyReminderRandomEndHour : 21,
           completed: Boolean(t.completed),
           completedAtMillis: typeof t.completedAtMillis === 'number' ? t.completedAtMillis : null,
           subtasks: cleanSubtasks(Array.isArray(t.subtasks) ? t.subtasks : []),
@@ -2191,6 +2282,11 @@ function CadenceWorkspace() {
                   onToggleTask={handleToggleTask}
                   onToggleSubtask={handleToggleSubtask}
                   onAddSubtask={handleAddSubtask}
+                  onDeleteSubtask={handleDeleteSubtask}
+                  onReorderSubtasks={handleReorderSubtasks}
+                  onToggleBlockCompleted={handleToggleBlockCompleted}
+                  onUpdateBlock={handleUpdateBlock}
+                  onDeleteBlock={handleDeleteBlock}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                   onNavigate={setActiveTab}
                   onQuickNewTask={() => {
@@ -2253,6 +2349,7 @@ function CadenceWorkspace() {
                   onToggleSubtask={handleToggleSubtask}
                   onAddSubtask={handleAddSubtask}
                   onDeleteSubtask={handleDeleteSubtask}
+                  onReorderSubtasks={handleReorderSubtasks}
                   onDeleteTask={handleDeleteTask}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                   onScheduleTaskAsBlock={(task) => {
@@ -2317,6 +2414,8 @@ function CadenceWorkspace() {
                   onToggleTask={handleToggleTask}
                   onToggleSubtask={handleToggleSubtask}
                   onAddSubtask={handleAddSubtask}
+                  onDeleteSubtask={handleDeleteSubtask}
+                  onReorderSubtasks={handleReorderSubtasks}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                 />
               )}
