@@ -21,6 +21,7 @@ import {
   type SyncPayloadDto,
 } from '../lib/lanSyncProtocol';
 import type { CadencePreferences } from '../types/cadence';
+import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
 
 interface WifiHostSyncModalProps {
   isOpen: boolean;
@@ -95,12 +96,26 @@ export function WifiHostSyncModal({
   const [isUpdatingToken, setIsUpdatingToken] = useState(false);
   const [isRestoringBackup, setIsRestoringBackup] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+  const [baselinePhoneUrl, setBaselinePhoneUrl] = useState(preferences.wifiPhoneUrl);
 
   useEffect(() => {
     if (isOpen) {
+      setPhoneUrl(preferences.wifiPhoneUrl);
+      setBaselinePhoneUrl(preferences.wifiPhoneUrl);
+      setCustomTokenInput('');
       void onRefreshHostStatus();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, onRefreshHostStatus]);
+
+  const isDirty = customTokenInput.trim().length > 0 || phoneUrl !== baselinePhoneUrl;
+
+  const dismissGuard = useModalDismissGuard({
+    isDirty,
+    onClose,
+    enabled: isOpen,
+    busy: isSyncingPhone || isUpdatingToken || isCheckingPhone,
+  });
 
   if (!isOpen) return null;
 
@@ -145,6 +160,7 @@ export function WifiHostSyncModal({
       setDiscoveredPhones(list);
       if (list.length > 0) {
         setPhoneUrl(list[0].url);
+        setBaselinePhoneUrl(list[0].url);
         onUpdatePreferences({ wifiPhoneUrl: list[0].url });
         setFeedback({
           type: 'ok',
@@ -258,6 +274,7 @@ export function WifiHostSyncModal({
     const normalizedInput = normalizeAndroidLanInput(phoneUrl);
     if (!normalizedInput || isCheckingPhone) return;
     if (normalizedInput !== phoneUrl) setPhoneUrl(normalizedInput);
+    setBaselinePhoneUrl(normalizedInput);
     onUpdatePreferences({ wifiPhoneUrl: normalizedInput });
     setIsCheckingPhone(true);
     setFeedback(null);
@@ -298,6 +315,7 @@ export function WifiHostSyncModal({
     const targetInput = normalizeAndroidLanInput(overrideUrl ?? phoneUrl);
     if (!targetInput || isSyncingPhone) return;
     if (targetInput !== phoneUrl) setPhoneUrl(targetInput);
+    setBaselinePhoneUrl(targetInput);
     onUpdatePreferences({ wifiPhoneUrl: targetInput });
     setIsSyncingPhone(true);
     setFeedback(null);
@@ -413,6 +431,8 @@ export function WifiHostSyncModal({
       role="dialog"
       aria-modal="true"
       aria-label="Wi-Fi Host & Mobile Sync"
+      onMouseDown={dismissGuard.handleBackdropMouseDown}
+      onClick={dismissGuard.handleBackdropClick}
       className="fixed inset-0 z-50 bg-[#1A1D24]/45 flex items-center justify-center p-4"
     >
       <div className="w-full max-w-2xl bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
@@ -433,7 +453,8 @@ export function WifiHostSyncModal({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={dismissGuard.handleRequestClose}
+            aria-label="Close Wi-Fi sync window"
             className="w-8 h-8 rounded-lg flex items-center justify-center text-[#5E6678] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -747,6 +768,12 @@ export function WifiHostSyncModal({
           )}
         </div>
       </div>
+
+      <DiscardConfirmDialog
+        open={dismissGuard.isConfirmOpen}
+        onCancel={dismissGuard.cancelClose}
+        onConfirm={dismissGuard.confirmDiscard}
+      />
     </div>
   );
 }

@@ -15,13 +15,17 @@ import {
   createCadenceAim,
   createCadenceTask,
   createJournalEntry,
+  createLedgerEntry,
   createTimeBlock,
   deleteCadenceAim,
   deleteCadenceTask,
   deleteJournalEntry,
+  deleteLedgerEntry,
   deleteTimeBlock,
   importCadenceTasksBatch,
+  markLedgerEntryReturned,
   restoreCadenceTask,
+  restoreLedgerEntry,
   setCadenceAimStatus,
   toggleCadenceTaskCompleted,
   toggleJournalPin,
@@ -31,23 +35,29 @@ import {
   updateCadenceTask,
   updateCadenceTaskSubtasks,
   updateJournalEntry,
+  updateLedgerEntry,
   updateTimeBlock,
   type AimPayloadInput,
   type JournalEntryInput,
+  type LedgerEntryInput,
   type TaskPayloadInput,
   type TimeBlockInput,
 } from './lib/cadenceFirestore';
 import {
   computeDailyRandomReminderSlots,
   computeJournalMetrics,
+  computeLedgerReminderCheckpoints,
   findFirstAvailableSlot,
   findOverlappingTimeBlock,
+  formatLedgerAmount,
   formatNotesForTimeBlock,
   formatRange,
   getSubtaskProgress,
   getTodayDayKey,
   hasIncompleteSubtasks,
+  LEDGER_TYPE_META,
   reorderListItems,
+  resolveLedgerCurrencySymbol,
 } from './lib/cadenceLogic';
 import {
   mergeSyncPayloads,
@@ -85,12 +95,14 @@ import {
   type CadenceTab,
   type DesktopStorageMode,
   type JournalEntryItem,
+  type LedgerEntryItem,
   type SubtaskItem,
   type TaskItem,
   type TaskPriority,
   type TimeBlockItem,
   type TombstoneMapSnapshot,
 } from './types/cadence';
+import type { JournalSection } from './components/JournalView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SignInView } from './components/SignInView';
 import { CadenceSidebar } from './components/CadenceSidebar';
@@ -122,6 +134,35 @@ const SyncMasterReviewWindow = lazy(() =>
     default: m.SyncMasterReviewWindow,
   })),
 );
+const ActiveOverdueModal = lazy(() =>
+  import('./components/ActiveOverdueModal').then((m) => ({
+    default: m.ActiveOverdueModal,
+  })),
+);
+
+const LEDGER_ALERTS_STORAGE_KEY = 'cadence_ledger_alerts_v1';
+
+function loadPersistedLedgerAlertKeys(): Set<string> {
+  try {
+    const raw = localStorage.getItem(LEDGER_ALERTS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((k): k is string => typeof k === 'string'))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function savePersistedLedgerAlertKeys(keys: Set<string>) {
+  try {
+    const arr = Array.from(keys).slice(-500);
+    localStorage.setItem(LEDGER_ALERTS_STORAGE_KEY, JSON.stringify(arr));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 const TAB_TITLES: Record<CadenceTab, { title: string; subtitle: string }> = {
   dashboard: {
@@ -146,7 +187,7 @@ const TAB_TITLES: Record<CadenceTab, { title: string; subtitle: string }> = {
   },
   journal: {
     title: 'Journal',
-    subtitle: 'Daily reflection, mood check-ins, gratitude, and guided prompts',
+    subtitle: 'Daily reflections alongside lending, borrowing, leasing, and rentals',
   },
   settings: {
     title: 'Settings',
@@ -172,6 +213,7 @@ interface InitialBootSnapshot {
   blocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
   aims: AimItem[];
+  ledgerEntries: LedgerEntryItem[];
   tombstones: TombstoneMapSnapshot;
   preferences: CadencePreferences;
   instantReady: boolean;
@@ -190,6 +232,7 @@ function buildInitialBoot(): InitialBootSnapshot {
       blocks: local.timeBlocks,
       journalEntries: local.journalEntries,
       aims: local.aims,
+      ledgerEntries: local.ledgerEntries,
       tombstones: loadTombstones('guest'),
       preferences: { ...loadPreferences('guest'), storageMode: 'local' },
       instantReady: true,
@@ -205,6 +248,7 @@ function buildInitialBoot(): InitialBootSnapshot {
       blocks: cached?.timeBlocks ?? [],
       journalEntries: cached?.journalEntries ?? [],
       aims: cached?.aims ?? [],
+      ledgerEntries: cached?.ledgerEntries ?? [],
       tombstones: loadTombstones(lastUser.uid),
       preferences: { ...loadPreferences(lastUser.uid), storageMode: 'cloud' },
       instantReady: true,
@@ -218,11 +262,13 @@ function buildInitialBoot(): InitialBootSnapshot {
     blocks: [],
     journalEntries: [],
     aims: [],
+    ledgerEntries: [],
     tombstones: {
       deletedTasks: {},
       deletedBlocks: {},
       deletedJournalEntries: {},
       deletedAims: {},
+      deletedLedgerIds: {},
     },
     preferences: { ...DEFAULT_CADENCE_PREFERENCES, storageMode: 'cloud' },
     instantReady: false,
@@ -246,6 +292,7 @@ function CadenceWorkspace() {
     initialBoot.journalEntries,
   );
   const [aims, setAims] = useState<AimItem[]>(initialBoot.aims);
+  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntryItem[]>(initialBoot.ledgerEntries);
   const [tombstones, setTombstones] = useState<TombstoneMapSnapshot>(initialBoot.tombstones);
   const [isDataLoading, setIsDataLoading] = useState<boolean>(!initialBoot.instantReady);
 
@@ -253,6 +300,11 @@ function CadenceWorkspace() {
   const [selectedDayKey, setSelectedDayKey] = useState<string>(() => getTodayDayKey());
   const [prefillBlockTask, setPrefillBlockTask] = useState<TaskItem | null>(null);
   const [prefillJournalDayKey, setPrefillJournalDayKey] = useState<string | null>(null);
+  const [journalExternalSection, setJournalExternalSection] = useState<JournalSection | null>(null);
+  const [externalOpenLedgerEntryId, setExternalOpenLedgerEntryId] = useState<string | null>(null);
+  const [activeOverdueModalMode, setActiveOverdueModalMode] = useState<
+    'active' | 'overdue' | null
+  >(null);
   const [openTaskCreateNonce, setOpenTaskCreateNonce] = useState(0);
   const [prefillCreateDueDate, setPrefillCreateDueDate] = useState<string | null>(null);
   const [prefillCreateAimId, setPrefillCreateAimId] = useState<string | null>(null);
@@ -279,15 +331,17 @@ function CadenceWorkspace() {
   const [toast, setToast] = useState<{
     message: string;
     undoTask?: TaskItem;
+    undoLedgerEntry?: LedgerEntryItem;
   } | null>(null);
 
   const alertedTaskKeysRef = useRef<Set<string>>(new Set());
+  const alertedLedgerKeysRef = useRef<Set<string> | null>(null);
   const digestSentDayRef = useRef<string | null>(null);
   const isApplyingRemoteSyncRef = useRef(false);
   const hasSyncedHostInitRef = useRef(false);
 
-  const latestDataRef = useRef({ tasks, blocks, journalEntries, aims, tombstones });
-  latestDataRef.current = { tasks, blocks, journalEntries, aims, tombstones };
+  const latestDataRef = useRef({ tasks, blocks, journalEntries, aims, ledgerEntries, tombstones });
+  latestDataRef.current = { tasks, blocks, journalEntries, aims, ledgerEntries, tombstones };
 
   if (fatalError) {
     throw fatalError;
@@ -332,6 +386,7 @@ function CadenceWorkspace() {
           setBlocks([]);
           setJournalEntries([]);
           setAims([]);
+          setLedgerEntries([]);
           setIsDataLoading(false);
         }
       }
@@ -349,6 +404,7 @@ function CadenceWorkspace() {
       setBlocks(local.timeBlocks);
       setJournalEntries(local.journalEntries);
       setAims(local.aims);
+      setLedgerEntries(local.ledgerEntries);
       setTombstones(loadTombstones('guest'));
       setIsDataLoading(false);
       return;
@@ -365,12 +421,14 @@ function CadenceWorkspace() {
       tasks.length === 0 &&
       blocks.length === 0 &&
       journalEntries.length === 0 &&
-      aims.length === 0
+      aims.length === 0 &&
+      ledgerEntries.length === 0
     ) {
       setTasks(warm.tasks);
       setBlocks(warm.timeBlocks);
       setJournalEntries(warm.journalEntries);
       setAims(warm.aims);
+      setLedgerEntries(warm.ledgerEntries);
       setIsDataLoading(false);
     }
 
@@ -378,8 +436,9 @@ function CadenceWorkspace() {
     let blocksReady = false;
     let journalReady = false;
     let aimsReady = false;
+    let ledgerReady = false;
     const checkReady = () => {
-      if (tasksReady && blocksReady && journalReady && aimsReady) {
+      if (tasksReady && blocksReady && journalReady && aimsReady && ledgerReady) {
         setIsDataLoading(false);
       }
     };
@@ -480,11 +539,38 @@ function CadenceWorkspace() {
       },
     );
 
+    const ledgerPath = `users/${activeUid}/ledgerEntries`;
+    const unsubLedger = onSnapshot(
+      query(
+        collection(db, 'users', activeUid, 'ledgerEntries'),
+        orderBy('createdAt', 'desc'),
+        limit(200),
+      ),
+      (snap) => {
+        setLedgerEntries(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<LedgerEntryItem, 'id'>),
+          })),
+        );
+        ledgerReady = true;
+        checkReady();
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, ledgerPath);
+        } catch (structuredErr) {
+          setFatalError(structuredErr as Error);
+        }
+      },
+    );
+
     return () => {
       unsubTasks();
       unsubBlocks();
       unsubJournal();
       unsubAims();
+      unsubLedger();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceScopeKey, isLocalMode, user?.uid]);
@@ -498,9 +584,10 @@ function CadenceWorkspace() {
         timeBlocks: blocks,
         journalEntries,
         aims,
+        ledgerEntries,
       });
     } else if (user) {
-      saveCloudWarmCache(user.uid, tasks, blocks, journalEntries, tombstones, aims);
+      saveCloudWarmCache(user.uid, tasks, blocks, journalEntries, tombstones, aims, ledgerEntries);
     }
   }, [
     isLocalMode,
@@ -511,6 +598,7 @@ function CadenceWorkspace() {
     blocks,
     journalEntries,
     aims,
+    ledgerEntries,
     tombstones,
   ]);
 
@@ -525,13 +613,24 @@ function CadenceWorkspace() {
         cur.journalEntries,
         cur.tombstones,
         cur.aims,
+        cur.ledgerEntries,
       );
       void writePayloadToDesktopFile(linkedDesktopFile, payload).catch(() => {
         // Ignore if file permission revoked
       });
     }, 350);
     return () => clearTimeout(timer);
-  }, [linkedDesktopFile, workspaceScopeKey, isDataLoading, tasks, blocks, journalEntries, aims, tombstones]);
+  }, [
+    linkedDesktopFile,
+    workspaceScopeKey,
+    isDataLoading,
+    tasks,
+    blocks,
+    journalEntries,
+    aims,
+    ledgerEntries,
+    tombstones,
+  ]);
 
   // Persist tombstones
   useEffect(() => {
@@ -541,7 +640,14 @@ function CadenceWorkspace() {
 
   const buildCurrentSyncPayload = useCallback((): SyncPayloadDto => {
     const cur = latestDataRef.current;
-    return toSyncPayload(cur.tasks, cur.blocks, cur.journalEntries, cur.tombstones, cur.aims);
+    return toSyncPayload(
+      cur.tasks,
+      cur.blocks,
+      cur.journalEntries,
+      cur.tombstones,
+      cur.aims,
+      cur.ledgerEntries,
+    );
   }, []);
 
   const applyAuthoritativePayload = useCallback(
@@ -553,6 +659,7 @@ function CadenceWorkspace() {
         deletedBlocks: resolvedPayload.deletedBlockIds ?? {},
         deletedJournalEntries: resolvedPayload.deletedJournalIds ?? {},
         deletedAims: resolvedPayload.deletedAimIds ?? {},
+        deletedLedgerIds: resolvedPayload.deletedLedgerIds ?? {},
       };
 
       isApplyingRemoteSyncRef.current = true;
@@ -566,6 +673,7 @@ function CadenceWorkspace() {
           setBlocks(nextLocal.timeBlocks);
           setJournalEntries(nextLocal.journalEntries);
           setAims(nextLocal.aims);
+          setLedgerEntries(nextLocal.ledgerEntries);
           saveLocalWorkspaceData(nextLocal);
         } else if (user) {
           await applyMergedLanPayloadToFirestore(
@@ -575,6 +683,7 @@ function CadenceWorkspace() {
             cur.journalEntries,
             resolvedPayload,
             cur.aims,
+            cur.ledgerEntries,
           );
         }
       } finally {
@@ -596,6 +705,7 @@ function CadenceWorkspace() {
         cur.journalEntries,
         cur.tombstones,
         cur.aims,
+        cur.ledgerEntries,
       );
       const mergeResult = mergeSyncPayloads(localPayload, incomingPayload, 'CadenceWebHost');
       await applyAuthoritativePayload(mergeResult.mergedPayload);
@@ -667,8 +777,10 @@ function CadenceWorkspace() {
               msg.payload.timeBlocks.length > 0 ||
               msg.payload.journalEntries.length > 0 ||
               (msg.payload.aims?.length ?? 0) > 0 ||
+              (msg.payload.ledgerEntries?.length ?? 0) > 0 ||
               Object.keys(msg.payload.deletedTaskIds ?? {}).length > 0 ||
-              Object.keys(msg.payload.deletedAimIds ?? {}).length > 0;
+              Object.keys(msg.payload.deletedAimIds ?? {}).length > 0 ||
+              Object.keys(msg.payload.deletedLedgerIds ?? {}).length > 0;
             if (hasRemoteData && !hasSyncedHostInitRef.current) {
               hasSyncedHostInitRef.current = true;
               void applyMergedPayload(msg.payload);
@@ -762,6 +874,7 @@ function CadenceWorkspace() {
         cur.journalEntries,
         cur.tombstones,
         cur.aims,
+        cur.ledgerEntries,
       );
       const mode = hasSyncedHostInitRef.current ? 'replace' : 'merge';
       void fetch('/api/v1/host/state', {
@@ -783,6 +896,7 @@ function CadenceWorkspace() {
     blocks,
     journalEntries,
     aims,
+    ledgerEntries,
     tombstones,
   ]);
 
@@ -875,6 +989,42 @@ function CadenceWorkspace() {
           `You have ${activeCount} active task${activeCount === 1 ? '' : 's'} queued today.`,
         );
       }
+
+      // 5-stage Lending, Borrowing, Leasing & Renting reminder engine
+      // (7D, 3D, 1D, 12H before, and on due day — deduplicated in localStorage)
+      if (!alertedLedgerKeysRef.current) {
+        alertedLedgerKeysRef.current = loadPersistedLedgerAlertKeys();
+      }
+      const ledgerAlerted = alertedLedgerKeysRef.current;
+      let ledgerAlertsDirty = false;
+      for (const entry of ledgerEntries) {
+        const checkpoints = computeLedgerReminderCheckpoints(entry, now);
+        for (const cp of checkpoints) {
+          if (
+            now >= cp.triggerAtMillis &&
+            now < cp.windowEndMillis &&
+            !ledgerAlerted.has(cp.dedupKey)
+          ) {
+            ledgerAlerted.add(cp.dedupKey);
+            ledgerAlertsDirty = true;
+            const sym = resolveLedgerCurrencySymbol(
+              entry.currencySymbol,
+              preferences.defaultCurrencySymbol,
+            );
+            const amtPart =
+              entry.principalAmount > 0 ? ` · ${formatLedgerAmount(entry.principalAmount, sym)}` : '';
+            const kindLabel = cp.isPaymentCycle ? 'payment cycle' : 'due date';
+            const typeLabel = LEDGER_TYPE_META[entry.type].label;
+            notify(
+              `${typeLabel} Reminder (${cp.stageLabel})`,
+              `${entry.title}${amtPart}${entry.counterparty ? ` · ${entry.counterparty}` : ''} (${kindLabel} ${cp.targetDateKey})`,
+            );
+          }
+        }
+      }
+      if (ledgerAlertsDirty) {
+        savePersistedLedgerAlertKeys(ledgerAlerted);
+      }
     };
 
     checkReminders();
@@ -883,6 +1033,8 @@ function CadenceWorkspace() {
   }, [
     uid,
     tasks,
+    ledgerEntries,
+    preferences.defaultCurrencySymbol,
     preferences.dueTimeAlertsEnabled,
     preferences.morningDigestEnabled,
     preferences.digestHour,
@@ -996,7 +1148,7 @@ function CadenceWorkspace() {
     setAuthError(null);
     const wasLocal = isLocalMode;
     const localSnapshot = wasLocal
-      ? toSyncPayload(tasks, blocks, journalEntries, tombstones, aims)
+      ? toSyncPayload(tasks, blocks, journalEntries, tombstones, aims, ledgerEntries)
       : null;
 
     try {
@@ -1012,7 +1164,8 @@ function CadenceWorkspace() {
         (localSnapshot.tasks.length > 0 ||
           localSnapshot.timeBlocks.length > 0 ||
           localSnapshot.journalEntries.length > 0 ||
-          (localSnapshot.aims?.length ?? 0) > 0)
+          (localSnapshot.aims?.length ?? 0) > 0 ||
+          (localSnapshot.ledgerEntries?.length ?? 0) > 0)
       ) {
         await applyMergedLanPayloadToFirestore(
           cred.user.uid,
@@ -1020,6 +1173,7 @@ function CadenceWorkspace() {
           [],
           [],
           localSnapshot,
+          [],
           [],
         );
         setToast({ message: 'Switched to Cloud Mode & synced your local workspace' });
@@ -1039,6 +1193,7 @@ function CadenceWorkspace() {
     setBlocks(local.timeBlocks);
     setJournalEntries(local.journalEntries);
     setAims(local.aims);
+    setLedgerEntries(local.ledgerEntries);
     setTombstones(loadTombstones('guest'));
     setPreferences({ ...loadPreferences('guest'), storageMode: 'local' });
     setIsDataLoading(false);
@@ -1054,6 +1209,7 @@ function CadenceWorkspace() {
         timeBlocks: blocks.map((b) => ({ ...b, userId: 'guest' })),
         journalEntries: journalEntries.map((j) => ({ ...j, userId: 'guest' })),
         aims: aims.map((a) => ({ ...a, userId: 'guest' })),
+        ledgerEntries: ledgerEntries.map((l) => ({ ...l, userId: 'guest' })),
       };
       saveLocalWorkspaceData(snapshotData);
       saveTombstones('guest', tombstones);
@@ -1066,7 +1222,14 @@ function CadenceWorkspace() {
 
     // Switching to Cloud mode
     if (user) {
-      const localSnapshot = toSyncPayload(tasks, blocks, journalEntries, tombstones, aims);
+      const localSnapshot = toSyncPayload(
+        tasks,
+        blocks,
+        journalEntries,
+        tombstones,
+        aims,
+        ledgerEntries,
+      );
       saveStorageMode('cloud');
       setStorageMode('cloud');
       handleUpdatePreferences({ storageMode: 'cloud' });
@@ -1074,9 +1237,10 @@ function CadenceWorkspace() {
         localSnapshot.tasks.length > 0 ||
         localSnapshot.timeBlocks.length > 0 ||
         localSnapshot.journalEntries.length > 0 ||
-        (localSnapshot.aims?.length ?? 0) > 0
+        (localSnapshot.aims?.length ?? 0) > 0 ||
+        (localSnapshot.ledgerEntries?.length ?? 0) > 0
       ) {
-        await applyMergedLanPayloadToFirestore(user.uid, [], [], [], localSnapshot, []);
+        await applyMergedLanPayloadToFirestore(user.uid, [], [], [], localSnapshot, [], []);
       }
       setToast({ message: 'Switched to Firebase Cloud + Local Cache' });
     } else {
@@ -1133,6 +1297,7 @@ function CadenceWorkspace() {
         setBlocks([]);
         setJournalEntries([]);
         setAims([]);
+        setLedgerEntries([]);
       }
       return;
     }
@@ -1156,6 +1321,20 @@ function CadenceWorkspace() {
 
   const handleClearPrefillJournalDayKey = useCallback(() => {
     setPrefillJournalDayKey(null);
+  }, []);
+
+  const handleClearJournalExternalSection = useCallback(() => {
+    setJournalExternalSection(null);
+  }, []);
+
+  const handleClearExternalOpenLedgerEntryId = useCallback(() => {
+    setExternalOpenLedgerEntryId(null);
+  }, []);
+
+  const handleOpenLedgerEntryFromCalendar = useCallback((entryId: string) => {
+    setJournalExternalSection('ledger');
+    setExternalOpenLedgerEntryId(entryId);
+    setActiveTab('journal');
   }, []);
 
   async function handleQuickSyncFromHeader() {
@@ -1557,8 +1736,54 @@ function CadenceWorkspace() {
     }
   }
 
+  async function handleMoveOverdueTaskToActive(task: TaskItem, newDueAtMillis: number) {
+    await handleUpdateTask(task.id, {
+      title: task.title,
+      notes: task.notes,
+      priority: task.priority,
+      category: task.category,
+      aimId: task.aimId ?? null,
+      dueAtMillis: newDueAtMillis,
+      reminderEnabled: task.reminderEnabled,
+      dailyReminderEnabled: task.dailyReminderEnabled,
+      dailyReminderHour: task.dailyReminderHour,
+      dailyReminderMinute: task.dailyReminderMinute,
+      dailyReminderRandomEnabled: task.dailyReminderRandomEnabled,
+      dailyReminderRandomCount: task.dailyReminderRandomCount,
+      dailyReminderRandomStartHour: task.dailyReminderRandomStartHour,
+      dailyReminderRandomEndHour: task.dailyReminderRandomEndHour,
+      subtasks: task.subtasks ?? [],
+      completed: false,
+      completedAtMillis: null,
+    });
+    setToast({ message: `Moved "${task.title}" to Active` });
+  }
+
   async function handleUndoDelete() {
-    if (!uid || !toast?.undoTask) return;
+    if (!uid || !toast) return;
+
+    if (toast.undoLedgerEntry) {
+      const target = toast.undoLedgerEntry;
+      setToast(null);
+      setTombstones((prev) => {
+        const nextDeleted = { ...(prev.deletedLedgerIds ?? {}) };
+        delete nextDeleted[target.id];
+        return { ...prev, deletedLedgerIds: nextDeleted };
+      });
+      if (isLocalMode) {
+        const now = Date.now();
+        setLedgerEntries((prev) => [{ ...target, localUpdatedAtMillis: now }, ...prev]);
+        return;
+      }
+      try {
+        await restoreLedgerEntry(uid, target);
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      }
+      return;
+    }
+
+    if (!toast.undoTask) return;
     const target = toast.undoTask;
     setToast(null);
     setTombstones((prev) => {
@@ -1852,6 +2077,172 @@ function CadenceWorkspace() {
     try {
       await deleteJournalEntry(uid, entry.id);
       setToast({ message: `Deleted journal entry "${entry.title}"` });
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  // =====================================
+  // LENDING, BORROWING, LEASING & RENTING LEDGER OPERATIONS
+  // =====================================
+
+  async function handleCreateLedgerEntry(input: LedgerEntryInput) {
+    if (!uid) return;
+    if (isLocalMode) {
+      const now = Date.now();
+      const entryId = `ldg_${now}_${Math.random().toString(36).slice(2, 7)}`;
+      const next: LedgerEntryItem = {
+        id: entryId,
+        userId: 'guest',
+        type: input.type,
+        itemKind: input.itemKind,
+        title: input.title.trim().slice(0, CADENCE_LIMITS.TITLE_MAX),
+        counterparty: (input.counterparty ?? '').trim().slice(0, CADENCE_LIMITS.LEDGER_COUNTERPARTY_MAX),
+        notes: (input.notes ?? '').trim().slice(0, CADENCE_LIMITS.NOTES_MAX),
+        principalAmount: Math.max(0, Math.min(CADENCE_LIMITS.LEDGER_AMOUNT_MAX, Number(input.principalAmount) || 0)),
+        currencySymbol: input.currencySymbol
+          ? input.currencySymbol.trim().slice(0, CADENCE_LIMITS.LEDGER_CURRENCY_MAX) || null
+          : null,
+        startDateKey: input.startDateKey,
+        dueDateKey: input.dueDateKey,
+        dueTimeMinutes: input.dueTimeMinutes ?? null,
+        dueAtMillis: Math.max(0, Math.round(input.dueAtMillis)),
+        returnedDateKey: input.status === 'RETURNED' ? (input.returnedDateKey ?? null) : null,
+        status: input.status,
+        paymentCycle: input.paymentCycle,
+        interestEnabled: Boolean(input.interestEnabled),
+        interestType: input.interestType,
+        interestRatePercent: Math.max(0, Math.min(CADENCE_LIMITS.LEDGER_RATE_MAX, Number(input.interestRatePercent) || 0)),
+        interestRatePeriod: input.interestRatePeriod,
+        compoundFrequency: input.compoundFrequency,
+        reminderEnabled: Boolean(input.reminderEnabled),
+        createdAt: null,
+        updatedAt: null,
+        localCreatedAtMillis: now,
+        localUpdatedAtMillis: now,
+      };
+      setLedgerEntries((prev) => [next, ...prev]);
+      setToast({ message: `Saved "${next.title}" to Lending & Rentals` });
+      return;
+    }
+
+    try {
+      await createLedgerEntry(uid, input);
+      setToast({ message: `Saved "${input.title.trim()}" to Lending & Rentals` });
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  async function handleUpdateLedgerEntry(entryId: string, input: LedgerEntryInput) {
+    if (!uid) return;
+    if (isLocalMode) {
+      const now = Date.now();
+      setLedgerEntries((prev) =>
+        prev.map((l) =>
+          l.id === entryId
+            ? {
+                ...l,
+                type: input.type,
+                itemKind: input.itemKind,
+                title: input.title.trim().slice(0, CADENCE_LIMITS.TITLE_MAX),
+                counterparty: (input.counterparty ?? '')
+                  .trim()
+                  .slice(0, CADENCE_LIMITS.LEDGER_COUNTERPARTY_MAX),
+                notes: (input.notes ?? '').trim().slice(0, CADENCE_LIMITS.NOTES_MAX),
+                principalAmount: Math.max(
+                  0,
+                  Math.min(CADENCE_LIMITS.LEDGER_AMOUNT_MAX, Number(input.principalAmount) || 0),
+                ),
+                currencySymbol: input.currencySymbol
+                  ? input.currencySymbol.trim().slice(0, CADENCE_LIMITS.LEDGER_CURRENCY_MAX) || null
+                  : null,
+                startDateKey: input.startDateKey,
+                dueDateKey: input.dueDateKey,
+                dueTimeMinutes: input.dueTimeMinutes ?? null,
+                dueAtMillis: Math.max(0, Math.round(input.dueAtMillis)),
+                returnedDateKey: input.status === 'RETURNED' ? (input.returnedDateKey ?? null) : null,
+                status: input.status,
+                paymentCycle: input.paymentCycle,
+                interestEnabled: Boolean(input.interestEnabled),
+                interestType: input.interestType,
+                interestRatePercent: Math.max(
+                  0,
+                  Math.min(CADENCE_LIMITS.LEDGER_RATE_MAX, Number(input.interestRatePercent) || 0),
+                ),
+                interestRatePeriod: input.interestRatePeriod,
+                compoundFrequency: input.compoundFrequency,
+                reminderEnabled: Boolean(input.reminderEnabled),
+                localUpdatedAtMillis: now,
+              }
+            : l,
+        ),
+      );
+      setToast({ message: `Updated "${input.title.trim()}"` });
+      return;
+    }
+
+    try {
+      await updateLedgerEntry(uid, entryId, input);
+      setToast({ message: `Updated "${input.title.trim()}"` });
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  async function handleMarkLedgerReturned(entry: LedgerEntryItem, returnedDateKey: string | null) {
+    if (!uid) return;
+    if (isLocalMode) {
+      const now = Date.now();
+      setLedgerEntries((prev) =>
+        prev.map((l) =>
+          l.id === entry.id
+            ? {
+                ...l,
+                status: returnedDateKey ? 'RETURNED' : 'ACTIVE',
+                returnedDateKey: returnedDateKey || null,
+                localUpdatedAtMillis: now,
+              }
+            : l,
+        ),
+      );
+      setToast({
+        message: returnedDateKey
+          ? `Marked "${entry.title}" returned on ${returnedDateKey}`
+          : `Reopened "${entry.title}"`,
+      });
+      return;
+    }
+
+    try {
+      await markLedgerEntryReturned(uid, entry.id, returnedDateKey);
+      setToast({
+        message: returnedDateKey
+          ? `Marked "${entry.title}" returned on ${returnedDateKey}`
+          : `Reopened "${entry.title}"`,
+      });
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  async function handleDeleteLedgerEntry(entry: LedgerEntryItem) {
+    if (!uid) return;
+    const now = Date.now();
+    setTombstones((prev) => ({
+      ...prev,
+      deletedLedgerIds: { ...(prev.deletedLedgerIds ?? {}), [entry.id]: now },
+    }));
+
+    if (isLocalMode) {
+      setLedgerEntries((prev) => prev.filter((l) => l.id !== entry.id));
+      setToast({ message: `Deleted "${entry.title}"`, undoLedgerEntry: entry });
+      return;
+    }
+
+    try {
+      await deleteLedgerEntry(uid, entry.id);
+      setToast({ message: `Deleted "${entry.title}"`, undoLedgerEntry: entry });
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -2288,6 +2679,7 @@ function CadenceWorkspace() {
                   onUpdateBlock={handleUpdateBlock}
                   onDeleteBlock={handleDeleteBlock}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
+                  onOpenActiveOverdueModal={(mode) => setActiveOverdueModalMode(mode)}
                   onNavigate={setActiveTab}
                   onQuickNewTask={() => {
                     setOpenTaskCreateNonce((n) => n + 1);
@@ -2351,6 +2743,7 @@ function CadenceWorkspace() {
                   onDeleteSubtask={handleDeleteSubtask}
                   onReorderSubtasks={handleReorderSubtasks}
                   onDeleteTask={handleDeleteTask}
+                  onMoveOverdueToActive={handleMoveOverdueTaskToActive}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                   onScheduleTaskAsBlock={(task) => {
                     setSelectedDayKey(todayKey);
@@ -2365,6 +2758,8 @@ function CadenceWorkspace() {
                   tasks={tasks}
                   blocks={blocks}
                   journalEntries={journalEntries}
+                  ledgerEntries={ledgerEntries}
+                  defaultCurrencySymbol={preferences.defaultCurrencySymbol}
                   onToggleTask={handleToggleTask}
                   onToggleSubtask={handleToggleSubtask}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
@@ -2379,8 +2774,10 @@ function CadenceWorkspace() {
                   }}
                   onOpenJournalForDay={(dayKey) => {
                     setPrefillJournalDayKey(dayKey);
+                    setJournalExternalSection('reflections');
                     setActiveTab('journal');
                   }}
+                  onOpenLedgerEntry={handleOpenLedgerEntryFromCalendar}
                 />
               )}
 
@@ -2423,12 +2820,22 @@ function CadenceWorkspace() {
               {activeTab === 'journal' && (
                 <JournalView
                   entries={journalEntries}
+                  ledgerEntries={ledgerEntries}
+                  defaultCurrencySymbol={preferences.defaultCurrencySymbol}
                   prefillDayKey={prefillJournalDayKey}
                   onClearPrefillDayKey={handleClearPrefillJournalDayKey}
+                  externalSection={journalExternalSection}
+                  onClearExternalSection={handleClearJournalExternalSection}
+                  externalOpenLedgerEntryId={externalOpenLedgerEntryId}
+                  onClearExternalOpenLedgerEntryId={handleClearExternalOpenLedgerEntryId}
                   onCreateEntry={handleCreateJournalEntry}
                   onUpdateEntry={handleUpdateJournalEntry}
                   onTogglePin={handleToggleJournalPin}
                   onDeleteEntry={handleDeleteJournalEntry}
+                  onCreateLedgerEntry={handleCreateLedgerEntry}
+                  onUpdateLedgerEntry={handleUpdateLedgerEntry}
+                  onMarkLedgerReturned={handleMarkLedgerReturned}
+                  onDeleteLedgerEntry={handleDeleteLedgerEntry}
                 />
               )}
 
@@ -2454,6 +2861,7 @@ function CadenceWorkspace() {
                   blocks={blocks}
                   journalEntries={journalEntries}
                   aims={aims}
+                  ledgerEntries={ledgerEntries}
                   onImportTasks={handleImportTasks}
                   onNotifyBanner={(message) => setToast({ message })}
                   onSignOut={handleSignOut}
@@ -2500,6 +2908,25 @@ function CadenceWorkspace() {
         </Suspense>
       )}
 
+      {/* Active Tasks Today or Overdue Tasks Modal (opened on double-tap Dashboard KPI) */}
+      {activeOverdueModalMode && (
+        <Suspense fallback={null}>
+          <ActiveOverdueModal
+            mode={activeOverdueModalMode}
+            tasks={tasks}
+            onClose={() => setActiveOverdueModalMode(null)}
+            onToggleTask={handleToggleTask}
+            onToggleSubtask={handleToggleSubtask}
+            onDeleteTask={handleDeleteTask}
+            onMoveOverdueToActive={handleMoveOverdueTaskToActive}
+            onOpenTaskEditor={(task) => {
+              setActiveOverdueModalMode(null);
+              setEditingTaskModalTarget(task);
+            }}
+          />
+        </Suspense>
+      )}
+
       {/* Global Task Editor Modal (opened by double-tapping tasks or linked time blocks anywhere) */}
       {editingTaskModalTarget && (
         <TaskEditorModal
@@ -2523,7 +2950,7 @@ function CadenceWorkspace() {
           className="fixed bottom-5 right-5 z-50 bg-[#1A1D24] dark:bg-[#232732] text-white border border-[#343A48] px-4 py-2.5 rounded-xl flex items-center gap-4 text-xs shadow-sm"
         >
           <span>{toast.message}</span>
-          {toast.undoTask && (
+          {(toast.undoTask || toast.undoLedgerEntry) && (
             <button
               type="button"
               onClick={handleUndoDelete}

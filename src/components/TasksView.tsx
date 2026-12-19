@@ -22,10 +22,12 @@ import {
 } from 'lucide-react';
 import {
   capitalizeLeadingLetter,
+  combineDateTimeDefaultEndOfDay,
   computeScopeCounts,
   filterAndSortTasks,
   formatDueAtMillis,
   getSubtaskProgress,
+  getTodayDayKey,
   hasIncompleteSubtasks,
   isTaskOverdue,
 } from '../lib/cadenceLogic';
@@ -64,6 +66,7 @@ interface TasksViewProps {
   onDeleteSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
   onReorderSubtasks?: (task: TaskItem, fromIndex: number, toIndex: number) => Promise<void>;
   onDeleteTask: (task: TaskItem) => void;
+  onMoveOverdueToActive?: (task: TaskItem, newDueAtMillis: number) => Promise<void>;
   onScheduleTaskAsBlock: (task: TaskItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
 }
@@ -98,6 +101,7 @@ export function TasksView({
   onDeleteSubtask,
   onReorderSubtasks,
   onDeleteTask,
+  onMoveOverdueToActive,
   onScheduleTaskAsBlock,
   onOpenTaskEditor,
 }: TasksViewProps) {
@@ -123,6 +127,13 @@ export function TasksView({
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createInitialDueDate, setCreateInitialDueDate] = useState('');
   const [createInitialAimId, setCreateInitialAimId] = useState<string | null>(null);
+
+  // Inline Overdue -> Move to Active prompt state
+  const todayKey = getTodayDayKey();
+  const [rescheduleTaskId, setRescheduleTaskId] = useState<string | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState(todayKey);
+  const [rescheduleTime, setRescheduleTime] = useState('');
+  const [rescheduleError, setRescheduleError] = useState('');
 
   const [nowMillis, setNowMillis] = useState(() => Date.now());
   useEffect(() => {
@@ -635,6 +646,26 @@ export function TasksView({
                         onClick={(e) => e.stopPropagation()}
                         onDoubleClick={(e) => e.stopPropagation()}
                       >
+                        {overdue && onMoveOverdueToActive && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (rescheduleTaskId === task.id) {
+                                setRescheduleTaskId(null);
+                                setRescheduleError('');
+                              } else {
+                                setRescheduleTaskId(task.id);
+                                setRescheduleDate(todayKey);
+                                setRescheduleTime('');
+                                setRescheduleError('');
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#4772FA] text-[#4772FA] dark:text-[#6C92FF] text-xs font-medium whitespace-nowrap cursor-pointer mr-1"
+                          >
+                            <CalendarClock className="w-3.5 h-3.5" />
+                            <span>Move to Active</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onScheduleTaskAsBlock(task)}
@@ -662,6 +693,78 @@ export function TasksView({
                         </button>
                       </div>
                     </div>
+
+                    {/* Inline Move to Active prompt for overdue task */}
+                    {overdue && onMoveOverdueToActive && rescheduleTaskId === task.id && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        className="pl-14 pr-5 pb-3.5 pt-2 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-2 cursor-default select-text"
+                      >
+                        <div className="flex flex-wrap items-end gap-2">
+                          <label className="space-y-1">
+                            <span className="block text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                              New Date
+                            </span>
+                            <input
+                              type="date"
+                              min={todayKey}
+                              value={rescheduleDate}
+                              onChange={(e) => setRescheduleDate(e.target.value)}
+                              className="text-xs font-mono tabular-nums bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8]"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="block text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                              Time (defaults to 11:59 PM)
+                            </span>
+                            <input
+                              type="time"
+                              value={rescheduleTime}
+                              onChange={(e) => setRescheduleTime(e.target.value)}
+                              className="text-xs font-mono tabular-nums bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8]"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextDue = combineDateTimeDefaultEndOfDay(
+                                rescheduleDate,
+                                rescheduleTime,
+                              );
+                              if (!nextDue || nextDue <= Date.now()) {
+                                setRescheduleError(
+                                  'Choose a future date or time to move this task to Active.',
+                                );
+                                return;
+                              }
+                              setRescheduleError('');
+                              await onMoveOverdueToActive(task, nextDue);
+                              setRescheduleTaskId(null);
+                              setRescheduleTime('');
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#4772FA] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRescheduleTaskId(null);
+                              setRescheduleError('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] text-xs text-[#5E6678] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        {rescheduleError && (
+                          <p className="text-[11px] font-medium text-[#E13B44] dark:text-[#FF6B72]">
+                            {rescheduleError}
+                          </p>
+                        )}
+                      </div>
+                    )}
 
                     {/* Inline Expandable Subtasks Checklist */}
                     {isExpanded && (

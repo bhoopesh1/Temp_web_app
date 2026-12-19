@@ -57,6 +57,7 @@ interface DashboardViewProps {
   ) => Promise<void>;
   onDeleteBlock?: (block: TimeBlockItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
+  onOpenActiveOverdueModal: (mode: 'active' | 'overdue') => void;
   onNavigate: (tab: CadenceTab) => void;
   onQuickNewTask: () => void;
   onScheduleTaskAsBlock: (task: TaskItem) => void;
@@ -83,6 +84,7 @@ export function DashboardView({
   onUpdateBlock,
   onDeleteBlock,
   onOpenTaskEditor,
+  onOpenActiveOverdueModal,
   onNavigate,
   onQuickNewTask,
   onScheduleTaskAsBlock,
@@ -197,14 +199,18 @@ export function DashboardView({
 
       {/* 4-Column KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-5">
-          <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">Active Tasks</p>
+        <div
+          onDoubleClick={() => onOpenActiveOverdueModal('active')}
+          title="Double-tap to view Active Tasks Today"
+          className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA] rounded-2xl p-5 cursor-pointer select-none transition-colors"
+        >
+          <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">Active Tasks Today</p>
           <p className="mt-1.5 font-display text-3xl font-semibold tabular-nums text-[#1A1D24] dark:text-[#F2F4F8]">
-            {metrics.activeTotal}
+            {metrics.activeTodayCount}
           </p>
           <p className="mt-1 text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
-            {metrics.highPriorityActive} High · {metrics.mediumPriorityActive} Med ·{' '}
-            {metrics.lowPriorityActive} Low
+            {metrics.highPriorityToday} High · {metrics.mediumPriorityToday} Med ·{' '}
+            {metrics.lowPriorityToday} Low
           </p>
         </div>
 
@@ -218,7 +224,11 @@ export function DashboardView({
           </p>
         </div>
 
-        <div className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-5">
+        <div
+          onDoubleClick={() => onOpenActiveOverdueModal('overdue')}
+          title="Double-tap to view Overdue Tasks"
+          className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] hover:border-[#E13B44]/60 rounded-2xl p-5 cursor-pointer select-none transition-colors"
+        >
           <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">Overdue</p>
           <p
             className={`mt-1.5 font-display text-3xl font-semibold tabular-nums ${
@@ -231,7 +241,7 @@ export function DashboardView({
           </p>
           <button
             type="button"
-            onClick={() => onNavigate('tasks')}
+            onClick={() => onOpenActiveOverdueModal('overdue')}
             className="mt-1 text-xs text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
           >
             {metrics.overdueCount > 0 ? 'Review overdue tasks' : 'All deadlines on track'}

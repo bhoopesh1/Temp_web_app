@@ -78,6 +78,32 @@ export interface SyncJournalEntryDto {
   updatedAtMillis: number;
 }
 
+export interface SyncLedgerEntryDto {
+  id: string;
+  type: 'LEND' | 'BORROW' | 'LEASE' | 'RENT';
+  itemKind: 'MONEY' | 'ITEM';
+  title: string;
+  counterparty: string;
+  notes: string;
+  principalAmount: number;
+  currencySymbol?: string | null;
+  startDateKey: string;
+  dueDateKey: string;
+  dueTimeMinutes?: number | null;
+  dueAtMillis: number;
+  returnedDateKey?: string | null;
+  status: 'ACTIVE' | 'RETURNED';
+  paymentCycle: 'ONE_TIME' | 'MONTHLY' | 'YEARLY';
+  interestEnabled: boolean;
+  interestType: 'SIMPLE' | 'COMPOUND';
+  interestRatePercent: number;
+  interestRatePeriod: 'MONTHLY' | 'YEARLY';
+  compoundFrequency: 'MONTHLY' | 'YEARLY';
+  reminderEnabled: boolean;
+  createdAtMillis: number;
+  updatedAtMillis: number;
+}
+
 export interface SyncPayloadDto {
   protocolVersion: number;
   clientDevice: string;
@@ -86,10 +112,12 @@ export interface SyncPayloadDto {
   timeBlocks: SyncTimeBlockDto[];
   journalEntries: SyncJournalEntryDto[];
   aims?: SyncAimDto[];
+  ledgerEntries?: SyncLedgerEntryDto[];
   deletedTaskIds: Record<string, number>;
   deletedBlockIds: Record<string, number>;
   deletedJournalIds: Record<string, number>;
   deletedAimIds?: Record<string, number>;
+  deletedLedgerIds?: Record<string, number>;
   appliedChanges?: number;
 }
 
@@ -143,6 +171,7 @@ export interface SyncDiffReport {
   counts: SyncDiffCounts;
   autoMergedJournalCount: number;
   autoMergedAimCount: number;
+  autoMergedLedgerCount?: number;
 }
 
 export interface PendingSyncSessionDto {
@@ -631,6 +660,116 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
     }
   }
 
+  const ledgerEntries: SyncLedgerEntryDto[] = [];
+  if (Array.isArray(obj.ledgerEntries)) {
+    for (const item of obj.ledgerEntries) {
+      if (!item || typeof item !== 'object') continue;
+      const l = item as Record<string, unknown>;
+      const id = sanitizeSyncId(l.id);
+      const title = typeof l.title === 'string' ? l.title.trim().slice(0, 140) : '';
+      if (!id || !title) continue;
+
+      const createdAtMillis =
+        typeof l.createdAtMillis === 'number' && l.createdAtMillis > 0
+          ? Math.round(l.createdAtMillis)
+          : now;
+      const updatedAtMillis =
+        typeof l.updatedAtMillis === 'number' && l.updatedAtMillis > 0
+          ? Math.round(l.updatedAtMillis)
+          : createdAtMillis;
+
+      const rawType = typeof l.type === 'string' ? l.type.trim().toUpperCase() : 'LEND';
+      const type: SyncLedgerEntryDto['type'] =
+        rawType === 'LEND' || rawType === 'BORROW' || rawType === 'LEASE' || rawType === 'RENT'
+          ? rawType
+          : 'LEND';
+      const rawKind = typeof l.itemKind === 'string' ? l.itemKind.trim().toUpperCase() : 'MONEY';
+      const itemKind: SyncLedgerEntryDto['itemKind'] = rawKind === 'ITEM' ? 'ITEM' : 'MONEY';
+      const rawStatus = typeof l.status === 'string' ? l.status.trim().toUpperCase() : 'ACTIVE';
+      const status: SyncLedgerEntryDto['status'] = rawStatus === 'RETURNED' ? 'RETURNED' : 'ACTIVE';
+      const rawCycle =
+        typeof l.paymentCycle === 'string' ? l.paymentCycle.trim().toUpperCase() : 'ONE_TIME';
+      const paymentCycle: SyncLedgerEntryDto['paymentCycle'] =
+        rawCycle === 'MONTHLY' || rawCycle === 'YEARLY' ? rawCycle : 'ONE_TIME';
+      const rawIntType =
+        typeof l.interestType === 'string' ? l.interestType.trim().toUpperCase() : 'SIMPLE';
+      const interestType: SyncLedgerEntryDto['interestType'] =
+        rawIntType === 'COMPOUND' ? 'COMPOUND' : 'SIMPLE';
+      const rawIntPeriod =
+        typeof l.interestRatePeriod === 'string'
+          ? l.interestRatePeriod.trim().toUpperCase()
+          : 'MONTHLY';
+      const interestRatePeriod: SyncLedgerEntryDto['interestRatePeriod'] =
+        rawIntPeriod === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
+      const rawCompFreq =
+        typeof l.compoundFrequency === 'string'
+          ? l.compoundFrequency.trim().toUpperCase()
+          : 'MONTHLY';
+      const compoundFrequency: SyncLedgerEntryDto['compoundFrequency'] =
+        rawCompFreq === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
+
+      const fallbackDay = todayDayKeyFallback();
+      const startDateKey =
+        typeof l.startDateKey === 'string' && DAY_KEY_RE.test(l.startDateKey.trim())
+          ? l.startDateKey.trim()
+          : fallbackDay;
+      const dueDateKey =
+        typeof l.dueDateKey === 'string' && DAY_KEY_RE.test(l.dueDateKey.trim())
+          ? l.dueDateKey.trim()
+          : startDateKey;
+      const dueTimeMinutes =
+        typeof l.dueTimeMinutes === 'number' && Number.isFinite(l.dueTimeMinutes)
+          ? Math.max(0, Math.min(1439, Math.round(l.dueTimeMinutes)))
+          : null;
+      const dueAtMillis =
+        typeof l.dueAtMillis === 'number' && l.dueAtMillis >= 0
+          ? Math.round(l.dueAtMillis)
+          : createdAtMillis;
+      const returnedDateKey =
+        typeof l.returnedDateKey === 'string' && DAY_KEY_RE.test(l.returnedDateKey.trim())
+          ? l.returnedDateKey.trim()
+          : null;
+
+      const principalAmount =
+        typeof l.principalAmount === 'number' && Number.isFinite(l.principalAmount)
+          ? Math.max(0, Math.min(1_000_000_000_000, l.principalAmount))
+          : 0;
+      const interestRatePercent =
+        typeof l.interestRatePercent === 'number' && Number.isFinite(l.interestRatePercent)
+          ? Math.max(0, Math.min(1000, l.interestRatePercent))
+          : 0;
+      const currencySymbol =
+        typeof l.currencySymbol === 'string' ? l.currencySymbol.trim().slice(0, 8) || null : null;
+
+      ledgerEntries.push({
+        id,
+        type,
+        itemKind,
+        title,
+        counterparty:
+          typeof l.counterparty === 'string' ? l.counterparty.trim().slice(0, 100) : '',
+        notes: typeof l.notes === 'string' ? l.notes.trim().slice(0, 1000) : '',
+        principalAmount,
+        currencySymbol,
+        startDateKey,
+        dueDateKey,
+        dueTimeMinutes,
+        dueAtMillis,
+        returnedDateKey,
+        status,
+        paymentCycle,
+        interestEnabled: Boolean(l.interestEnabled),
+        interestType,
+        interestRatePercent,
+        interestRatePeriod,
+        compoundFrequency,
+        reminderEnabled: l.reminderEnabled === undefined ? true : Boolean(l.reminderEnabled),
+        createdAtMillis,
+        updatedAtMillis,
+      });
+    }
+  }
+
   return {
     protocolVersion: version,
     clientDevice:
@@ -643,10 +782,12 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
     timeBlocks,
     journalEntries,
     aims,
+    ledgerEntries,
     deletedTaskIds: normalizeTombstones(obj.deletedTaskIds),
     deletedBlockIds: normalizeTombstones(obj.deletedBlockIds),
     deletedJournalIds: normalizeTombstones(obj.deletedJournalIds),
     deletedAimIds: normalizeTombstones(obj.deletedAimIds),
+    deletedLedgerIds: normalizeTombstones(obj.deletedLedgerIds),
     appliedChanges: typeof obj.appliedChanges === 'number' ? Math.round(obj.appliedChanges) : 0,
   };
 }
@@ -730,6 +871,7 @@ export interface MergedSyncResult {
   blockPlan: DomainMergeResult<SyncTimeBlockDto>;
   journalPlan: DomainMergeResult<SyncJournalEntryDto>;
   aimPlan: DomainMergeResult<SyncAimDto>;
+  ledgerPlan: DomainMergeResult<SyncLedgerEntryDto>;
   localMutationCount: number;
 }
 
@@ -762,6 +904,12 @@ export function mergeSyncPayloads(
     localPayload.deletedAimIds ?? {},
     remotePayload.deletedAimIds ?? {},
   );
+  const ledgerPlan = mergeSyncDomain(
+    localPayload.ledgerEntries ?? [],
+    remotePayload.ledgerEntries ?? [],
+    localPayload.deletedLedgerIds ?? {},
+    remotePayload.deletedLedgerIds ?? {},
+  );
 
   const localTaskAimById = new Map<string, string | null>(
     localPayload.tasks.map((t) => [t.id, t.aimId ?? null]),
@@ -787,7 +935,9 @@ export function mergeSyncPayloads(
     journalPlan.upsertsFromRemote.length +
     journalPlan.deletesLocally.length +
     aimPlan.upsertsFromRemote.length +
-    aimPlan.deletesLocally.length;
+    aimPlan.deletesLocally.length +
+    ledgerPlan.upsertsFromRemote.length +
+    ledgerPlan.deletesLocally.length;
 
   return {
     mergedPayload: {
@@ -798,16 +948,19 @@ export function mergeSyncPayloads(
       timeBlocks: preservedBlocks,
       journalEntries: journalPlan.mergedItems,
       aims: aimPlan.mergedItems,
+      ledgerEntries: ledgerPlan.mergedItems,
       deletedTaskIds: taskPlan.mergedTombstones,
       deletedBlockIds: blockPlan.mergedTombstones,
       deletedJournalIds: journalPlan.mergedTombstones,
       deletedAimIds: aimPlan.mergedTombstones,
+      deletedLedgerIds: ledgerPlan.mergedTombstones,
       appliedChanges: localMutationCount,
     },
     taskPlan: { ...taskPlan, mergedItems: preservedTasks },
     blockPlan: { ...blockPlan, mergedItems: preservedBlocks },
     journalPlan,
     aimPlan,
+    ledgerPlan,
     localMutationCount,
   };
 }
@@ -821,10 +974,12 @@ export function createEmptySyncPayload(clientDevice = 'CadenceWebHost'): SyncPay
     timeBlocks: [],
     journalEntries: [],
     aims: [],
+    ledgerEntries: [],
     deletedTaskIds: {},
     deletedBlockIds: {},
     deletedJournalIds: {},
     deletedAimIds: {},
+    deletedLedgerIds: {},
     appliedChanges: 0,
   };
 }
@@ -893,13 +1048,14 @@ export interface ComputedSyncDiffResult {
   diffReport: SyncDiffReport;
   journalPlan: DomainMergeResult<SyncJournalEntryDto>;
   aimPlan: DomainMergeResult<SyncAimDto>;
+  ledgerPlan: DomainMergeResult<SyncLedgerEntryDto>;
 }
 
 export function buildSyncDiffReport(
   desktopPayload: SyncPayloadDto,
   mobilePayload: SyncPayloadDto,
 ): ComputedSyncDiffResult {
-  // Journal Entries and Long-Term Aims auto-merge cleanly without blocking task/block review
+  // Journal Entries, Long-Term Aims, and Ledger Entries auto-merge cleanly without blocking task/block review
   const journalPlan = mergeSyncDomain(
     desktopPayload.journalEntries,
     mobilePayload.journalEntries,
@@ -911,6 +1067,12 @@ export function buildSyncDiffReport(
     mobilePayload.aims ?? [],
     desktopPayload.deletedAimIds ?? {},
     mobilePayload.deletedAimIds ?? {},
+  );
+  const ledgerPlan = mergeSyncDomain(
+    desktopPayload.ledgerEntries ?? [],
+    mobilePayload.ledgerEntries ?? [],
+    desktopPayload.deletedLedgerIds ?? {},
+    mobilePayload.deletedLedgerIds ?? {},
   );
 
   const items: SyncDiffItem[] = [];
@@ -1114,6 +1276,8 @@ export function buildSyncDiffReport(
     journalPlan.upsertsFromRemote.length + journalPlan.deletesLocally.length;
   const autoMergedAimCount =
     aimPlan.upsertsFromRemote.length + aimPlan.deletesLocally.length;
+  const autoMergedLedgerCount =
+    ledgerPlan.upsertsFromRemote.length + ledgerPlan.deletesLocally.length;
 
   return {
     diffReport: {
@@ -1121,9 +1285,11 @@ export function buildSyncDiffReport(
       counts,
       autoMergedJournalCount,
       autoMergedAimCount,
+      autoMergedLedgerCount,
     },
     journalPlan,
     aimPlan,
+    ledgerPlan,
   };
 }
 
@@ -1140,7 +1306,10 @@ export function commitMasterChoices(
   decisions: Record<string, SyncMasterChoice>,
   clientDevice = 'CadenceDesktopHost',
 ): CommittedMasterResult {
-  const { diffReport, journalPlan, aimPlan } = buildSyncDiffReport(desktopPayload, mobilePayload);
+  const { diffReport, journalPlan, aimPlan, ledgerPlan } = buildSyncDiffReport(
+    desktopPayload,
+    mobilePayload,
+  );
   const diffByKey = new Map<string, SyncDiffItem>(diffReport.items.map((i) => [i.key, i]));
 
   const now = Date.now();
@@ -1261,15 +1430,18 @@ export function commitMasterChoices(
       timeBlocks: resolvedBlocks,
       journalEntries: journalPlan.mergedItems,
       aims: aimPlan.mergedItems,
+      ledgerEntries: ledgerPlan.mergedItems,
       deletedTaskIds: resolvedDeletedTaskIds,
       deletedBlockIds: resolvedDeletedBlockIds,
       deletedJournalIds: journalPlan.mergedTombstones,
       deletedAimIds: aimPlan.mergedTombstones,
+      deletedLedgerIds: ledgerPlan.mergedTombstones,
       appliedChanges:
         desktopWins +
         mobileWins +
         diffReport.autoMergedJournalCount +
-        diffReport.autoMergedAimCount,
+        diffReport.autoMergedAimCount +
+        (diffReport.autoMergedLedgerCount ?? 0),
     },
     desktopWins,
     mobileWins,

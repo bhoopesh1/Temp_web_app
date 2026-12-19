@@ -20,6 +20,7 @@ import type {
   SyncTaskDto,
   SyncTimeBlockDto,
 } from '../lib/lanSyncProtocol';
+import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
 
 interface SyncMasterReviewWindowProps {
   session: PendingSyncSessionDto | null;
@@ -156,12 +157,14 @@ export function SyncMasterReviewWindow({
   onDismiss,
 }: SyncMasterReviewWindowProps) {
   const [decisions, setDecisions] = useState<Record<string, SyncMasterChoice>>({});
+  const [initialChoices, setInitialChoices] = useState<Record<string, SyncMasterChoice>>({});
   const [kindFilter, setKindFilter] = useState<DiffFilterKind>('all');
   const [domainFilter, setDomainFilter] = useState<DomainFilter>('all');
 
   useEffect(() => {
     if (!session) {
       setDecisions({});
+      setInitialChoices({});
       return;
     }
     const initial: Record<string, SyncMasterChoice> = {};
@@ -169,9 +172,28 @@ export function SyncMasterReviewWindow({
       initial[item.key] = item.suggestedChoice;
     }
     setDecisions(initial);
+    setInitialChoices(initial);
     setKindFilter('all');
     setDomainFilter('all');
   }, [session?.sessionId]);
+
+  const isDirty = useMemo(() => {
+    if (!session) return false;
+    return session.diffReport.items.some(
+      (item) =>
+        (decisions[item.key] ?? item.suggestedChoice) !==
+        (initialChoices[item.key] ?? item.suggestedChoice),
+    );
+  }, [session, decisions, initialChoices]);
+
+  const dismissGuard = useModalDismissGuard({
+    isDirty,
+    onClose: () => {
+      void onDismiss();
+    },
+    enabled: Boolean(session),
+    busy: isCommitting,
+  });
 
   const filteredItems = useMemo(() => {
     if (!session) return [];
@@ -234,6 +256,8 @@ export function SyncMasterReviewWindow({
       role="dialog"
       aria-modal="true"
       aria-label="Sync Master Review Window"
+      onMouseDown={dismissGuard.handleBackdropMouseDown}
+      onClick={dismissGuard.handleBackdropClick}
       className="fixed inset-0 z-[60] bg-[#111318]/60 flex items-center justify-center p-4 md:p-6"
     >
       <div className="w-full max-w-5xl max-h-[92vh] bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl flex flex-col overflow-hidden">
@@ -258,7 +282,7 @@ export function SyncMasterReviewWindow({
           <button
             type="button"
             disabled={isCommitting}
-            onClick={() => void onDismiss()}
+            onClick={dismissGuard.handleRequestClose}
             aria-label="Close sync review window"
             className="w-9 h-9 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] flex items-center justify-center text-[#5E6678] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] shrink-0 cursor-pointer"
           >
@@ -537,7 +561,7 @@ export function SyncMasterReviewWindow({
             <button
               type="button"
               disabled={isCommitting}
-              onClick={() => void onDismiss()}
+              onClick={dismissGuard.handleRequestClose}
               className="px-4 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap shrink-0 cursor-pointer"
             >
               Cancel
@@ -556,6 +580,12 @@ export function SyncMasterReviewWindow({
           </div>
         </footer>
       </div>
+
+      <DiscardConfirmDialog
+        open={dismissGuard.isConfirmOpen}
+        onCancel={dismissGuard.cancelClose}
+        onConfirm={dismissGuard.confirmDiscard}
+      />
     </div>
   );
 }

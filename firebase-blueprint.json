@@ -328,6 +328,58 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "A lending, borrowing, leasing, or renting ledger record for money or items with optional simple/compound interest tracking and 5-stage reminders.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID of the owning Google Sign-In user." },
+        "type": { "type": "string", "enum": ["LEND", "BORROW", "LEASE", "RENT"] },
+        "itemKind": { "type": "string", "enum": ["MONEY", "ITEM"] },
+        "title": { "type": "string", "description": "Item or purpose title (1-140 characters)." },
+        "counterparty": { "type": "string", "description": "Person or organization name (0-100 characters)." },
+        "notes": { "type": "string", "description": "Optional notes (0-1000 characters)." },
+        "principalAmount": { "type": "number", "description": "Principal money or valuation amount (>= 0)." },
+        "currencySymbol": { "type": "string", "description": "Optional per-entry currency symbol override." },
+        "startDateKey": { "type": "string", "description": "Start date in YYYY-MM-DD format." },
+        "dueDateKey": { "type": "string", "description": "Deadline / due date in YYYY-MM-DD format." },
+        "dueTimeMinutes": { "type": "integer", "description": "Optional due time in minutes of day (0-1439); defaults to 11:59 PM when omitted." },
+        "dueAtMillis": { "type": "integer", "description": "Computed UTC epoch milliseconds for the deadline." },
+        "returnedDateKey": { "type": "string", "description": "Date returned in YYYY-MM-DD format when status is RETURNED." },
+        "status": { "type": "string", "enum": ["ACTIVE", "RETURNED"] },
+        "paymentCycle": { "type": "string", "enum": ["ONE_TIME", "MONTHLY", "YEARLY"] },
+        "interestEnabled": { "type": "boolean" },
+        "interestType": { "type": "string", "enum": ["SIMPLE", "COMPOUND"] },
+        "interestRatePercent": { "type": "number" },
+        "interestRatePeriod": { "type": "string", "enum": ["MONTHLY", "YEARLY"] },
+        "compoundFrequency": { "type": "string", "enum": ["MONTHLY", "YEARLY"] },
+        "reminderEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "type",
+        "itemKind",
+        "title",
+        "counterparty",
+        "notes",
+        "principalAmount",
+        "startDateKey",
+        "dueDateKey",
+        "dueAtMillis",
+        "status",
+        "paymentCycle",
+        "interestEnabled",
+        "interestType",
+        "interestRatePercent",
+        "interestRatePeriod",
+        "compoundFrequency",
+        "reminderEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -354,6 +406,12 @@
         "$ref": "#/entities/Aim"
       },
       "description": "User-scoped long-term aims subcollection isolated to the owning Google Sign-In UID."
+    },
+    "/users/{userId}/ledgerEntries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/LedgerEntry"
+      },
+      "description": "User-scoped lending, borrowing, leasing, and renting ledger entries isolated to the owning Google Sign-In UID."
     }
   }
 }

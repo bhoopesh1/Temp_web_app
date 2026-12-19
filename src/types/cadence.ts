@@ -112,11 +112,48 @@ export interface JournalEntryItem {
   localUpdatedAtMillis?: number;
 }
 
+export type LedgerEntryType = 'LEND' | 'BORROW' | 'LEASE' | 'RENT';
+export type LedgerItemKind = 'MONEY' | 'ITEM';
+export type LedgerStatus = 'ACTIVE' | 'RETURNED';
+export type LedgerPaymentCycle = 'ONE_TIME' | 'MONTHLY' | 'YEARLY';
+export type LedgerInterestType = 'SIMPLE' | 'COMPOUND';
+export type LedgerInterestPeriod = 'MONTHLY' | 'YEARLY';
+
+export interface LedgerEntryItem {
+  id: string;
+  userId: string;
+  type: LedgerEntryType;
+  itemKind: LedgerItemKind;
+  title: string;
+  counterparty: string;
+  notes: string;
+  principalAmount: number;
+  currencySymbol?: string | null;
+  startDateKey: string;
+  dueDateKey: string;
+  dueTimeMinutes?: number | null;
+  dueAtMillis: number;
+  returnedDateKey?: string | null;
+  status: LedgerStatus;
+  paymentCycle: LedgerPaymentCycle;
+  interestEnabled: boolean;
+  interestType: LedgerInterestType;
+  interestRatePercent: number;
+  interestRatePeriod: LedgerInterestPeriod;
+  compoundFrequency: LedgerInterestPeriod;
+  reminderEnabled: boolean;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+  localCreatedAtMillis?: number;
+  localUpdatedAtMillis?: number;
+}
+
 export interface TombstoneMapSnapshot {
   deletedTasks: Record<string, number>;
   deletedBlocks: Record<string, number>;
   deletedJournalEntries: Record<string, number>;
   deletedAims?: Record<string, number>;
+  deletedLedgerIds?: Record<string, number>;
 }
 
 export interface CadencePreferences {
@@ -139,6 +176,7 @@ export interface CadencePreferences {
   timeBlockDayEndMinute: number;
   wifiPhoneUrl: string;
   wifiAutoSync: boolean;
+  defaultCurrencySymbol: string;
 }
 
 export const DEFAULT_CADENCE_PREFERENCES: CadencePreferences = {
@@ -161,6 +199,7 @@ export const DEFAULT_CADENCE_PREFERENCES: CadencePreferences = {
   timeBlockDayEndMinute: 1440,
   wifiPhoneUrl: '',
   wifiAutoSync: true,
+  defaultCurrencySymbol: '',
 };
 
 export const PRESET_CATEGORIES = ['Work', 'Personal', 'Health', 'Errands', 'Focus'] as const;
@@ -248,4 +287,8 @@ export const CADENCE_LIMITS = {
   TAG_LEN_MAX: 24,
   DURATION_MIN: 5,
   DURATION_MAX: 2880,
+  LEDGER_COUNTERPARTY_MAX: 100,
+  LEDGER_CURRENCY_MAX: 8,
+  LEDGER_AMOUNT_MAX: 1_000_000_000_000,
+  LEDGER_RATE_MAX: 1000,
 } as const;

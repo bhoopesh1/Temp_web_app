@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -42,6 +42,7 @@ import {
   type TaskPriority,
   type TimeBlockItem,
 } from '../types/cadence';
+import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
 
 interface AimsViewProps {
   aims: AimItem[];
@@ -134,16 +135,55 @@ export function AimsView({
   const [formMilestones, setFormMilestones] = useState<SubtaskItem[]>([]);
   const [newModalMilestone, setNewModalMilestone] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [initialAimSnapshot, setInitialAimSnapshot] = useState('');
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && editorOpen) {
-        setEditorOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editorOpen]);
+  const buildAimSnapshot = (vals: {
+    title: string;
+    description: string;
+    category: string;
+    priority: TaskPriority;
+    horizon: AimHorizon;
+    horizonYears: number;
+    targetDate: string;
+    status: AimStatus;
+    milestones: SubtaskItem[];
+    newMilestone: string;
+  }) => JSON.stringify(vals);
+
+  const currentAimSnapshot = useMemo(
+    () =>
+      buildAimSnapshot({
+        title: formTitle,
+        description: formDescription,
+        category: formCategory,
+        priority: formPriority,
+        horizon: formHorizon,
+        horizonYears: formHorizonYears,
+        targetDate: formTargetDate,
+        status: formStatus,
+        milestones: formMilestones,
+        newMilestone: newModalMilestone,
+      }),
+    [
+      formTitle,
+      formDescription,
+      formCategory,
+      formPriority,
+      formHorizon,
+      formHorizonYears,
+      formTargetDate,
+      formStatus,
+      formMilestones,
+      newModalMilestone,
+    ],
+  );
+
+  const aimDismissGuard = useModalDismissGuard({
+    isDirty: editorOpen && currentAimSnapshot !== initialAimSnapshot,
+    onClose: () => setEditorOpen(false),
+    enabled: editorOpen,
+    busy: isSaving,
+  });
 
   const progressByAimId = useMemo(() => {
     const map: Record<string, AimProgressMetrics> = {};
@@ -276,32 +316,66 @@ export function AimsView({
   );
 
   function openCreateModal(defaultCategory?: string) {
+    const category = defaultCategory || selectedCategory || 'Career';
+    const horizon: AimHorizon = selectedHorizon !== 'ALL' ? selectedHorizon : '3M';
+    const horizonYears = maxFilterYears ?? 5;
     setEditingAim(null);
     setFormTitle('');
     setFormDescription('');
-    setFormCategory(defaultCategory || selectedCategory || 'Career');
+    setFormCategory(category);
     setFormPriority('HIGH');
-    setFormHorizon(selectedHorizon !== 'ALL' ? selectedHorizon : '3M');
-    setFormHorizonYears(maxFilterYears ?? 5);
+    setFormHorizon(horizon);
+    setFormHorizonYears(horizonYears);
     setFormTargetDate('');
     setFormStatus('ACTIVE');
     setFormMilestones([]);
     setNewModalMilestone('');
+    setInitialAimSnapshot(
+      buildAimSnapshot({
+        title: '',
+        description: '',
+        category,
+        priority: 'HIGH',
+        horizon,
+        horizonYears,
+        targetDate: '',
+        status: 'ACTIVE',
+        milestones: [],
+        newMilestone: '',
+      }),
+    );
     setEditorOpen(true);
   }
 
   function openEditModal(aim: AimItem) {
+    const horizonYears = normalizeAimHorizonYears('YEARS', aim.horizonYears) ?? 5;
+    const targetDate = aim.targetDateKey ?? '';
+    const milestones = [...(aim.milestones ?? [])];
     setEditingAim(aim);
     setFormTitle(aim.title);
     setFormDescription(aim.description);
     setFormCategory(aim.category);
     setFormPriority(aim.priority);
     setFormHorizon(aim.horizon);
-    setFormHorizonYears(normalizeAimHorizonYears('YEARS', aim.horizonYears) ?? 5);
-    setFormTargetDate(aim.targetDateKey ?? '');
+    setFormHorizonYears(horizonYears);
+    setFormTargetDate(targetDate);
     setFormStatus(aim.status);
-    setFormMilestones([...(aim.milestones ?? [])]);
+    setFormMilestones(milestones);
     setNewModalMilestone('');
+    setInitialAimSnapshot(
+      buildAimSnapshot({
+        title: aim.title,
+        description: aim.description,
+        category: aim.category,
+        priority: aim.priority,
+        horizon: aim.horizon,
+        horizonYears,
+        targetDate,
+        status: aim.status,
+        milestones,
+        newMilestone: '',
+      }),
+    );
     setEditorOpen(true);
   }
 
@@ -1147,6 +1221,8 @@ export function AimsView({
           role="dialog"
           aria-modal="true"
           aria-label={editingAim ? 'Edit Aim' : 'Create Aim'}
+          onMouseDown={aimDismissGuard.handleBackdropMouseDown}
+          onClick={aimDismissGuard.handleBackdropClick}
           className="fixed inset-0 z-50 bg-[#1A1D24]/40 flex items-center justify-center p-4"
         >
           <div className="w-full max-w-lg bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
@@ -1159,7 +1235,7 @@ export function AimsView({
               </div>
               <button
                 type="button"
-                onClick={() => setEditorOpen(false)}
+                onClick={aimDismissGuard.handleRequestClose}
                 aria-label="Close aim editor"
                 className="w-8 h-8 rounded-lg flex items-center justify-center text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
               >
@@ -1478,7 +1554,7 @@ export function AimsView({
               <div className="pt-2 flex items-center justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setEditorOpen(false)}
+                  onClick={aimDismissGuard.handleRequestClose}
                   className="px-4 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
                 >
                   Cancel
@@ -1493,6 +1569,12 @@ export function AimsView({
               </div>
             </form>
           </div>
+
+          <DiscardConfirmDialog
+            open={aimDismissGuard.isConfirmOpen}
+            onCancel={aimDismissGuard.cancelClose}
+            onConfirm={aimDismissGuard.confirmDiscard}
+          />
         </div>
       )}
     </div>

@@ -2,6 +2,7 @@ import type {
   AimItem,
   DesktopStorageMode,
   JournalEntryItem,
+  LedgerEntryItem,
   TaskItem,
   TimeBlockItem,
   TombstoneMapSnapshot,
@@ -11,6 +12,7 @@ import {
   SYNC_PROTOCOL_VERSION,
   type SyncAimDto,
   type SyncJournalEntryDto,
+  type SyncLedgerEntryDto,
   type SyncPayloadDto,
   type SyncTaskDto,
   type SyncTimeBlockDto,
@@ -27,6 +29,7 @@ export interface LocalWorkspaceData {
   timeBlocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
   aims: AimItem[];
+  ledgerEntries: LedgerEntryItem[];
 }
 
 export interface LastKnownUserMeta {
@@ -104,16 +107,17 @@ export function saveLastKnownUser(meta: LastKnownUserMeta | null) {
 export function loadLocalWorkspaceData(): LocalWorkspaceData {
   try {
     const raw = localStorage.getItem(LOCAL_DATA_KEY);
-    if (!raw) return { tasks: [], timeBlocks: [], journalEntries: [], aims: [] };
+    if (!raw) return { tasks: [], timeBlocks: [], journalEntries: [], aims: [], ledgerEntries: [] };
     const parsed = JSON.parse(raw) as Partial<LocalWorkspaceData>;
     return {
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
       timeBlocks: Array.isArray(parsed.timeBlocks) ? parsed.timeBlocks : [],
       journalEntries: Array.isArray(parsed.journalEntries) ? parsed.journalEntries : [],
       aims: Array.isArray(parsed.aims) ? parsed.aims : [],
+      ledgerEntries: Array.isArray(parsed.ledgerEntries) ? parsed.ledgerEntries : [],
     };
   } catch {
-    return { tasks: [], timeBlocks: [], journalEntries: [], aims: [] };
+    return { tasks: [], timeBlocks: [], journalEntries: [], aims: [], ledgerEntries: [] };
   }
 }
 
@@ -143,9 +147,10 @@ export function saveCloudWarmCache(
   journalEntries: JournalEntryItem[],
   tombstones: TombstoneMapSnapshot,
   aims: AimItem[] = [],
+  ledgerEntries: LedgerEntryItem[] = [],
 ) {
   try {
-    const dto = toSyncPayload(tasks, blocks, journalEntries, tombstones, aims);
+    const dto = toSyncPayload(tasks, blocks, journalEntries, tombstones, aims, ledgerEntries);
     localStorage.setItem(`${CLOUD_CACHE_KEY_PREFIX}${uid}`, JSON.stringify(dto));
   } catch {
     // Ignore storage quota errors
@@ -161,6 +166,7 @@ export function loadTombstones(scopeKey: string): TombstoneMapSnapshot {
         deletedBlocks: {},
         deletedJournalEntries: {},
         deletedAims: {},
+        deletedLedgerIds: {},
       };
     }
     const parsed = JSON.parse(raw) as Partial<TombstoneMapSnapshot>;
@@ -169,6 +175,7 @@ export function loadTombstones(scopeKey: string): TombstoneMapSnapshot {
       deletedBlocks: parsed.deletedBlocks ?? {},
       deletedJournalEntries: parsed.deletedJournalEntries ?? {},
       deletedAims: parsed.deletedAims ?? {},
+      deletedLedgerIds: parsed.deletedLedgerIds ?? {},
     };
   } catch {
     return {
@@ -176,6 +183,7 @@ export function loadTombstones(scopeKey: string): TombstoneMapSnapshot {
       deletedBlocks: {},
       deletedJournalEntries: {},
       deletedAims: {},
+      deletedLedgerIds: {},
     };
   }
 }
@@ -255,6 +263,7 @@ export function toSyncPayload(
   journalEntries: JournalEntryItem[],
   tombstones: TombstoneMapSnapshot,
   aims: AimItem[] = [],
+  ledgerEntries: LedgerEntryItem[] = [],
 ): SyncPayloadDto {
   const now = Date.now();
   const syncTasks: SyncTaskDto[] = tasks.map((t) => {
@@ -355,6 +364,36 @@ export function toSyncPayload(
     };
   });
 
+  const syncLedger: SyncLedgerEntryDto[] = ledgerEntries.map((l) => {
+    const createdAtMillis = l.createdAt?.toDate().getTime() ?? l.localCreatedAtMillis ?? now;
+    const updatedAtMillis = l.updatedAt?.toDate().getTime() ?? l.localUpdatedAtMillis ?? createdAtMillis;
+    return {
+      id: l.id,
+      type: l.type,
+      itemKind: l.itemKind,
+      title: l.title,
+      counterparty: l.counterparty,
+      notes: l.notes,
+      principalAmount: l.principalAmount,
+      currencySymbol: l.currencySymbol ?? null,
+      startDateKey: l.startDateKey,
+      dueDateKey: l.dueDateKey,
+      dueTimeMinutes: l.dueTimeMinutes ?? null,
+      dueAtMillis: l.dueAtMillis,
+      returnedDateKey: l.returnedDateKey ?? null,
+      status: l.status,
+      paymentCycle: l.paymentCycle,
+      interestEnabled: Boolean(l.interestEnabled),
+      interestType: l.interestType,
+      interestRatePercent: l.interestRatePercent,
+      interestRatePeriod: l.interestRatePeriod,
+      compoundFrequency: l.compoundFrequency,
+      reminderEnabled: Boolean(l.reminderEnabled),
+      createdAtMillis,
+      updatedAtMillis,
+    };
+  });
+
   return {
     protocolVersion: SYNC_PROTOCOL_VERSION,
     clientDevice: 'CadenceWebHost',
@@ -363,10 +402,12 @@ export function toSyncPayload(
     timeBlocks: syncBlocks,
     journalEntries: syncJournal,
     aims: syncAims,
+    ledgerEntries: syncLedger,
     deletedTaskIds: tombstones.deletedTasks,
     deletedBlockIds: tombstones.deletedBlocks,
     deletedJournalIds: tombstones.deletedJournalEntries,
     deletedAimIds: tombstones.deletedAims ?? {},
+    deletedLedgerIds: tombstones.deletedLedgerIds ?? {},
     appliedChanges: 0,
   };
 }
@@ -454,6 +495,34 @@ export function fromSyncPayload(payload: SyncPayloadDto, userId = 'guest'): Loca
       updatedAt: null,
       localCreatedAtMillis: a.createdAtMillis,
       localUpdatedAtMillis: a.updatedAtMillis,
+    })),
+    ledgerEntries: (payload.ledgerEntries ?? []).map((l) => ({
+      id: l.id,
+      userId,
+      type: l.type,
+      itemKind: l.itemKind,
+      title: l.title,
+      counterparty: l.counterparty,
+      notes: l.notes,
+      principalAmount: l.principalAmount,
+      currencySymbol: l.currencySymbol ?? null,
+      startDateKey: l.startDateKey,
+      dueDateKey: l.dueDateKey,
+      dueTimeMinutes: l.dueTimeMinutes ?? null,
+      dueAtMillis: l.dueAtMillis,
+      returnedDateKey: l.returnedDateKey ?? null,
+      status: l.status,
+      paymentCycle: l.paymentCycle,
+      interestEnabled: Boolean(l.interestEnabled),
+      interestType: l.interestType,
+      interestRatePercent: l.interestRatePercent,
+      interestRatePeriod: l.interestRatePeriod,
+      compoundFrequency: l.compoundFrequency,
+      reminderEnabled: Boolean(l.reminderEnabled),
+      createdAt: null,
+      updatedAt: null,
+      localCreatedAtMillis: l.createdAtMillis,
+      localUpdatedAtMillis: l.updatedAtMillis,
     })),
   };
 }

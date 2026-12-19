@@ -17,20 +17,27 @@ import {
   Sun,
   Upload,
   User,
+  Wallet,
   Wifi,
 } from 'lucide-react';
 import { firebaseConfig } from '../lib/firebase';
-import { formatDurationShort, formatMinuteOfDay } from '../lib/cadenceLogic';
+import {
+  formatDurationShort,
+  formatLedgerAmount,
+  formatMinuteOfDay,
+} from '../lib/cadenceLogic';
 import { isFileSystemAccessSupported } from '../lib/localWorkspaceStore';
 import type { LanHostStatusDto } from '../lib/lanSyncProtocol';
-import type {
-  AimItem,
-  CadencePreferences,
-  DesktopStorageMode,
-  IntervalNotificationMode,
-  JournalEntryItem,
-  TaskItem,
-  TimeBlockItem,
+import {
+  CADENCE_LIMITS,
+  type AimItem,
+  type CadencePreferences,
+  type DesktopStorageMode,
+  type IntervalNotificationMode,
+  type JournalEntryItem,
+  type LedgerEntryItem,
+  type TaskItem,
+  type TimeBlockItem,
 } from '../types/cadence';
 
 interface SettingsViewProps {
@@ -54,6 +61,7 @@ interface SettingsViewProps {
   blocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
   aims?: AimItem[];
+  ledgerEntries?: LedgerEntryItem[];
   onImportTasks: (rawTasks: Array<Partial<TaskItem> & { title?: string }>) => Promise<number>;
   onNotifyBanner: (message: string) => void;
   onSignOut: () => void;
@@ -63,6 +71,7 @@ type SettingsSegmentId =
   | 'storage'
   | 'wifi'
   | 'blocks'
+  | 'ledger'
   | 'notifications'
   | 'appearance'
   | 'backup'
@@ -89,6 +98,7 @@ export function SettingsView({
   blocks,
   journalEntries,
   aims = [],
+  ledgerEntries = [],
   onImportTasks,
   onNotifyBanner,
   onSignOut,
@@ -104,6 +114,7 @@ export function SettingsView({
     storage: false,
     wifi: false,
     blocks: false,
+    ledger: false,
     notifications: false,
     appearance: false,
     backup: false,
@@ -215,6 +226,28 @@ export function SettingsView({
         status: a.status,
         achievedAtMillis: a.achievedAtMillis ?? null,
         milestones: a.milestones ?? [],
+      })),
+      ledgerEntries: ledgerEntries.map((l) => ({
+        type: l.type,
+        itemKind: l.itemKind,
+        title: l.title,
+        counterparty: l.counterparty,
+        notes: l.notes,
+        principalAmount: l.principalAmount,
+        currencySymbol: l.currencySymbol ?? null,
+        startDateKey: l.startDateKey,
+        dueDateKey: l.dueDateKey,
+        dueTimeMinutes: l.dueTimeMinutes ?? null,
+        dueAtMillis: l.dueAtMillis,
+        returnedDateKey: l.returnedDateKey ?? null,
+        status: l.status,
+        paymentCycle: l.paymentCycle,
+        interestEnabled: Boolean(l.interestEnabled),
+        interestType: l.interestType,
+        interestRatePercent: l.interestRatePercent,
+        interestRatePeriod: l.interestRatePeriod,
+        compoundFrequency: l.compoundFrequency,
+        reminderEnabled: Boolean(l.reminderEnabled),
       })),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -529,6 +562,73 @@ export function SettingsView({
             >
               Customize in Blocks
             </button>
+          </div>
+        ),
+      })}
+
+      {/* 3b. Lending & Currency */}
+      {renderSegmentCard({
+        id: 'ledger',
+        icon: <Wallet className="w-5 h-5" />,
+        iconBgClass:
+          'bg-[#FEF3C7] dark:bg-[#4B3309] text-[#D97706] dark:text-[#FBBF24]',
+        title: 'Lending & Currency',
+        subtitle: 'Default currency symbol for lending, borrowing, leasing, and rentals',
+        summary: preferences.defaultCurrencySymbol.trim()
+          ? `Symbol: ${preferences.defaultCurrencySymbol.trim()}`
+          : 'Plain numbers',
+        summaryToneClass: 'font-mono text-[#5E6678] dark:text-[#A2ABB9]',
+        children: (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+              <label className="space-y-1.5 block">
+                <span className="text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                  Default Currency Symbol
+                </span>
+                <input
+                  type="text"
+                  maxLength={CADENCE_LIMITS.LEDGER_CURRENCY_MAX}
+                  value={preferences.defaultCurrencySymbol}
+                  onChange={(e) =>
+                    onUpdatePreferences({ defaultCurrencySymbol: e.target.value })
+                  }
+                  placeholder="Blank = plain numbers (e.g. $, ₹, €)"
+                  className="w-full px-3 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-sm font-mono text-[#1A1D24] dark:text-[#F2F4F8] focus:outline-none focus:border-[#4772FA]"
+                />
+              </label>
+
+              <div className="px-3.5 py-2 rounded-xl border border-[#E7ECF3] dark:border-[#272C38] bg-[#F6F7FB] dark:bg-[#181B22] flex items-center justify-between text-xs">
+                <span className="text-[#5E6678] dark:text-[#A2ABB9]">Preview</span>
+                <span className="font-mono tabular-nums font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                  {formatLedgerAmount(1250.5, preferences.defaultCurrencySymbol)}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {['', '$', '₹', '€', '£', '¥'].map((sym) => {
+                const active = preferences.defaultCurrencySymbol === sym;
+                return (
+                  <button
+                    key={sym || 'plain'}
+                    type="button"
+                    onClick={() => onUpdatePreferences({ defaultCurrencySymbol: sym })}
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-mono transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E326E] text-[#153494] dark:text-[#DCE6FF]'
+                        : 'border-[#D5DCE6] dark:border-[#343A48] text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
+                    }`}
+                  >
+                    {sym || 'Plain'}
+                  </button>
+                );
+              })}
+            </div>
+
+            <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+              Leave blank to show plain numbers. You can also override the currency symbol on
+              individual ledger entries.
+            </p>
           </div>
         ),
       })}
@@ -877,8 +977,9 @@ export function SettingsView({
                     Backup &amp; Task Import (JSON)
                   </p>
                   <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                    Export all {aims.length} aims, {tasks.length} tasks, {blocks.length} blocks, and{' '}
-                    {journalEntries.length} journal entries, or import tasks JSON.
+                    Export all {aims.length} aims, {tasks.length} tasks, {blocks.length} blocks,{' '}
+                    {journalEntries.length} journal entries, and {ledgerEntries.length} ledger
+                    entries, or import tasks JSON.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">

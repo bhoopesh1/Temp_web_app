@@ -25,17 +25,32 @@ import {
   JOURNAL_MOOD_META,
   type JournalEntryItem,
   type JournalMood,
+  type LedgerEntryItem,
 } from '../types/cadence';
-import type { JournalEntryInput } from '../lib/cadenceFirestore';
+import type { JournalEntryInput, LedgerEntryInput } from '../lib/cadenceFirestore';
+import { LendingRentalsSection } from './LendingRentalsSection';
+import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
+
+export type JournalSection = 'reflections' | 'ledger';
 
 interface JournalViewProps {
   entries: JournalEntryItem[];
+  ledgerEntries: LedgerEntryItem[];
+  defaultCurrencySymbol: string;
   prefillDayKey: string | null;
   onClearPrefillDayKey: () => void;
+  externalSection: JournalSection | null;
+  onClearExternalSection: () => void;
+  externalOpenLedgerEntryId: string | null;
+  onClearExternalOpenLedgerEntryId: () => void;
   onCreateEntry: (input: JournalEntryInput) => Promise<void>;
   onUpdateEntry: (entryId: string, input: JournalEntryInput) => Promise<void>;
   onTogglePin: (entry: JournalEntryItem) => void;
   onDeleteEntry: (entry: JournalEntryItem) => void;
+  onCreateLedgerEntry: (input: LedgerEntryInput) => Promise<void>;
+  onUpdateLedgerEntry: (entryId: string, input: LedgerEntryInput) => Promise<void>;
+  onMarkLedgerReturned: (entry: LedgerEntryItem, returnedDateKey: string | null) => Promise<void>;
+  onDeleteLedgerEntry: (entry: LedgerEntryItem) => void;
 }
 
 const ALL_MOODS: JournalMood[] = [
@@ -49,14 +64,25 @@ const ALL_MOODS: JournalMood[] = [
 
 export function JournalView({
   entries,
+  ledgerEntries,
+  defaultCurrencySymbol,
   prefillDayKey,
   onClearPrefillDayKey,
+  externalSection,
+  onClearExternalSection,
+  externalOpenLedgerEntryId,
+  onClearExternalOpenLedgerEntryId,
   onCreateEntry,
   onUpdateEntry,
   onTogglePin,
   onDeleteEntry,
+  onCreateLedgerEntry,
+  onUpdateLedgerEntry,
+  onMarkLedgerReturned,
+  onDeleteLedgerEntry,
 }: JournalViewProps) {
   const todayKey = getTodayDayKey();
+  const [section, setSection] = useState<JournalSection>('reflections');
   const [selectedMood, setSelectedMood] = useState<JournalMood | null>(null);
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -77,9 +103,62 @@ export function JournalView({
   const [formTagInput, setFormTagInput] = useState('');
   const [formPinned, setFormPinned] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [initialModalSnapshot, setInitialModalSnapshot] = useState('');
+
+  const buildJournalSnapshot = (vals: {
+    dayKey: string;
+    title: string;
+    mood: JournalMood;
+    energy: number;
+    gratitude: string;
+    promptQ: string;
+    promptA: string;
+    content: string;
+    tags: string[];
+    tagInput: string;
+    pinned: boolean;
+  }) => JSON.stringify(vals);
+
+  const currentJournalSnapshot = useMemo(
+    () =>
+      buildJournalSnapshot({
+        dayKey: formDayKey,
+        title: formTitle,
+        mood: formMood,
+        energy: formEnergy,
+        gratitude: formGratitude,
+        promptQ: formPromptQ,
+        promptA: formPromptA,
+        content: formContent,
+        tags: formTags,
+        tagInput: formTagInput,
+        pinned: formPinned,
+      }),
+    [
+      formDayKey,
+      formTitle,
+      formMood,
+      formEnergy,
+      formGratitude,
+      formPromptQ,
+      formPromptA,
+      formContent,
+      formTags,
+      formTagInput,
+      formPinned,
+    ],
+  );
+
+  const journalDismissGuard = useModalDismissGuard({
+    isDirty: modalOpen && currentJournalSnapshot !== initialModalSnapshot,
+    onClose: () => setModalOpen(false),
+    enabled: modalOpen,
+    busy: isSaving,
+  });
 
   useEffect(() => {
     if (!prefillDayKey) return;
+    setSection('reflections');
     setEditingEntry(null);
     setFormDayKey(prefillDayKey);
     setFormTitle('');
@@ -92,9 +171,30 @@ export function JournalView({
     setFormTags([]);
     setFormTagInput('');
     setFormPinned(false);
+    setInitialModalSnapshot(
+      buildJournalSnapshot({
+        dayKey: prefillDayKey,
+        title: '',
+        mood: 'CALM',
+        energy: 4,
+        gratitude: '',
+        promptQ: GUIDED_PROMPTS[0],
+        promptA: '',
+        content: '',
+        tags: [],
+        tagInput: '',
+        pinned: false,
+      }),
+    );
     setModalOpen(true);
     onClearPrefillDayKey();
   }, [prefillDayKey, onClearPrefillDayKey]);
+
+  useEffect(() => {
+    if (!externalSection) return;
+    setSection(externalSection);
+    onClearExternalSection();
+  }, [externalSection, onClearExternalSection]);
 
   const metrics = useMemo(() => computeJournalMetrics(entries, todayKey), [entries, todayKey]);
 
@@ -163,22 +263,53 @@ export function JournalView({
     setFormTags([]);
     setFormTagInput('');
     setFormPinned(false);
+    setInitialModalSnapshot(
+      buildJournalSnapshot({
+        dayKey: todayKey,
+        title: '',
+        mood: 'CALM',
+        energy: 4,
+        gratitude: '',
+        promptQ: GUIDED_PROMPTS[0],
+        promptA: '',
+        content: '',
+        tags: [],
+        tagInput: '',
+        pinned: false,
+      }),
+    );
     setModalOpen(true);
   }
 
   function openEditEntry(entry: JournalEntryItem) {
+    const promptQ = entry.promptQuestion || GUIDED_PROMPTS[0];
     setEditingEntry(entry);
     setFormDayKey(entry.dayKey);
     setFormTitle(entry.title);
     setFormMood(entry.mood);
     setFormEnergy(entry.energyLevel);
     setFormGratitude(entry.gratitude);
-    setFormPromptQ(entry.promptQuestion || GUIDED_PROMPTS[0]);
+    setFormPromptQ(promptQ);
     setFormPromptA(entry.promptAnswer);
     setFormContent(entry.content);
     setFormTags(entry.tags);
     setFormTagInput('');
     setFormPinned(entry.pinned);
+    setInitialModalSnapshot(
+      buildJournalSnapshot({
+        dayKey: entry.dayKey,
+        title: entry.title,
+        mood: entry.mood,
+        energy: entry.energyLevel,
+        gratitude: entry.gratitude,
+        promptQ,
+        promptA: entry.promptAnswer,
+        content: entry.content,
+        tags: entry.tags,
+        tagInput: '',
+        pinned: entry.pinned,
+      }),
+    );
     setModalOpen(true);
   }
 
@@ -229,8 +360,47 @@ export function JournalView({
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
-      {/* Metrics Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Top Section Switcher */}
+      <div className="inline-flex items-center gap-1 p-1 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029]">
+        <button
+          type="button"
+          onClick={() => setSection('reflections')}
+          className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+            section === 'reflections'
+              ? 'bg-[#4772FA] text-white'
+              : 'text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
+          }`}
+        >
+          Reflections ({entries.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('ledger')}
+          className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+            section === 'ledger'
+              ? 'bg-[#4772FA] text-white'
+              : 'text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
+          }`}
+        >
+          Lending &amp; Rentals ({ledgerEntries.length})
+        </button>
+      </div>
+
+      {section === 'ledger' ? (
+        <LendingRentalsSection
+          entries={ledgerEntries}
+          defaultCurrencySymbol={defaultCurrencySymbol}
+          externalOpenEntryId={externalOpenLedgerEntryId}
+          onClearExternalOpenEntryId={onClearExternalOpenLedgerEntryId}
+          onCreateEntry={onCreateLedgerEntry}
+          onUpdateEntry={onUpdateLedgerEntry}
+          onMarkReturned={onMarkLedgerReturned}
+          onDeleteEntry={onDeleteLedgerEntry}
+        />
+      ) : (
+        <>
+          {/* Metrics Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-4">
           <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">Current Streak</p>
           <p className="mt-1 font-display text-2xl font-bold tabular-nums text-[#1A1D24] dark:text-[#F2F4F8] inline-flex items-center gap-1.5">
@@ -600,6 +770,8 @@ export function JournalView({
           role="dialog"
           aria-modal="true"
           aria-label={editingEntry ? 'Edit Journal Entry' : 'New Journal Entry'}
+          onMouseDown={journalDismissGuard.handleBackdropMouseDown}
+          onClick={journalDismissGuard.handleBackdropClick}
           className="fixed inset-0 z-50 bg-[#1A1D24]/35 flex items-center justify-center p-4"
         >
           <div className="w-full max-w-2xl bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-5 max-h-[92vh] overflow-y-auto">
@@ -609,7 +781,8 @@ export function JournalView({
               </h2>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={journalDismissGuard.handleRequestClose}
+                aria-label="Close journal editor"
                 className="w-8 h-8 rounded-lg flex items-center justify-center text-[#5E6678] hover:bg-[#F6F7FB] dark:hover:bg-[#232732] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -806,7 +979,7 @@ export function JournalView({
               <div className="pt-2 flex items-center justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={journalDismissGuard.handleRequestClose}
                   className="px-4 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
                 >
                   Cancel
@@ -821,7 +994,15 @@ export function JournalView({
               </div>
             </form>
           </div>
+
+          <DiscardConfirmDialog
+            open={journalDismissGuard.isConfirmOpen}
+            onCancel={journalDismissGuard.cancelClose}
+            onConfirm={journalDismissGuard.confirmDiscard}
+          />
         </div>
+      )}
+        </>
       )}
     </div>
   );

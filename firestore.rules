@@ -442,5 +442,146 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId) && isValidId(aimId);
     }
+
+    function isValidLedgerEntry(data, userId) {
+      return data.keys().hasAll([
+               'userId',
+               'type',
+               'itemKind',
+               'title',
+               'counterparty',
+               'notes',
+               'principalAmount',
+               'startDateKey',
+               'dueDateKey',
+               'dueAtMillis',
+               'status',
+               'paymentCycle',
+               'interestEnabled',
+               'interestType',
+               'interestRatePercent',
+               'interestRatePeriod',
+               'compoundFrequency',
+               'reminderEnabled',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId',
+               'type',
+               'itemKind',
+               'title',
+               'counterparty',
+               'notes',
+               'principalAmount',
+               'currencySymbol',
+               'startDateKey',
+               'dueDateKey',
+               'dueTimeMinutes',
+               'dueAtMillis',
+               'returnedDateKey',
+               'status',
+               'paymentCycle',
+               'interestEnabled',
+               'interestType',
+               'interestRatePercent',
+               'interestRatePeriod',
+               'compoundFrequency',
+               'reminderEnabled',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.type is string &&
+             data.type in ['LEND', 'BORROW', 'LEASE', 'RENT'] &&
+             data.itemKind is string &&
+             data.itemKind in ['MONEY', 'ITEM'] &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 140 &&
+             data.counterparty is string &&
+             data.counterparty.size() <= 100 &&
+             data.notes is string &&
+             data.notes.size() <= 1000 &&
+             data.principalAmount is number &&
+             data.principalAmount >= 0 &&
+             data.principalAmount <= 1000000000000 &&
+             (!('currencySymbol' in data) || data.currencySymbol == null || (data.currencySymbol is string && data.currencySymbol.size() <= 8)) &&
+             data.startDateKey is string &&
+             data.startDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.dueDateKey is string &&
+             data.dueDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             (!('dueTimeMinutes' in data) || data.dueTimeMinutes == null || (data.dueTimeMinutes is int && data.dueTimeMinutes >= 0 && data.dueTimeMinutes <= 1439)) &&
+             data.dueAtMillis is int &&
+             data.dueAtMillis >= 0 &&
+             (!('returnedDateKey' in data) || data.returnedDateKey == null || (data.returnedDateKey is string && data.returnedDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))) &&
+             data.status is string &&
+             data.status in ['ACTIVE', 'RETURNED'] &&
+             data.paymentCycle is string &&
+             data.paymentCycle in ['ONE_TIME', 'MONTHLY', 'YEARLY'] &&
+             data.interestEnabled is bool &&
+             data.interestType is string &&
+             data.interestType in ['SIMPLE', 'COMPOUND'] &&
+             data.interestRatePercent is number &&
+             data.interestRatePercent >= 0 &&
+             data.interestRatePercent <= 1000 &&
+             data.interestRatePeriod is string &&
+             data.interestRatePeriod in ['MONTHLY', 'YEARLY'] &&
+             data.compoundFrequency is string &&
+             data.compoundFrequency in ['MONTHLY', 'YEARLY'] &&
+             data.reminderEnabled is bool &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/ledgerEntries/{entryId} {
+      allow get: if isOwner(userId) && isValidId(entryId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(entryId) &&
+                       isValidLedgerEntry(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(entryId) &&
+                       isValidLedgerEntry(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt && (
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status',
+                           'returnedDateKey',
+                           'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'type',
+                           'itemKind',
+                           'title',
+                           'counterparty',
+                           'notes',
+                           'principalAmount',
+                           'currencySymbol',
+                           'startDateKey',
+                           'dueDateKey',
+                           'dueTimeMinutes',
+                           'dueAtMillis',
+                           'returnedDateKey',
+                           'status',
+                           'paymentCycle',
+                           'interestEnabled',
+                           'interestType',
+                           'interestRatePercent',
+                           'interestRatePeriod',
+                           'compoundFrequency',
+                           'reminderEnabled',
+                           'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(entryId);
+    }
   }
 }

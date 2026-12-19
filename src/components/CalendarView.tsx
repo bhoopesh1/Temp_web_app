@@ -2,14 +2,18 @@ import { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Clock, Lock, Plus } from 'lucide-react';
 import {
   buildCalendarTasksByDay,
+  buildLedgerCalendarEventsByDay,
   buildMonthGrid,
   formatDayChipLabel,
   formatDayKey,
+  formatLedgerAmount,
   formatRange,
   getSubtaskProgress,
   getTodayDayKey,
   hasIncompleteSubtasks,
+  LEDGER_TYPE_META,
   parseDayKey,
+  resolveLedgerCurrencySymbol,
   shiftDayKey,
   shiftMonthKey,
 } from '../lib/cadenceLogic';
@@ -18,6 +22,7 @@ import {
   JOURNAL_MOOD_META,
   type CalendarRange,
   type JournalEntryItem,
+  type LedgerEntryItem,
   type TaskItem,
   type TimeBlockItem,
 } from '../types/cadence';
@@ -26,12 +31,15 @@ interface CalendarViewProps {
   tasks: TaskItem[];
   blocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
+  ledgerEntries?: LedgerEntryItem[];
+  defaultCurrencySymbol?: string;
   onToggleTask: (task: TaskItem) => void;
   onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
   onOpenTaskEditor: (task: TaskItem) => void;
   onCreateTaskForDay: (dayKey: string) => void;
   onOpenBlocksForDay: (dayKey: string) => void;
   onOpenJournalForDay: (dayKey: string) => void;
+  onOpenLedgerEntry?: (entryId: string) => void;
 }
 
 const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
@@ -40,12 +48,15 @@ export function CalendarView({
   tasks,
   blocks,
   journalEntries,
+  ledgerEntries = [],
+  defaultCurrencySymbol = '',
   onToggleTask,
   onToggleSubtask,
   onOpenTaskEditor,
   onCreateTaskForDay,
   onOpenBlocksForDay,
   onOpenJournalForDay,
+  onOpenLedgerEntry,
 }: CalendarViewProps) {
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
   const todayKey = getTodayDayKey();
@@ -91,6 +102,20 @@ export function CalendarView({
     }
     return map;
   }, [journalEntries]);
+
+  const ledgerEventsByDay = useMemo(() => {
+    const startCandidates = [
+      shiftDayKey(cursorDayKey, -45),
+      shiftDayKey(selectedDayKey, -7),
+    ].sort();
+    const endCandidates = [
+      shiftDayKey(cursorDayKey, 400),
+      shiftDayKey(selectedDayKey, 7),
+    ].sort();
+    const rangeStart = startCandidates[0];
+    const rangeEnd = endCandidates[endCandidates.length - 1];
+    return buildLedgerCalendarEventsByDay(ledgerEntries, rangeStart, rangeEnd);
+  }, [ledgerEntries, cursorDayKey, selectedDayKey]);
 
   function stepRange(direction: -1 | 1) {
     switch (range) {
@@ -195,6 +220,7 @@ export function CalendarView({
     (a, b) => a.startMinuteOfDay - b.startMinuteOfDay,
   );
   const dayJournal = journalByDay[selectedDayKey] ?? [];
+  const dayLedger = ledgerEventsByDay[selectedDayKey] ?? [];
 
   return (
     <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -269,6 +295,7 @@ export function CalendarView({
                 </p>
                 <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] mt-0.5 font-mono tabular-nums">
                   {dayTasks.length} tasks · {dayBlocks.length} blocks · {dayJournal.length} journal
+                  {dayLedger.length > 0 ? ` · ${dayLedger.length} ledger` : ''}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -416,6 +443,45 @@ export function CalendarView({
                 </div>
               </div>
             )}
+
+            {dayLedger.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                  Lending &amp; Rentals
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {dayLedger.map((evt) => {
+                    const meta = LEDGER_TYPE_META[evt.entry.type];
+                    const sym = resolveLedgerCurrencySymbol(
+                      evt.entry.currencySymbol,
+                      defaultCurrencySymbol,
+                    );
+                    const amountLabel =
+                      evt.entry.principalAmount > 0
+                        ? formatLedgerAmount(evt.entry.principalAmount, sym)
+                        : 'Item';
+                    return (
+                      <button
+                        key={evt.key}
+                        type="button"
+                        onClick={() => onOpenLedgerEntry?.(evt.entryId)}
+                        className="p-3 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] hover:bg-white dark:hover:bg-[#232732] text-left text-xs cursor-pointer transition-colors"
+                      >
+                        <p className="font-semibold text-[#1A1D24] dark:text-[#F2F4F8] truncate">
+                          {evt.entry.title}
+                        </p>
+                        <p className="text-[#5E6678] dark:text-[#A2ABB9] font-mono tabular-nums mt-0.5 truncate">
+                          <span className={meta.toneClass}>{evt.label}</span>
+                          <span aria-hidden="true"> · </span>
+                          <span>{amountLabel}</span>
+                          {evt.entry.counterparty ? ` · ${evt.entry.counterparty}` : ''}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -433,6 +499,7 @@ export function CalendarView({
               const dTasks = tasksByDay[dk] ?? [];
               const dBlocks = blocksByDay[dk] ?? [];
               const dJournal = journalByDay[dk] ?? [];
+              const dLedger = ledgerEventsByDay[dk] ?? [];
               return (
                 <button
                   key={dk}
@@ -475,10 +542,13 @@ export function CalendarView({
                         +{dTasks.length - 2} more
                       </p>
                     )}
-                    <div className="flex items-center gap-2 font-mono text-[10px] text-[#5E6678] dark:text-[#A2ABB9] pt-0.5">
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-[#5E6678] dark:text-[#A2ABB9] pt-0.5">
                       {dBlocks.length > 0 && <span>{dBlocks.length}b</span>}
                       {dJournal.length > 0 && (
                         <span className="text-[#4772FA] dark:text-[#6C92FF]">Journal</span>
+                      )}
+                      {dLedger.length > 0 && (
+                        <span className="text-[#D97706] dark:text-[#FBBF24]">{dLedger.length}L</span>
                       )}
                     </div>
                   </div>
@@ -506,6 +576,7 @@ export function CalendarView({
                 const tCount = tasksByDay[cell.dayKey]?.length ?? 0;
                 const bCount = blocksByDay[cell.dayKey]?.length ?? 0;
                 const jCount = journalByDay[cell.dayKey]?.length ?? 0;
+                const lCount = ledgerEventsByDay[cell.dayKey]?.length ?? 0;
 
                 return (
                   <button
@@ -538,6 +609,9 @@ export function CalendarView({
                       {jCount > 0 && (
                         <div className="text-[#4772FA] dark:text-[#6C92FF]">Journal</div>
                       )}
+                      {lCount > 0 && (
+                        <div className="text-[#D97706] dark:text-[#FBBF24]">{lCount}L</div>
+                      )}
                     </div>
                   </button>
                 );
@@ -569,7 +643,8 @@ export function CalendarView({
                     const hasActivity =
                       (tasksByDay[cell.dayKey]?.length ?? 0) > 0 ||
                       (blocksByDay[cell.dayKey]?.length ?? 0) > 0 ||
-                      (journalByDay[cell.dayKey]?.length ?? 0) > 0;
+                      (journalByDay[cell.dayKey]?.length ?? 0) > 0 ||
+                      (ledgerEventsByDay[cell.dayKey]?.length ?? 0) > 0;
 
                     return (
                       <button
@@ -784,6 +859,57 @@ export function CalendarView({
                 </p>
               </div>
             ))}
+          </div>
+
+          {/* Lending & Rentals */}
+          <div className="space-y-2 pt-3 border-t border-[#E7ECF3] dark:border-[#272C38]">
+            <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+              Lending &amp; Rentals ({dayLedger.length})
+            </span>
+            {dayLedger.length === 0 ? (
+              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                No lending, borrowing, or rental dates.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {dayLedger.map((evt) => {
+                  const meta = LEDGER_TYPE_META[evt.entry.type];
+                  const sym = resolveLedgerCurrencySymbol(
+                    evt.entry.currencySymbol,
+                    defaultCurrencySymbol,
+                  );
+                  const amountLabel =
+                    evt.entry.principalAmount > 0
+                      ? formatLedgerAmount(evt.entry.principalAmount, sym)
+                      : evt.entry.itemKind === 'ITEM'
+                        ? 'Item'
+                        : '0';
+                  return (
+                    <li key={evt.key}>
+                      <button
+                        type="button"
+                        onClick={() => onOpenLedgerEntry?.(evt.entryId)}
+                        className="w-full text-left p-2.5 rounded-xl bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA] transition-colors text-xs cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate">
+                            {evt.entry.title}
+                          </span>
+                          <span className="font-mono tabular-nums font-medium text-[#1A1D24] dark:text-[#F2F4F8] shrink-0">
+                            {amountLabel}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] truncate">
+                          <span className={meta.toneClass}>{evt.label}</span>
+                          {evt.entry.counterparty ? ` · ${evt.entry.counterparty}` : ''}
+                          {evt.entry.status === 'RETURNED' ? ' · Returned' : ''}
+                        </p>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
         </div>
 

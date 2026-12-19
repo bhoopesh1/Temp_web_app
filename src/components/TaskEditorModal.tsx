@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { ArrowDown, ArrowUp, GripVertical, Shuffle, X } from 'lucide-react';
 import {
   CADENCE_LIMITS,
@@ -10,12 +10,14 @@ import {
 import type { TaskPayloadInput } from '../lib/cadenceFirestore';
 import {
   capitalizeLeadingLetter,
+  combineDateTimeDefaultEndOfDay,
   computeDailyRandomReminderSlots,
   formatAimHorizonShort,
   formatMinuteOfDay,
   getTodayDayKey,
   reorderListItems,
 } from '../lib/cadenceLogic';
+import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
 
 interface TaskEditorModalProps {
   mode: 'create' | 'edit';
@@ -51,13 +53,7 @@ function toTimeInput(millis?: number | null): string {
 }
 
 function combineDateTimeMillis(dateStr: string, timeStr: string): number | null {
-  if (!dateStr) return null;
-  const [y, m, d] = dateStr.split('-').map(Number);
-  if (!y || !m || !d) return null;
-  const [hh, mm] = (timeStr || '09:00').split(':').map(Number);
-  const hour = Number.isFinite(hh) ? hh : 9;
-  const minute = Number.isFinite(mm) ? mm : 0;
-  return new Date(y, m - 1, d, hour, minute, 0, 0).getTime();
+  return combineDateTimeDefaultEndOfDay(dateStr, timeStr);
 }
 
 function formatHourChoice(hour: number): string {
@@ -100,7 +96,7 @@ export function TaskEditorModal({
     mode === 'edit' && editingTask ? toDateInput(editingTask.dueAtMillis) : initialDueDate,
   );
   const [formDueTime, setFormDueTime] = useState(
-    mode === 'edit' && editingTask ? toTimeInput(editingTask.dueAtMillis) || '09:00' : '09:00',
+    mode === 'edit' && editingTask ? toTimeInput(editingTask.dueAtMillis) : '',
   );
   const [formReminder, setFormReminder] = useState(
     mode === 'edit' && editingTask ? editingTask.reminderEnabled : false,
@@ -154,13 +150,55 @@ export function TaskEditorModal({
     formDailyRandomEndHour,
   ]);
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  const currentSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        formTitle,
+        formNotes,
+        formPriority,
+        formCategory,
+        formAimId,
+        formDueDate,
+        formDueTime,
+        formReminder,
+        formDailyReminder,
+        formDailyTime,
+        formDailyRandomReminder,
+        formDailyRandomCount,
+        formDailyRandomStartHour,
+        formDailyRandomEndHour,
+        formSubtasks,
+        newSubtaskInput,
+        createSeparateBlock,
+      }),
+    [
+      formTitle,
+      formNotes,
+      formPriority,
+      formCategory,
+      formAimId,
+      formDueDate,
+      formDueTime,
+      formReminder,
+      formDailyReminder,
+      formDailyTime,
+      formDailyRandomReminder,
+      formDailyRandomCount,
+      formDailyRandomStartHour,
+      formDailyRandomEndHour,
+      formSubtasks,
+      newSubtaskInput,
+      createSeparateBlock,
+    ],
+  );
+  const [initialSnapshot] = useState(currentSnapshot);
+  const isDirty = currentSnapshot !== initialSnapshot;
+
+  const dismissGuard = useModalDismissGuard({
+    isDirty,
+    onClose,
+    busy: isModalSaving,
+  });
 
   function handleAddModalSubtask() {
     const clean = capitalizeLeadingLetter(newSubtaskInput.trim()).slice(
@@ -252,6 +290,8 @@ export function TaskEditorModal({
       role="dialog"
       aria-modal="true"
       aria-label={mode === 'edit' ? 'Edit Task' : 'New Task'}
+      onMouseDown={dismissGuard.handleBackdropMouseDown}
+      onClick={dismissGuard.handleBackdropClick}
       className="fixed inset-0 z-50 bg-[#1A1D24]/40 flex items-center justify-center p-4"
     >
       <div className="w-full max-w-lg bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
@@ -261,7 +301,7 @@ export function TaskEditorModal({
           </h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={dismissGuard.handleRequestClose}
             aria-label="Close task editor"
             className="w-8 h-8 rounded-lg flex items-center justify-center text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
           >
@@ -536,6 +576,9 @@ export function TaskEditorModal({
                 onChange={(e) => setFormDueTime(e.target.value)}
                 className="w-full text-xs font-mono tabular-nums bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
               />
+              <span className="block text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                Defaults to 11:59 PM if blank
+              </span>
             </label>
           </div>
 
@@ -682,7 +725,7 @@ export function TaskEditorModal({
           <div className="pt-2 flex items-center justify-end gap-2.5">
             <button
               type="button"
-              onClick={onClose}
+              onClick={dismissGuard.handleRequestClose}
               className="px-4 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
             >
               Cancel
@@ -697,6 +740,12 @@ export function TaskEditorModal({
           </div>
         </form>
       </div>
+
+      <DiscardConfirmDialog
+        open={dismissGuard.isConfirmOpen}
+        onCancel={dismissGuard.cancelClose}
+        onConfirm={dismissGuard.confirmDiscard}
+      />
     </div>
   );
 }

@@ -29,6 +29,7 @@ import {
   type TaskPriority,
   type TimeBlockItem,
 } from '../types/cadence';
+import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
 
 export type PopoverPlacement = 'side-right' | 'side-left' | 'down' | 'up';
 
@@ -93,6 +94,13 @@ export function TimeBlockPopover({
     setSubtaskDraft('');
     setNoteStepDraft('');
   }, [block?.id]);
+
+  const isDirty = subtaskDraft.length > 0 || noteStepDraft.length > 0;
+  const dismissGuard = useModalDismissGuard({
+    isDirty,
+    onClose,
+    enabled: Boolean(anchorEl && block),
+  });
 
   useLayoutEffect(() => {
     if (!anchorEl || !block) {
@@ -177,26 +185,22 @@ export function TimeBlockPopover({
   useEffect(() => {
     if (!anchorEl || !block) return;
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
     const handlePointerDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
+      const target = e.target as Element | null;
       if (!target) return;
       if (popoverRef.current?.contains(target)) return;
       if (anchorEl.contains(target)) return;
+      if (target.closest('[data-discard-confirm="true"]')) return;
+      // Do not dismiss when the user has unsaved draft input
+      if (isDirty || dismissGuard.isConfirmOpen) return;
       onClose();
     };
 
-    window.addEventListener('keydown', handleKeyDown);
     document.addEventListener('mousedown', handlePointerDown);
     return () => {
-      window.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('mousedown', handlePointerDown);
     };
-  }, [anchorEl, block, onClose]);
+  }, [anchorEl, block, isDirty, dismissGuard.isConfirmOpen, onClose]);
 
   if (!anchorEl || !block) return null;
 
@@ -346,7 +350,7 @@ export function TimeBlockPopover({
           )}
           <button
             type="button"
-            onClick={onClose}
+            onClick={dismissGuard.handleRequestClose}
             aria-label="Close block list"
             className="w-7 h-7 rounded-lg flex items-center justify-center text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
           >
@@ -590,6 +594,12 @@ export function TimeBlockPopover({
           </>
         )}
       </div>
+
+      <DiscardConfirmDialog
+        open={dismissGuard.isConfirmOpen}
+        onCancel={dismissGuard.cancelClose}
+        onConfirm={dismissGuard.confirmDiscard}
+      />
     </div>
   );
 }

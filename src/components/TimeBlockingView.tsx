@@ -46,6 +46,7 @@ import {
 } from '../types/cadence';
 import type { TimeBlockInput } from '../lib/cadenceFirestore';
 import { TimeBlockPopover } from './TimeBlockPopover';
+import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
 
 interface TimeBlockingViewProps {
   blocks: TimeBlockItem[];
@@ -171,6 +172,71 @@ export function TimeBlockingView({
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  const buildBlockSnapshot = (vals: {
+    title: string;
+    notes: string;
+    dayKey: string;
+    startTime: string;
+    duration: number;
+    priority: TaskPriority;
+    category: string;
+    linkedTaskId: string;
+    aimId: string;
+  }) => JSON.stringify(vals);
+
+  const [initialBlockSnapshot, setInitialBlockSnapshot] = useState(() =>
+    buildBlockSnapshot({
+      title: prefillTask?.title ?? '',
+      notes: prefillTask ? formatNotesForTimeBlock(prefillTask) : '',
+      dayKey: selectedDayKey,
+      startTime: minuteToTimeInput(defaultStartMinute),
+      duration: slotMinutes,
+      priority: prefillTask?.priority ?? 'MEDIUM',
+      category: prefillTask?.category ?? 'Focus',
+      linkedTaskId: prefillTask?.id ?? '',
+      aimId: prefillTask?.aimId ?? '',
+    }),
+  );
+
+  const currentBlockSnapshot = useMemo(
+    () =>
+      buildBlockSnapshot({
+        title: formTitle,
+        notes: formNotes,
+        dayKey: formDayKey,
+        startTime: formStartTime,
+        duration: formDuration,
+        priority: formPriority,
+        category: formCategory,
+        linkedTaskId: formLinkedTaskId,
+        aimId: formAimId,
+      }),
+    [
+      formTitle,
+      formNotes,
+      formDayKey,
+      formStartTime,
+      formDuration,
+      formPriority,
+      formCategory,
+      formLinkedTaskId,
+      formAimId,
+    ],
+  );
+
+  const settingsDismissGuard = useModalDismissGuard({
+    isDirty: settingsOpen && customSlotMinutes !== String(slotMinutes),
+    onClose: () => setSettingsOpen(false),
+    enabled: settingsOpen && !modalOpen,
+  });
+
+  const blockDismissGuard = useModalDismissGuard({
+    isDirty: modalOpen && currentBlockSnapshot !== initialBlockSnapshot,
+    onClose: () => setModalOpen(false),
+    enabled: modalOpen,
+    busy: isSaving,
+  });
+
   const slotElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const highlightTimerRef = useRef<number | null>(null);
   const [activeJumpMinute, setActiveJumpMinute] = useState<number | null>(null);
@@ -199,17 +265,34 @@ export function TimeBlockingView({
       effectiveStart,
       effectiveEnd,
     );
+    const startTimeStr = minuteToTimeInput(available?.startMinute ?? defaultStartMinute);
+    const dur = available?.durationMinutes ?? desiredDuration;
+    const notesStr = formatNotesForTimeBlock(prefillTask);
+    const aimStr = prefillTask.aimId ?? '';
     setModalOpen(true);
     setEditingBlock(null);
     setFormTitle(prefillTask.title);
-    setFormNotes(formatNotesForTimeBlock(prefillTask));
+    setFormNotes(notesStr);
     setFormDayKey(selectedDayKey);
-    setFormStartTime(minuteToTimeInput(available?.startMinute ?? defaultStartMinute));
-    setFormDuration(available?.durationMinutes ?? desiredDuration);
+    setFormStartTime(startTimeStr);
+    setFormDuration(dur);
     setFormPriority(prefillTask.priority);
     setFormCategory(prefillTask.category);
     setFormLinkedTaskId(prefillTask.id);
-    setFormAimId(prefillTask.aimId ?? '');
+    setFormAimId(aimStr);
+    setInitialBlockSnapshot(
+      buildBlockSnapshot({
+        title: prefillTask.title,
+        notes: notesStr,
+        dayKey: selectedDayKey,
+        startTime: startTimeStr,
+        duration: dur,
+        priority: prefillTask.priority,
+        category: prefillTask.category,
+        linkedTaskId: prefillTask.id,
+        aimId: aimStr,
+      }),
+    );
     setFormError(null);
     onClearPrefillTask();
   }, [
@@ -348,31 +431,61 @@ export function TimeBlockingView({
             effectiveEnd,
           ) ?? { startMinute: preferredStart, durationMinutes: desired };
 
+    const startTimeStr = minuteToTimeInput(slot.startMinute);
     setEditingBlock(null);
     setFormTitle('');
     setFormNotes('');
     setFormDayKey(selectedDayKey);
-    setFormStartTime(minuteToTimeInput(slot.startMinute));
+    setFormStartTime(startTimeStr);
     setFormDuration(slot.durationMinutes);
     setFormPriority('MEDIUM');
     setFormCategory('Focus');
     setFormLinkedTaskId('');
     setFormAimId('');
+    setInitialBlockSnapshot(
+      buildBlockSnapshot({
+        title: '',
+        notes: '',
+        dayKey: selectedDayKey,
+        startTime: startTimeStr,
+        duration: slot.durationMinutes,
+        priority: 'MEDIUM',
+        category: 'Focus',
+        linkedTaskId: '',
+        aimId: '',
+      }),
+    );
     setFormError(null);
     setModalOpen(true);
   }
 
   function openEditBlockModal(block: TimeBlockItem) {
+    const startTimeStr = minuteToTimeInput(block.startMinuteOfDay);
+    const linkedTaskId = block.linkedTaskId ?? '';
+    const aimId = block.aimId ?? (block.linkedTaskId ? taskMap[block.linkedTaskId]?.aimId ?? '' : '');
     setEditingBlock(block);
     setFormTitle(block.title);
     setFormNotes(block.notes);
     setFormDayKey(block.dayKey);
-    setFormStartTime(minuteToTimeInput(block.startMinuteOfDay));
+    setFormStartTime(startTimeStr);
     setFormDuration(block.durationMinutes);
     setFormPriority(block.priority);
     setFormCategory(block.category);
-    setFormLinkedTaskId(block.linkedTaskId ?? '');
-    setFormAimId(block.aimId ?? (block.linkedTaskId ? taskMap[block.linkedTaskId]?.aimId ?? '' : ''));
+    setFormLinkedTaskId(linkedTaskId);
+    setFormAimId(aimId);
+    setInitialBlockSnapshot(
+      buildBlockSnapshot({
+        title: block.title,
+        notes: block.notes,
+        dayKey: block.dayKey,
+        startTime: startTimeStr,
+        duration: block.durationMinutes,
+        priority: block.priority,
+        category: block.category,
+        linkedTaskId,
+        aimId,
+      }),
+    );
     setFormError(null);
     setModalOpen(true);
   }
@@ -857,27 +970,6 @@ export function TimeBlockingView({
         </div>
       </div>
 
-      {/* Empty Day Prompt Card */}
-      {dayBlocks.length === 0 && (
-        <div className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl px-5 py-4 flex items-center justify-between gap-4">
-          <div>
-            <p className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-              No time blocks yet
-            </p>
-            <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] mt-0.5">
-              Tap any {currentSizeLabel} slot below to plan your day without overlaps
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => openNewBlockModal(defaultStartMinute)}
-            className="px-4 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#181B22] hover:bg-[#F6F7FB] text-xs font-semibold text-[#4772FA] dark:text-[#6C92FF] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            + Add
-          </button>
-        </div>
-      )}
-
       {/* Blocks scheduled outside current planning window */}
       {outsideWindowBlocks.length > 0 && (
         <div className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-4 space-y-2.5">
@@ -971,6 +1063,8 @@ export function TimeBlockingView({
           role="dialog"
           aria-modal="true"
           aria-label="Time Block Settings"
+          onMouseDown={settingsDismissGuard.handleBackdropMouseDown}
+          onClick={settingsDismissGuard.handleBackdropClick}
           className="fixed inset-0 z-50 bg-[#1A1D24]/35 flex items-center justify-center p-4"
         >
           <div className="w-full max-w-lg bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
@@ -985,7 +1079,8 @@ export function TimeBlockingView({
               </div>
               <button
                 type="button"
-                onClick={() => setSettingsOpen(false)}
+                onClick={settingsDismissGuard.handleRequestClose}
+                aria-label="Close time blocking defaults"
                 className="w-8 h-8 rounded-lg flex items-center justify-center text-[#5E6678] hover:bg-[#F6F7FB] dark:hover:bg-[#232732] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1132,13 +1227,21 @@ export function TimeBlockingView({
               </button>
               <button
                 type="button"
-                onClick={() => setSettingsOpen(false)}
+                onClick={settingsDismissGuard.handleRequestClose}
                 className="px-4 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-semibold cursor-pointer"
               >
                 Done
               </button>
             </div>
           </div>
+
+          <DiscardConfirmDialog
+            open={settingsDismissGuard.isConfirmOpen}
+            title="Discard unapplied duration?"
+            message="You typed a custom block duration without applying it. Closing now will discard it."
+            onCancel={settingsDismissGuard.cancelClose}
+            onConfirm={settingsDismissGuard.confirmDiscard}
+          />
         </div>
       )}
 
@@ -1148,6 +1251,8 @@ export function TimeBlockingView({
           role="dialog"
           aria-modal="true"
           aria-label={editingBlock ? 'Edit Time Block' : 'New Time Block'}
+          onMouseDown={blockDismissGuard.handleBackdropMouseDown}
+          onClick={blockDismissGuard.handleBackdropClick}
           className="fixed inset-0 z-50 bg-[#1A1D24]/35 flex items-center justify-center p-4"
         >
           <div className="w-full max-w-lg bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
@@ -1162,7 +1267,8 @@ export function TimeBlockingView({
               </div>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={blockDismissGuard.handleRequestClose}
+                aria-label="Close time block editor"
                 className="w-8 h-8 rounded-lg flex items-center justify-center text-[#5E6678] hover:bg-[#F6F7FB] dark:hover:bg-[#232732] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1378,7 +1484,7 @@ export function TimeBlockingView({
               <div className="pt-2 flex items-center justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={blockDismissGuard.handleRequestClose}
                   className="px-4 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
                 >
                   Cancel
@@ -1393,6 +1499,12 @@ export function TimeBlockingView({
               </div>
             </form>
           </div>
+
+          <DiscardConfirmDialog
+            open={blockDismissGuard.isConfirmOpen}
+            onCancel={blockDismissGuard.cancelClose}
+            onConfirm={blockDismissGuard.confirmDiscard}
+          />
         </div>
       )}
 

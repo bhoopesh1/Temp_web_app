@@ -15,6 +15,13 @@ import {
   type AimStatus,
   type JournalEntryItem,
   type JournalMood,
+  type LedgerEntryItem,
+  type LedgerEntryType,
+  type LedgerInterestPeriod,
+  type LedgerInterestType,
+  type LedgerItemKind,
+  type LedgerPaymentCycle,
+  type LedgerStatus,
   type SubtaskItem,
   type TaskItem,
   type TaskPriority,
@@ -635,6 +642,157 @@ export async function deleteCadenceAim(userId: string, aimId: string): Promise<v
   }
 }
 
+// ==========================================
+// LEDGER ENTRIES (/users/{userId}/ledgerEntries/{entryId})
+// ==========================================
+
+export interface LedgerEntryInput {
+  type: LedgerEntryType;
+  itemKind: LedgerItemKind;
+  title: string;
+  counterparty?: string;
+  notes?: string;
+  principalAmount: number;
+  currencySymbol?: string | null;
+  startDateKey: string;
+  dueDateKey: string;
+  dueTimeMinutes?: number | null;
+  dueAtMillis: number;
+  returnedDateKey?: string | null;
+  status: LedgerStatus;
+  paymentCycle: LedgerPaymentCycle;
+  interestEnabled: boolean;
+  interestType: LedgerInterestType;
+  interestRatePercent: number;
+  interestRatePeriod: LedgerInterestPeriod;
+  compoundFrequency: LedgerInterestPeriod;
+  reminderEnabled: boolean;
+}
+
+function buildLedgerFirestorePayload(
+  input: LedgerEntryInput,
+  userId?: string,
+): Record<string, unknown> {
+  const data: Record<string, unknown> = {
+    type: input.type,
+    itemKind: input.itemKind,
+    title: cleanStr(input.title, CADENCE_LIMITS.TITLE_MAX),
+    counterparty: cleanStr(input.counterparty ?? '', CADENCE_LIMITS.LEDGER_COUNTERPARTY_MAX),
+    notes: cleanStr(input.notes ?? '', CADENCE_LIMITS.NOTES_MAX),
+    principalAmount: Math.max(
+      0,
+      Math.min(CADENCE_LIMITS.LEDGER_AMOUNT_MAX, Number(input.principalAmount) || 0),
+    ),
+    currencySymbol: input.currencySymbol
+      ? cleanStr(input.currencySymbol, CADENCE_LIMITS.LEDGER_CURRENCY_MAX) || null
+      : null,
+    startDateKey: input.startDateKey,
+    dueDateKey: input.dueDateKey,
+    dueTimeMinutes:
+      input.dueTimeMinutes != null && Number.isFinite(input.dueTimeMinutes)
+        ? Math.max(0, Math.min(1439, Math.round(input.dueTimeMinutes)))
+        : null,
+    dueAtMillis: Math.max(0, Math.round(input.dueAtMillis)),
+    returnedDateKey:
+      input.status === 'RETURNED' && input.returnedDateKey && /^\d{4}-\d{2}-\d{2}$/.test(input.returnedDateKey)
+        ? input.returnedDateKey
+        : null,
+    status: input.status,
+    paymentCycle: input.paymentCycle,
+    interestEnabled: Boolean(input.interestEnabled),
+    interestType: input.interestType,
+    interestRatePercent: Math.max(
+      0,
+      Math.min(CADENCE_LIMITS.LEDGER_RATE_MAX, Number(input.interestRatePercent) || 0),
+    ),
+    interestRatePeriod: input.interestRatePeriod,
+    compoundFrequency: input.compoundFrequency,
+    reminderEnabled: Boolean(input.reminderEnabled),
+  };
+  if (userId) data.userId = userId;
+  return data;
+}
+
+export async function createLedgerEntry(
+  userId: string,
+  input: LedgerEntryInput,
+): Promise<string> {
+  const title = cleanStr(input.title, CADENCE_LIMITS.TITLE_MAX);
+  if (!title) throw new Error('Entry title is required.');
+  const ref = doc(collection(db, 'users', userId, 'ledgerEntries'));
+  const path = `users/${userId}/ledgerEntries/${ref.id}`;
+  try {
+    await setDoc(ref, {
+      ...buildLedgerFirestorePayload(input, userId),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateLedgerEntry(
+  userId: string,
+  entryId: string,
+  input: LedgerEntryInput,
+): Promise<void> {
+  const title = cleanStr(input.title, CADENCE_LIMITS.TITLE_MAX);
+  if (!title) return;
+  const path = `users/${userId}/ledgerEntries/${entryId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'ledgerEntries', entryId), {
+      ...buildLedgerFirestorePayload(input),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function markLedgerEntryReturned(
+  userId: string,
+  entryId: string,
+  returnedDateKey: string | null,
+): Promise<void> {
+  const path = `users/${userId}/ledgerEntries/${entryId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'ledgerEntries', entryId), {
+      status: returnedDateKey ? 'RETURNED' : 'ACTIVE',
+      returnedDateKey: returnedDateKey || null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteLedgerEntry(userId: string, entryId: string): Promise<void> {
+  const path = `users/${userId}/ledgerEntries/${entryId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'ledgerEntries', entryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function restoreLedgerEntry(
+  userId: string,
+  entry: LedgerEntryItem,
+): Promise<void> {
+  const path = `users/${userId}/ledgerEntries/${entry.id}`;
+  try {
+    await setDoc(doc(db, 'users', userId, 'ledgerEntries', entry.id), {
+      ...buildLedgerFirestorePayload(entry, userId),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
 export async function importCadenceTasksBatch(
   userId: string,
   rawTasks: Array<Partial<TaskItem> & { title?: string }>,
@@ -695,11 +853,13 @@ export async function applyMergedLanPayloadToFirestore(
   currentJournal: JournalEntryItem[],
   merged: SyncPayloadDto,
   currentAims: AimItem[] = [],
+  currentLedger: LedgerEntryItem[] = [],
 ): Promise<number> {
   const existingTaskMap = new Map(currentTasks.map((t) => [t.id, t]));
   const existingBlockMap = new Map(currentBlocks.map((b) => [b.id, b]));
   const existingJournalMap = new Map(currentJournal.map((j) => [j.id, j]));
   const existingAimMap = new Map(currentAims.map((a) => [a.id, a]));
+  const existingLedgerMap = new Map(currentLedger.map((l) => [l.id, l]));
 
   let batch = writeBatch(db);
   let opCount = 0;
@@ -963,6 +1123,39 @@ export async function applyMergedLanPayloadToFirestore(
   for (const id of Object.keys(merged.deletedAimIds ?? {})) {
     if (existingAimMap.has(id)) {
       batch.delete(doc(db, 'users', userId, 'aims', id));
+      opCount += 1;
+      totalMutations += 1;
+      await flushIfNeeded();
+    }
+  }
+
+  for (const l of merged.ledgerEntries ?? []) {
+    const existing = existingLedgerMap.get(l.id);
+    const localUpdated = existing?.updatedAt?.toDate().getTime() ?? 0;
+    if (existing && l.updatedAtMillis <= localUpdated) continue;
+
+    const ref = doc(db, 'users', userId, 'ledgerEntries', l.id);
+    const data = buildLedgerFirestorePayload(l, existing ? undefined : userId);
+    if (existing) {
+      batch.update(ref, {
+        ...data,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(ref, {
+        ...data,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    opCount += 1;
+    totalMutations += 1;
+    await flushIfNeeded();
+  }
+
+  for (const id of Object.keys(merged.deletedLedgerIds ?? {})) {
+    if (existingLedgerMap.has(id)) {
+      batch.delete(doc(db, 'users', userId, 'ledgerEntries', id));
       opCount += 1;
       totalMutations += 1;
       await flushIfNeeded();

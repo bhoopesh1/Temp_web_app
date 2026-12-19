@@ -4,6 +4,8 @@ import type {
   AimStatus,
   JournalEntryItem,
   JournalMood,
+  LedgerEntryItem,
+  LedgerEntryType,
   SubtaskItem,
   TaskFilterScope,
   TaskItem,
@@ -147,12 +149,52 @@ export function endOfDayMillis(nowMillis: number): number {
   return d.getTime();
 }
 
+export const DEFAULT_DEADLINE_MINUTE = 1439; // 11:59 PM
+
+export function combineDateTimeDefaultEndOfDay(
+  dateStr: string,
+  timeStr?: string | null,
+): number | null {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) return null;
+  const [y, m, d] = dateStr.trim().split('-').map(Number);
+  const cleanTime = (timeStr ?? '').trim();
+  let hours = 23;
+  let minutes = 59;
+  if (cleanTime) {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(cleanTime);
+    if (match) {
+      hours = Math.max(0, Math.min(23, Number(match[1])));
+      minutes = Math.max(0, Math.min(59, Number(match[2])));
+    }
+  }
+  return new Date(y, m - 1, d, hours, minutes, 0, 0).getTime();
+}
+
+export function minutesToTimeInput(minuteOfDay?: number | null): string {
+  if (minuteOfDay == null || !Number.isFinite(minuteOfDay)) return '';
+  const clamped = Math.max(0, Math.min(1439, Math.round(minuteOfDay)));
+  const h = String(Math.floor(clamped / 60)).padStart(2, '0');
+  const m = String(clamped % 60).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+export function timeInputToMinutes(timeStr?: string | null): number | null {
+  const clean = (timeStr ?? '').trim();
+  if (!clean) return null;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(clean);
+  if (!match) return null;
+  const h = Math.max(0, Math.min(23, Number(match[1])));
+  const m = Math.max(0, Math.min(59, Number(match[2])));
+  return h * 60 + m;
+}
+
 export function isTaskOverdue(task: TaskItem, nowMillis = Date.now()): boolean {
   return !task.completed && task.dueAtMillis != null && task.dueAtMillis < nowMillis;
 }
 
 export function isTaskToday(task: TaskItem, nowMillis = Date.now()): boolean {
   if (task.completed) return false;
+  if (isTaskOverdue(task, nowMillis)) return false;
   if (task.dailyReminderEnabled || task.dailyReminderRandomEnabled) return true;
   if (task.dueAtMillis == null) return true;
   const endToday = endOfDayMillis(nowMillis);
@@ -161,6 +203,7 @@ export function isTaskToday(task: TaskItem, nowMillis = Date.now()): boolean {
 
 export function isTaskUpcoming(task: TaskItem, nowMillis = Date.now()): boolean {
   if (task.completed) return false;
+  if (isTaskOverdue(task, nowMillis)) return false;
   if (task.dueAtMillis == null) return false;
   return task.dueAtMillis > endOfDayMillis(nowMillis);
 }
@@ -259,11 +302,16 @@ export interface DashboardMetrics {
   todayCompleted: number;
   todayPercentage: number;
   activeTotal: number;
+  activeTodayCount: number;
+  upcomingCount: number;
   completedTotal: number;
   overdueCount: number;
   highPriorityActive: number;
   mediumPriorityActive: number;
   lowPriorityActive: number;
+  highPriorityToday: number;
+  mediumPriorityToday: number;
+  lowPriorityToday: number;
   weeklySeries: WeeklyBarPoint[];
   focusTasks: TaskItem[];
 }
@@ -276,11 +324,16 @@ export function computeDashboardMetrics(
   const todayEnd = endOfDayMillis(nowMillis);
 
   let activeTotal = 0;
+  let activeTodayCount = 0;
+  let upcomingCount = 0;
   let completedTotal = 0;
   let overdueCount = 0;
   let highPriorityActive = 0;
   let mediumPriorityActive = 0;
   let lowPriorityActive = 0;
+  let highPriorityToday = 0;
+  let mediumPriorityToday = 0;
+  let lowPriorityToday = 0;
 
   const todayPoolIds = new Set<string>();
   let todayCompleted = 0;
@@ -314,25 +367,29 @@ export function computeDashboardMetrics(
       }
     } else {
       activeTotal += 1;
-      if (isTaskOverdue(t, nowMillis)) overdueCount += 1;
+      const overdue = isTaskOverdue(t, nowMillis);
+      const todayActive = isTaskToday(t, nowMillis);
+      if (overdue) {
+        overdueCount += 1;
+      } else if (todayActive) {
+        activeTodayCount += 1;
+        if (t.priority === 'HIGH') highPriorityToday += 1;
+        if (t.priority === 'MEDIUM') mediumPriorityToday += 1;
+        if (t.priority === 'LOW') lowPriorityToday += 1;
+        todayPoolIds.add(t.id);
+      } else if (isTaskUpcoming(t, nowMillis)) {
+        upcomingCount += 1;
+      }
       if (t.priority === 'HIGH') highPriorityActive += 1;
       if (t.priority === 'MEDIUM') mediumPriorityActive += 1;
       if (t.priority === 'LOW') lowPriorityActive += 1;
-      if (
-        dueToday ||
-        t.dailyReminderEnabled ||
-        t.dailyReminderRandomEnabled ||
-        t.dueAtMillis == null
-      ) {
-        todayPoolIds.add(t.id);
-      }
     }
   }
 
   const todayTotal = todayPoolIds.size;
   const todayPercentage =
     todayTotal === 0
-      ? completedTotal > 0 && activeTotal === 0
+      ? completedTotal > 0 && activeTodayCount === 0 && overdueCount === 0
         ? 100
         : 0
       : Math.round((todayCompleted / todayTotal) * 100);
@@ -356,11 +413,16 @@ export function computeDashboardMetrics(
     todayCompleted,
     todayPercentage,
     activeTotal,
+    activeTodayCount,
+    upcomingCount,
     completedTotal,
     overdueCount,
     highPriorityActive,
     mediumPriorityActive,
     lowPriorityActive,
+    highPriorityToday,
+    mediumPriorityToday,
+    lowPriorityToday,
     weeklySeries,
     focusTasks,
   };
@@ -1178,5 +1240,550 @@ export function appendNoteChecklistLine(
   const next = trimmedNotes ? `${trimmedNotes}\n${entry}` : entry;
   return next.slice(0, maxLength);
 }
+
+// ==========================================
+// LENDING, BORROWING, LEASING & RENTING LEDGER HELPERS
+// ==========================================
+
+export const LEDGER_TYPE_META: Record<
+  LedgerEntryType,
+  { label: string; shortLabel: string; counterpartyLabel: string; toneClass: string }
+> = {
+  LEND: {
+    label: 'Lend',
+    shortLabel: 'Lent',
+    counterpartyLabel: 'Lent to',
+    toneClass: 'text-[#149E73] dark:text-[#34D399]',
+  },
+  BORROW: {
+    label: 'Borrow',
+    shortLabel: 'Borrowed',
+    counterpartyLabel: 'Borrowed from',
+    toneClass: 'text-[#E13B44] dark:text-[#FF6B72]',
+  },
+  LEASE: {
+    label: 'Lease',
+    shortLabel: 'Leased',
+    counterpartyLabel: 'Leased with',
+    toneClass: 'text-[#4772FA] dark:text-[#6C92FF]',
+  },
+  RENT: {
+    label: 'Rent',
+    shortLabel: 'Rented',
+    counterpartyLabel: 'Rented with',
+    toneClass: 'text-[#D97706] dark:text-[#FBBF24]',
+  },
+};
+
+export function resolveLedgerCurrencySymbol(
+  entryCurrency?: string | null,
+  defaultCurrencySymbol = '',
+): string {
+  const custom = (entryCurrency ?? '').trim();
+  if (custom) return custom;
+  return (defaultCurrencySymbol ?? '').trim();
+}
+
+export function formatLedgerAmount(amount: number, currencySymbol = ''): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const formatted = safe.toLocaleString('en-US', {
+    minimumFractionDigits: Number.isInteger(safe) ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+  const sym = (currencySymbol ?? '').trim();
+  if (!sym) return formatted;
+  return sym.length > 2 ? `${sym} ${formatted}` : `${sym}${formatted}`;
+}
+
+export function computeLedgerDueAtMillis(
+  dueDateKey: string,
+  dueTimeMinutes?: number | null,
+): number {
+  const timeStr =
+    dueTimeMinutes != null && Number.isFinite(dueTimeMinutes)
+      ? minutesToTimeInput(dueTimeMinutes)
+      : '';
+  return (
+    combineDateTimeDefaultEndOfDay(dueDateKey, timeStr) ??
+    combineDateTimeDefaultEndOfDay(getTodayDayKey(), '') ??
+    Date.now()
+  );
+}
+
+export function isLedgerEntryOverdue(entry: LedgerEntryItem, nowMillis = Date.now()): boolean {
+  if (entry.status === 'RETURNED') return false;
+  return entry.dueAtMillis < nowMillis;
+}
+
+function addMonthsClamped(date: Date, months: number): Date {
+  const targetYear = date.getFullYear();
+  const targetMonth = date.getMonth() + months;
+  const day = date.getDate();
+  const firstOfTarget = new Date(targetYear, targetMonth, 1);
+  const lastDay = new Date(firstOfTarget.getFullYear(), firstOfTarget.getMonth() + 1, 0).getDate();
+  return new Date(firstOfTarget.getFullYear(), firstOfTarget.getMonth(), Math.min(day, lastDay));
+}
+
+function daysBetweenDayKeys(startKey: string, endKey: string): number {
+  const startDays = dayKeyToEpochDays(startKey);
+  const endDays = dayKeyToEpochDays(endKey);
+  return Math.max(0, endDays - startDays);
+}
+
+function computeExactMonthsElapsed(startKey: string, endKey: string): number {
+  const start = parseDayKey(startKey);
+  const end = parseDayKey(endKey);
+  if (!start || !end || end.getTime() <= start.getTime()) return 0;
+
+  let fullMonths =
+    (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
+  let anchor = addMonthsClamped(start, fullMonths);
+  if (anchor.getTime() > end.getTime()) {
+    fullMonths -= 1;
+    anchor = addMonthsClamped(start, fullMonths);
+  }
+  const nextAnchor = addMonthsClamped(start, fullMonths + 1);
+  const spanMs = Math.max(86_400_000, nextAnchor.getTime() - anchor.getTime());
+  const frac = Math.max(0, Math.min(1, (end.getTime() - anchor.getTime()) / spanMs));
+  return Math.max(0, fullMonths + frac);
+}
+
+function computeExactYearsElapsed(startKey: string, endKey: string): number {
+  const start = parseDayKey(startKey);
+  const end = parseDayKey(endKey);
+  if (!start || !end || end.getTime() <= start.getTime()) return 0;
+  return computeExactMonthsElapsed(startKey, endKey) / 12;
+}
+
+export interface LedgerInterestPeriodRow {
+  index: number;
+  label: string;
+  startDateKey: string;
+  endDateKey: string;
+  openingBalance: number;
+  interestAmount: number;
+  closingBalance: number;
+  isPartial: boolean;
+}
+
+export interface LedgerInterestSummary {
+  enabled: boolean;
+  principal: number;
+  accruedInterest: number;
+  totalWithInterest: number;
+  monthlyRatePercent: number;
+  annualRatePercent: number;
+  elapsedDays: number;
+  elapsedMonths: number;
+  elapsedYears: number;
+  effectiveEndDateKey: string;
+  projectedDueInterest: number;
+  projectedDueTotal: number;
+  monthlySchedule: LedgerInterestPeriodRow[];
+  yearlySchedule: LedgerInterestPeriodRow[];
+}
+
+export function computeInterestForDates(
+  principal: number,
+  ratePercent: number,
+  ratePeriod: 'MONTHLY' | 'YEARLY',
+  interestType: 'SIMPLE' | 'COMPOUND',
+  compoundFrequency: 'MONTHLY' | 'YEARLY',
+  startDateKey: string,
+  endDateKey: string,
+): number {
+  if (principal <= 0 || ratePercent <= 0) return 0;
+  const elapsedMonths = computeExactMonthsElapsed(startDateKey, endDateKey);
+  if (elapsedMonths <= 0) return 0;
+  const elapsedYears = elapsedMonths / 12;
+
+  const monthlyRate = ratePeriod === 'MONTHLY' ? ratePercent / 100 : ratePercent / 1200;
+  const annualRate = ratePeriod === 'YEARLY' ? ratePercent / 100 : (ratePercent * 12) / 100;
+
+  let interest = 0;
+  if (interestType === 'SIMPLE') {
+    interest = ratePeriod === 'MONTHLY'
+      ? principal * monthlyRate * elapsedMonths
+      : principal * annualRate * elapsedYears;
+  } else {
+    if (compoundFrequency === 'MONTHLY') {
+      interest = principal * (Math.pow(1 + monthlyRate, elapsedMonths) - 1);
+    } else {
+      interest = principal * (Math.pow(1 + annualRate, elapsedYears) - 1);
+    }
+  }
+  return Math.max(0, Math.round(interest * 100) / 100);
+}
+
+export function computeLedgerInterestSchedule(
+  entry: Pick<
+    LedgerEntryItem,
+    | 'principalAmount'
+    | 'startDateKey'
+    | 'dueDateKey'
+    | 'returnedDateKey'
+    | 'status'
+    | 'interestEnabled'
+    | 'interestType'
+    | 'interestRatePercent'
+    | 'interestRatePeriod'
+    | 'compoundFrequency'
+  >,
+  asOfDateKey = getTodayDayKey(),
+): LedgerInterestSummary {
+  const principal = Math.max(0, Number.isFinite(entry.principalAmount) ? entry.principalAmount : 0);
+  const rate = Math.max(0, Number.isFinite(entry.interestRatePercent) ? entry.interestRatePercent : 0);
+  const effectiveEndDateKey =
+    entry.status === 'RETURNED' && entry.returnedDateKey ? entry.returnedDateKey : asOfDateKey;
+
+  const monthlyRatePercent =
+    entry.interestRatePeriod === 'MONTHLY' ? rate : Math.round((rate / 12) * 10000) / 10000;
+  const annualRatePercent =
+    entry.interestRatePeriod === 'YEARLY' ? rate : Math.round(rate * 12 * 10000) / 10000;
+
+  const elapsedDays = daysBetweenDayKeys(entry.startDateKey, effectiveEndDateKey);
+  const elapsedMonths = Math.round(computeExactMonthsElapsed(entry.startDateKey, effectiveEndDateKey) * 100) / 100;
+  const elapsedYears = Math.round(computeExactYearsElapsed(entry.startDateKey, effectiveEndDateKey) * 100) / 100;
+
+  if (!entry.interestEnabled || principal <= 0 || rate <= 0) {
+    return {
+      enabled: Boolean(entry.interestEnabled),
+      principal,
+      accruedInterest: 0,
+      totalWithInterest: principal,
+      monthlyRatePercent,
+      annualRatePercent,
+      elapsedDays,
+      elapsedMonths,
+      elapsedYears,
+      effectiveEndDateKey,
+      projectedDueInterest: 0,
+      projectedDueTotal: principal,
+      monthlySchedule: [],
+      yearlySchedule: [],
+    };
+  }
+
+  const accruedInterest = computeInterestForDates(
+    principal,
+    rate,
+    entry.interestRatePeriod,
+    entry.interestType,
+    entry.compoundFrequency,
+    entry.startDateKey,
+    effectiveEndDateKey,
+  );
+  const totalWithInterest = Math.round((principal + accruedInterest) * 100) / 100;
+
+  const projectedDueInterest = computeInterestForDates(
+    principal,
+    rate,
+    entry.interestRatePeriod,
+    entry.interestType,
+    entry.compoundFrequency,
+    entry.startDateKey,
+    entry.dueDateKey,
+  );
+  const projectedDueTotal = Math.round((principal + projectedDueInterest) * 100) / 100;
+
+  const scheduleEndKey =
+    entry.status === 'RETURNED' && entry.returnedDateKey
+      ? entry.returnedDateKey
+      : entry.dueDateKey > effectiveEndDateKey
+        ? entry.dueDateKey
+        : effectiveEndDateKey;
+
+  const startDate = parseDayKey(entry.startDateKey) ?? new Date();
+  const scheduleEndDate = parseDayKey(scheduleEndKey) ?? startDate;
+
+  // Build monthly breakdown rows (max 60)
+  const monthlySchedule: LedgerInterestPeriodRow[] = [];
+  let prevInterest = 0;
+  let prevBalance = principal;
+  let cursorDate = startDate;
+  for (let m = 1; m <= 60; m++) {
+    if (cursorDate.getTime() >= scheduleEndDate.getTime()) break;
+    const nextMonthDate = addMonthsClamped(startDate, m);
+    const isPartial = nextMonthDate.getTime() > scheduleEndDate.getTime();
+    const rowEndDate = isPartial ? scheduleEndDate : nextMonthDate;
+    const rowStartKey = formatDayKey(cursorDate);
+    const rowEndKey = formatDayKey(rowEndDate);
+
+    const cumulativeInterest = computeInterestForDates(
+      principal,
+      rate,
+      entry.interestRatePeriod,
+      entry.interestType,
+      entry.compoundFrequency,
+      entry.startDateKey,
+      rowEndKey,
+    );
+    const periodInterest = Math.max(0, Math.round((cumulativeInterest - prevInterest) * 100) / 100);
+    const closingBalance = Math.round((principal + cumulativeInterest) * 100) / 100;
+    const monthLabel = cursorDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+
+    monthlySchedule.push({
+      index: m,
+      label: `Month ${m} · ${monthLabel}`,
+      startDateKey: rowStartKey,
+      endDateKey: rowEndKey,
+      openingBalance: prevBalance,
+      interestAmount: periodInterest,
+      closingBalance,
+      isPartial,
+    });
+
+    prevInterest = cumulativeInterest;
+    prevBalance = closingBalance;
+    cursorDate = rowEndDate;
+  }
+
+  // Build yearly breakdown rows (max 25)
+  const yearlySchedule: LedgerInterestPeriodRow[] = [];
+  let prevYrInterest = 0;
+  let prevYrBalance = principal;
+  let yrCursorDate = startDate;
+  for (let y = 1; y <= 25; y++) {
+    if (yrCursorDate.getTime() >= scheduleEndDate.getTime()) break;
+    const nextYearDate = addMonthsClamped(startDate, y * 12);
+    const isPartial = nextYearDate.getTime() > scheduleEndDate.getTime();
+    const rowEndDate = isPartial ? scheduleEndDate : nextYearDate;
+    const rowStartKey = formatDayKey(yrCursorDate);
+    const rowEndKey = formatDayKey(rowEndDate);
+
+    const cumulativeInterest = computeInterestForDates(
+      principal,
+      rate,
+      entry.interestRatePeriod,
+      entry.interestType,
+      entry.compoundFrequency,
+      entry.startDateKey,
+      rowEndKey,
+    );
+    const periodInterest = Math.max(0, Math.round((cumulativeInterest - prevYrInterest) * 100) / 100);
+    const closingBalance = Math.round((principal + cumulativeInterest) * 100) / 100;
+
+    yearlySchedule.push({
+      index: y,
+      label: `Year ${y}${isPartial ? ' (partial)' : ''}`,
+      startDateKey: rowStartKey,
+      endDateKey: rowEndKey,
+      openingBalance: prevYrBalance,
+      interestAmount: periodInterest,
+      closingBalance,
+      isPartial,
+    });
+
+    prevYrInterest = cumulativeInterest;
+    prevYrBalance = closingBalance;
+    yrCursorDate = rowEndDate;
+  }
+
+  return {
+    enabled: true,
+    principal,
+    accruedInterest,
+    totalWithInterest,
+    monthlyRatePercent,
+    annualRatePercent,
+    elapsedDays,
+    elapsedMonths,
+    elapsedYears,
+    effectiveEndDateKey,
+    projectedDueInterest,
+    projectedDueTotal,
+    monthlySchedule,
+    yearlySchedule,
+  };
+}
+
+export type LedgerCalendarEventKind = 'START' | 'DUE' | 'PAYMENT' | 'RETURNED';
+
+export interface LedgerCalendarEvent {
+  key: string;
+  entryId: string;
+  dayKey: string;
+  kind: LedgerCalendarEventKind;
+  label: string;
+  entry: LedgerEntryItem;
+}
+
+export function getLedgerPaymentCycleDates(
+  entry: LedgerEntryItem,
+  rangeStartKey: string,
+  rangeEndKey: string,
+): string[] {
+  if (entry.paymentCycle === 'ONE_TIME') return [];
+  const startDate = parseDayKey(entry.startDateKey);
+  if (!startDate) return [];
+  const stepMonths = entry.paymentCycle === 'MONTHLY' ? 1 : 12;
+  const maxDateKey =
+    entry.status === 'RETURNED' && entry.returnedDateKey
+      ? entry.returnedDateKey < rangeEndKey
+        ? entry.returnedDateKey
+        : rangeEndKey
+      : entry.dueDateKey < rangeEndKey
+        ? entry.dueDateKey
+        : rangeEndKey;
+
+  const dates: string[] = [];
+  for (let i = 1; i <= 240; i++) {
+    const nextDate = addMonthsClamped(startDate, i * stepMonths);
+    const dk = formatDayKey(nextDate);
+    if (dk > maxDateKey) break;
+    if (dk >= rangeStartKey && dk !== entry.dueDateKey) {
+      dates.push(dk);
+    }
+  }
+  return dates;
+}
+
+export function buildLedgerCalendarEventsByDay(
+  entries: LedgerEntryItem[],
+  rangeStartKey: string,
+  rangeEndKey: string,
+): Record<string, LedgerCalendarEvent[]> {
+  const byDay: Record<string, LedgerCalendarEvent[]> = {};
+  const pushEvent = (evt: LedgerCalendarEvent) => {
+    if (!byDay[evt.dayKey]) byDay[evt.dayKey] = [];
+    byDay[evt.dayKey].push(evt);
+  };
+
+  for (const entry of entries) {
+    const typeLabel = LEDGER_TYPE_META[entry.type].shortLabel;
+    if (entry.startDateKey >= rangeStartKey && entry.startDateKey <= rangeEndKey) {
+      pushEvent({
+        key: `${entry.id}_start_${entry.startDateKey}`,
+        entryId: entry.id,
+        dayKey: entry.startDateKey,
+        kind: 'START',
+        label: `${typeLabel} started`,
+        entry,
+      });
+    }
+    if (entry.dueDateKey >= rangeStartKey && entry.dueDateKey <= rangeEndKey) {
+      pushEvent({
+        key: `${entry.id}_due_${entry.dueDateKey}`,
+        entryId: entry.id,
+        dayKey: entry.dueDateKey,
+        kind: 'DUE',
+        label: `${typeLabel} due`,
+        entry,
+      });
+    }
+    const cycleDates = getLedgerPaymentCycleDates(entry, rangeStartKey, rangeEndKey);
+    for (const dk of cycleDates) {
+      pushEvent({
+        key: `${entry.id}_pay_${dk}`,
+        entryId: entry.id,
+        dayKey: dk,
+        kind: 'PAYMENT',
+        label: `${entry.paymentCycle === 'MONTHLY' ? 'Monthly' : 'Yearly'} payment`,
+        entry,
+      });
+    }
+    if (
+      entry.status === 'RETURNED' &&
+      entry.returnedDateKey &&
+      entry.returnedDateKey >= rangeStartKey &&
+      entry.returnedDateKey <= rangeEndKey
+    ) {
+      pushEvent({
+        key: `${entry.id}_ret_${entry.returnedDateKey}`,
+        entryId: entry.id,
+        dayKey: entry.returnedDateKey,
+        kind: 'RETURNED',
+        label: 'Returned',
+        entry,
+      });
+    }
+  }
+
+  return byDay;
+}
+
+export type LedgerReminderStage = '7D' | '3D' | '1D' | '12H' | 'DUE_DAY';
+
+export interface LedgerReminderCheckpoint {
+  dedupKey: string;
+  entryId: string;
+  targetDateKey: string;
+  isPaymentCycle: boolean;
+  stage: LedgerReminderStage;
+  stageLabel: string;
+  triggerAtMillis: number;
+  windowEndMillis: number;
+  targetDueMillis: number;
+}
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+export function computeLedgerReminderCheckpoints(
+  entry: LedgerEntryItem,
+  nowMillis = Date.now(),
+): LedgerReminderCheckpoint[] {
+  if (entry.status !== 'ACTIVE' || !entry.reminderEnabled) return [];
+
+  const todayKey = formatDayKey(new Date(nowMillis));
+  const rangeStart = shiftDayKey(todayKey, -1);
+  const rangeEnd = shiftDayKey(todayKey, 8);
+
+  const targets: Array<{ dateKey: string; isPaymentCycle: boolean }> = [];
+  if (entry.dueDateKey >= rangeStart && entry.dueDateKey <= rangeEnd) {
+    targets.push({ dateKey: entry.dueDateKey, isPaymentCycle: false });
+  }
+  const cycleDates = getLedgerPaymentCycleDates(entry, rangeStart, rangeEnd);
+  for (const dk of cycleDates) {
+    if (!targets.some((t) => t.dateKey === dk)) {
+      targets.push({ dateKey: dk, isPaymentCycle: true });
+    }
+  }
+
+  const checkpoints: LedgerReminderCheckpoint[] = [];
+  for (const target of targets) {
+    const dueMillis = computeLedgerDueAtMillis(target.dateKey, entry.dueTimeMinutes);
+    const dueDayStart = startOfDayMillis(dueMillis);
+
+    const t7d = dueMillis - 7 * DAY_MS;
+    const t3d = dueMillis - 3 * DAY_MS;
+    const t1d = dueMillis - 1 * DAY_MS;
+    const t12h = dueMillis - 12 * HOUR_MS;
+    const tDueDay = dueDayStart;
+
+    const unsortedStages: Array<{
+      stage: LedgerReminderStage;
+      stageLabel: string;
+      triggerAtMillis: number;
+    }> = [
+      { stage: '7D', stageLabel: '7 days before', triggerAtMillis: t7d },
+      { stage: '3D', stageLabel: '3 days before', triggerAtMillis: t3d },
+      { stage: '1D', stageLabel: '1 day before', triggerAtMillis: t1d },
+      { stage: '12H', stageLabel: '12 hours before', triggerAtMillis: t12h },
+      { stage: 'DUE_DAY', stageLabel: 'On due day', triggerAtMillis: tDueDay },
+    ];
+    const rawStages = unsortedStages.sort((a, b) => a.triggerAtMillis - b.triggerAtMillis);
+
+    for (let i = 0; i < rawStages.length; i++) {
+      const curr = rawStages[i];
+      const next = rawStages[i + 1];
+      const windowEndMillis = next ? next.triggerAtMillis : endOfDayMillis(dueMillis);
+      checkpoints.push({
+        dedupKey: `ledger_${entry.id}_${target.dateKey}_${curr.stage}`,
+        entryId: entry.id,
+        targetDateKey: target.dateKey,
+        isPaymentCycle: target.isPaymentCycle,
+        stage: curr.stage,
+        stageLabel: curr.stageLabel,
+        triggerAtMillis: curr.triggerAtMillis,
+        windowEndMillis,
+        targetDueMillis: dueMillis,
+      });
+    }
+  }
+
+  return checkpoints;
+}
+
 
 
