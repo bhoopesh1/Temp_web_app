@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  FileText,
   ListChecks,
   Lock,
   Pencil,
@@ -23,18 +24,33 @@ import {
 import {
   capitalizeLeadingLetter,
   combineDateTimeDefaultEndOfDay,
-  computeScopeCounts,
-  filterAndSortTasks,
+  computeGeneralTaskStreak,
+  computeScopeCountsWithSubtasks,
+  countTaskSubtaskSteps,
+  filterAndSortTaskEntries,
   formatDueAtMillis,
-  getSubtaskProgress,
+  getDailyLogForDay,
+  getSubtaskChildProgress,
+  getSubtaskProgressForDay,
   getTodayDayKey,
-  hasIncompleteSubtasks,
+  hasIncompleteSubtasksForDay,
+  isChildCompletedForDay,
+  isGeneralTask,
+  isProjectedSubtaskOverdue,
+  isSubtaskCompletedForDay,
+  isTaskCompletedForDay,
   isTaskOverdue,
+  resolveEffectiveTaskPriority,
+  resolveSubtaskCategory,
+  resolveSubtaskPriority,
+  usesPriorityBySubtasks,
 } from '../lib/cadenceLogic';
 import {
   CADENCE_LIMITS,
   PRESET_CATEGORIES,
   type AimItem,
+  type ProjectedSubtaskEntry,
+  type SubtaskItem,
   type TaskFilterScope,
   type TaskItem,
   type TaskPriority,
@@ -61,14 +77,28 @@ interface TasksViewProps {
     taskId: string,
     input: TaskPayloadInput & { completed: boolean; completedAtMillis?: number | null },
   ) => Promise<void>;
-  onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
+  onToggleSubtask: (task: TaskItem, subtaskId: string, dayKey?: string) => Promise<void>;
+  onToggleSubtaskChild?: (
+    task: TaskItem,
+    subtaskId: string,
+    childId: string,
+    dayKey?: string,
+  ) => Promise<void>;
+  onSaveDailyLogNote?: (task: TaskItem, dayKey: string, note: string) => Promise<void>;
   onAddSubtask: (task: TaskItem, title: string) => Promise<void>;
   onDeleteSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
   onReorderSubtasks?: (task: TaskItem, fromIndex: number, toIndex: number) => Promise<void>;
   onDeleteTask: (task: TaskItem) => void;
   onMoveOverdueToActive?: (task: TaskItem, newDueAtMillis: number) => Promise<void>;
+  onMoveOverdueSubtaskToActive?: (
+    task: TaskItem,
+    subtask: SubtaskItem,
+    newDueAtMillis: number,
+  ) => Promise<void>;
   onScheduleTaskAsBlock: (task: TaskItem) => void;
+  onScheduleSubtaskAsBlock?: (parentTask: TaskItem, subtask: SubtaskItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
+  onOpenSubtaskEditor?: (task: TaskItem, subtask: SubtaskItem) => void;
 }
 
 const PRIORITY_BORDER: Record<TaskPriority, string> = {
@@ -97,13 +127,18 @@ export function TasksView({
   onToggleTask,
   onUpdateTask,
   onToggleSubtask,
+  onToggleSubtaskChild,
+  onSaveDailyLogNote,
   onAddSubtask,
   onDeleteSubtask,
   onReorderSubtasks,
   onDeleteTask,
   onMoveOverdueToActive,
+  onMoveOverdueSubtaskToActive,
   onScheduleTaskAsBlock,
+  onScheduleSubtaskAsBlock,
   onOpenTaskEditor,
+  onOpenSubtaskEditor,
 }: TasksViewProps) {
   const [scope, setScope] = useState<TaskFilterScope>('ALL');
   const [selectedPriority, setSelectedPriority] = useState<TaskPriority | null>(null);
@@ -111,9 +146,10 @@ export function TasksView({
   const [selectedAimId, setSelectedAimId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Inline subtask expand & inspector selection
+  // Inline subtask expand, daily progress drafts & inspector selection
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
   const [inlineSubtaskDrafts, setInlineSubtaskDrafts] = useState<Record<string, string>>({});
+  const [dailyNoteDrafts, setDailyNoteDrafts] = useState<Record<string, string>>({});
   const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
 
   // Quick-add bar state
@@ -135,11 +171,40 @@ export function TasksView({
   const [rescheduleTime, setRescheduleTime] = useState('');
   const [rescheduleError, setRescheduleError] = useState('');
 
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [nowMillis, setNowMillis] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNowMillis(Date.now()), 30000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      e.preventDefault();
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const hasActiveFilters =
+    Boolean(searchQuery.trim()) ||
+    selectedPriority !== null ||
+    selectedCategory !== null ||
+    selectedAimId !== null;
+
+  function clearAllFilters() {
+    setSearchQuery('');
+    setSelectedPriority(null);
+    setSelectedCategory(null);
+    setSelectedAimId(null);
+  }
 
   useEffect(() => {
     if (externalAimFilterId) {
@@ -149,7 +214,10 @@ export function TasksView({
     }
   }, [externalAimFilterId, onConsumeExternalAimFilter]);
 
-  const scopeCounts = useMemo(() => computeScopeCounts(tasks, nowMillis), [tasks, nowMillis]);
+  const scopeCounts = useMemo(
+    () => computeScopeCountsWithSubtasks(tasks, nowMillis),
+    [tasks, nowMillis],
+  );
 
   const aimMap = useMemo(() => {
     const map: Record<string, AimItem> = {};
@@ -161,6 +229,9 @@ export function TasksView({
     const set = new Set<string>(PRESET_CATEGORIES);
     for (const t of tasks) {
       if (t.category) set.add(t.category);
+      for (const s of t.subtasks ?? []) {
+        if (s.category) set.add(s.category);
+      }
     }
     for (const a of aims) {
       if (a.category) set.add(a.category);
@@ -168,9 +239,9 @@ export function TasksView({
     return Array.from(set);
   }, [tasks, aims]);
 
-  const filteredTasks = useMemo(
+  const filteredEntries = useMemo(
     () =>
-      filterAndSortTasks(
+      filterAndSortTaskEntries(
         tasks,
         scope,
         selectedPriority,
@@ -216,16 +287,20 @@ export function TasksView({
     const trimmed = capitalizeLeadingLetter(quickTitle.trim());
     if (!trimmed || isQuickSaving) return;
     setIsQuickSaving(true);
+    const creatingGeneral = scope === 'GENERAL';
     try {
       await onCreateTask({
         title: trimmed,
         notes: '',
         priority: quickPriority,
-        category: quickCategory,
-        dueAtMillis: scope === 'TODAY' ? Date.now() + 3600000 : null,
+        category: creatingGeneral && quickCategory === 'Personal' ? 'General' : quickCategory,
+        dueAtMillis: !creatingGeneral && scope === 'TODAY' ? Date.now() + 3600000 : null,
         reminderEnabled: false,
         subtasks: [],
         aimId: quickAimId || null,
+        taskType: creatingGeneral ? 'GENERAL' : 'STANDARD',
+        priorityBySubtasks: creatingGeneral,
+        dailyLogs: [],
       });
       setQuickTitle('');
     } finally {
@@ -238,8 +313,20 @@ export function TasksView({
     setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
   }
 
+  function handleToggleTaskSubtasks(task: TaskItem) {
+    const isCurrentlyOpen = Boolean(expandedTaskIds[task.id]);
+    if (isCurrentlyOpen) {
+      setExpandedTaskIds((prev) => ({ ...prev, [task.id]: false }));
+      setInspectedTaskId((prev) => (prev === task.id ? null : prev));
+    } else {
+      setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
+      setInspectedTaskId(task.id);
+    }
+  }
+
   const scopes: { id: TaskFilterScope; label: string }[] = [
     { id: 'TODAY', label: 'Today' },
+    { id: 'GENERAL', label: 'General' },
     { id: 'UPCOMING', label: 'Upcoming' },
     { id: 'OVERDUE', label: 'Overdue' },
     { id: 'ALL', label: 'All' },
@@ -277,25 +364,32 @@ export function TasksView({
           })}
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <div className="relative w-56">
-            <Search className="w-3.5 h-3.5 text-[#5E6678] dark:text-[#A2ABB9] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <div className="flex items-center gap-2.5 flex-1 sm:flex-initial justify-end">
+          <div className="relative flex-1 sm:flex-initial sm:w-60">
+            <Search className="w-3.5 h-3.5 text-[#5E6678] dark:text-[#8E97A6] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
+              ref={searchInputRef}
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search tasks & subtasks..."
-              className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && searchQuery) {
+                  e.stopPropagation();
+                  setSearchQuery('');
+                }
+              }}
+              placeholder="Search tasks… (/)"
+              className="w-full min-h-[36px] pl-8 pr-3 py-1.5 rounded-xl border border-[#DCE2EC] dark:border-[#2E3442] bg-white dark:bg-[#1C2029] text-xs text-[#1A1D24] dark:text-[#F2F4F8] placeholder:text-[#5E6678]/70 dark:placeholder:text-[#8E97A6]/70 focus:border-[#4772FA] focus:outline-none transition-colors"
             />
           </div>
 
           <button
             type="button"
             onClick={() => openCreateModal('')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4772FA] hover:bg-[#3A61DC] dark:bg-[#6C92FF] dark:text-[#0B2066] text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[36px] px-4 py-1.5 rounded-xl bg-[#4772FA] hover:bg-[#3860DF] dark:bg-[#6C92FF] dark:hover:bg-[#80A2FF] dark:text-[#0B2066] text-white text-xs font-semibold whitespace-nowrap shrink-0 shadow-xs transition-colors duration-150 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>New Task</span>
+            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+            <span>{scope === 'GENERAL' ? 'New General Task' : 'New Task'}</span>
           </button>
         </div>
       </div>
@@ -375,9 +469,21 @@ export function TasksView({
           )}
         </div>
 
-        <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
-          Single-tap task to check off subtasks · Double-tap to edit
-        </span>
+        <div className="flex items-center gap-3 shrink-0">
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#4772FA] dark:text-[#6C92FF] hover:underline whitespace-nowrap cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Clear filters</span>
+            </button>
+          )}
+          <span className="hidden md:inline text-[11px] text-[#5E6678] dark:text-[#8E97A6]">
+            Tap to open subtasks · Double-tap to edit
+          </span>
+        </div>
       </div>
 
       {/* Quick-Add Inline Bar */}
@@ -392,7 +498,11 @@ export function TasksView({
           value={quickTitle}
           maxLength={CADENCE_LIMITS.TITLE_MAX}
           onChange={(e) => setQuickTitle(capitalizeLeadingLetter(e.target.value))}
-          placeholder="Quick add a task..."
+          placeholder={
+            scope === 'GENERAL'
+              ? 'Quick add a daily general task (e.g., Daily workout)...'
+              : 'Quick add a task...'
+          }
           className="flex-1 min-w-[200px] bg-transparent text-sm text-[#1A1D24] dark:text-[#F2F4F8] placeholder:text-[#5E6678]/70 dark:placeholder:text-[#A2ABB9]/60 focus:outline-none py-1"
         />
         <select
@@ -451,28 +561,303 @@ export function TasksView({
       {/* Main List + Desktop Subtask-Focused Inspector */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         <div className={inspectedTask ? 'xl:col-span-8' : 'xl:col-span-12'}>
-          {filteredTasks.length === 0 ? (
-            <div className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-10 text-center space-y-3">
+          {filteredEntries.length === 0 ? (
+            <div className="bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2C3240] rounded-2xl p-10 text-center space-y-3.5">
               <img
                 src="/assets/cadence/img_empty_tasks.jpg"
                 alt="Calm empty task workspace"
-                className="w-40 h-28 object-cover rounded-xl mx-auto border border-[#D5DCE6] dark:border-[#343A48]"
+                className="w-40 h-28 object-cover rounded-xl mx-auto border border-[#DCE2EC] dark:border-[#2C3240]"
               />
               <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                No tasks match this view
+                {hasActiveFilters ? 'No tasks match your filters' : 'No tasks here yet'}
               </h2>
-              <p className="text-sm text-[#5E6678] dark:text-[#A2ABB9]">
-                Add a task above or adjust your scope, priority, or category filter.
+              <p className="text-sm text-[#5E6678] dark:text-[#8E97A6] max-w-sm mx-auto">
+                {hasActiveFilters
+                  ? 'Try broadening your search or clearing the active filters.'
+                  : 'Add a task above to start planning your day.'}
               </p>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="px-3.5 py-2 rounded-xl border border-[#DCE2EC] dark:border-[#2E3442] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:bg-[#F3F5FA] dark:hover:bg-[#232834] transition-colors cursor-pointer"
+                  >
+                    Clear filters
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openCreateModal('')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4772FA] hover:bg-[#3860DF] dark:bg-[#6C92FF] dark:text-[#0B2066] text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{scope === 'GENERAL' ? 'New General Task' : 'New Task'}</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl divide-y divide-[#E7ECF3] dark:divide-[#272C38] overflow-hidden">
-              {filteredTasks.map((task) => {
+              {filteredEntries.map((item) => {
+                if (item.kind === 'subtask') {
+                  const entry: ProjectedSubtaskEntry = item;
+                  const subOverdue = isProjectedSubtaskOverdue(entry, nowMillis);
+                  const subDueStr = formatDueAtMillis(entry.dueAtMillis);
+                  const isReschedulingSub = rescheduleTaskId === entry.key;
+
+                  return (
+                    <div
+                      key={entry.key}
+                      onDoubleClick={() => onOpenSubtaskEditor?.(entry.parentTask, entry.subtask)}
+                      className="transition-colors cursor-pointer select-none hover:bg-[#F6F7FB] dark:hover:bg-[#232732]"
+                    >
+                      <div className="px-5 py-3.5 flex items-start justify-between gap-4">
+                        <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={entry.completed}
+                            aria-label={`Toggle subtask "${entry.title}"`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onToggleSubtask(entry.parentTask, entry.subtask.id);
+                            }}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
+                              entry.completed
+                                ? 'bg-[#149E73] border-[#149E73] text-white'
+                                : `${PRIORITY_BORDER[entry.priority]} bg-white dark:bg-[#1C2029]`
+                            }`}
+                          >
+                            {entry.completed ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : null}
+                          </button>
+
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className={`text-sm font-medium break-words ${
+                                entry.completed
+                                  ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                  : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                              }`}
+                            >
+                              {entry.title}
+                            </p>
+                            {entry.notes && (
+                              <p className="mt-0.5 text-xs text-[#5E6678] dark:text-[#A2ABB9] line-clamp-1">
+                                {entry.notes}
+                              </p>
+                            )}
+                            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                              <span className={`font-medium ${PRIORITY_LABEL_CLASS[entry.priority]}`}>
+                                {entry.priority}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{entry.category}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-1 text-[#4772FA] dark:text-[#6C92FF] font-medium">
+                                <CheckSquare className="w-3 h-3" />
+                                <span className="truncate max-w-[160px]">
+                                  from {entry.parentTask.title}
+                                </span>
+                              </span>
+                              {subDueStr && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span
+                                    className={`font-mono tabular-nums ${
+                                      subOverdue ? 'text-[#E13B44] dark:text-[#FF6B72] font-medium' : ''
+                                    }`}
+                                  >
+                                    {subOverdue ? 'Overdue · ' : ''}
+                                    {subDueStr}
+                                  </span>
+                                </>
+                              )}
+                              {entry.reminderEnabled && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="inline-flex items-center gap-1">
+                                    <Bell className="w-3 h-3" />
+                                    <span>Alert</span>
+                                  </span>
+                                </>
+                              )}
+                              {entry.dailyReminderEnabled && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                                    <Repeat className="w-3 h-3" />
+                                    <span>
+                                      Daily {String(entry.dailyReminderHour).padStart(2, '0')}:
+                                      {String(entry.dailyReminderMinute).padStart(2, '0')}
+                                    </span>
+                                  </span>
+                                </>
+                              )}
+                              {entry.dailyReminderRandomEnabled && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[#149E73] dark:text-[#34D399]">
+                                    <Shuffle className="w-3 h-3" />
+                                    <span>Random {entry.dailyReminderRandomCount}×/day</span>
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div
+                          className="flex items-center gap-1 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                        >
+                          {subOverdue && onMoveOverdueSubtaskToActive && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isReschedulingSub) {
+                                  setRescheduleTaskId(null);
+                                  setRescheduleError('');
+                                } else {
+                                  setRescheduleTaskId(entry.key);
+                                  setRescheduleDate(todayKey);
+                                  setRescheduleTime('');
+                                  setRescheduleError('');
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#4772FA] text-[#4772FA] dark:text-[#6C92FF] text-xs font-medium whitespace-nowrap cursor-pointer mr-1"
+                            >
+                              <CalendarClock className="w-3.5 h-3.5" />
+                              <span>Move to Active</span>
+                            </button>
+                          )}
+                          {onScheduleSubtaskAsBlock && (
+                            <button
+                              type="button"
+                              onClick={() => onScheduleSubtaskAsBlock(entry.parentTask, entry.subtask)}
+                              title="Schedule subtask in Time Blocking"
+                              aria-label={`Schedule subtask "${entry.title}" as time block`}
+                              className="p-2 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E5E9F2] dark:hover:bg-[#343A48] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] cursor-pointer"
+                            >
+                              <Clock className="w-4 h-4" />
+                            </button>
+                          )}
+                          {onOpenSubtaskEditor && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenSubtaskEditor(entry.parentTask, entry.subtask)}
+                              aria-label={`Edit subtask "${entry.title}"`}
+                              className="p-2 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E5E9F2] dark:hover:bg-[#343A48] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] cursor-pointer"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteSubtask(entry.parentTask, entry.subtask.id)}
+                            aria-label={`Delete subtask "${entry.title}"`}
+                            className="p-2 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E5E9F2] dark:hover:bg-[#343A48] hover:text-[#E13B44] cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {subOverdue && onMoveOverdueSubtaskToActive && isReschedulingSub && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          className="pl-14 pr-5 pb-3.5 pt-2 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-2 cursor-default select-text"
+                        >
+                          <div className="flex flex-wrap items-end gap-2">
+                            <label className="space-y-1">
+                              <span className="block text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                                New Date
+                              </span>
+                              <input
+                                type="date"
+                                min={todayKey}
+                                value={rescheduleDate}
+                                onChange={(e) => setRescheduleDate(e.target.value)}
+                                className="text-xs font-mono tabular-nums bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8]"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="block text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                                Time (defaults to 11:59 PM)
+                              </span>
+                              <input
+                                type="time"
+                                value={rescheduleTime}
+                                onChange={(e) => setRescheduleTime(e.target.value)}
+                                className="text-xs font-mono tabular-nums bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8]"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const nextDue = combineDateTimeDefaultEndOfDay(
+                                  rescheduleDate,
+                                  rescheduleTime,
+                                );
+                                if (!nextDue || nextDue <= Date.now()) {
+                                  setRescheduleError(
+                                    'Choose a future date or time to move this subtask to Active.',
+                                  );
+                                  return;
+                                }
+                                setRescheduleError('');
+                                await onMoveOverdueSubtaskToActive(
+                                  entry.parentTask,
+                                  entry.subtask,
+                                  nextDue,
+                                );
+                                setRescheduleTaskId(null);
+                                setRescheduleTime('');
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-[#4772FA] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRescheduleTaskId(null);
+                                setRescheduleError('');
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] text-xs text-[#5E6678] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                          {rescheduleError && (
+                            <p className="text-[11px] font-medium text-[#E13B44] dark:text-[#FF6B72]">
+                              {rescheduleError}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                const task = item.task;
+                const isGeneral = isGeneralTask(task);
+                const doneToday = isTaskCompletedForDay(task, todayKey);
+                const effectivePriority = resolveEffectiveTaskPriority(task);
+                const autoPriority = usesPriorityBySubtasks(task);
+                const stepCounts = countTaskSubtaskSteps(task);
+                const todayLog = isGeneral ? getDailyLogForDay(task, todayKey) : null;
+                const streak = isGeneral ? computeGeneralTaskStreak(task, todayKey) : 0;
                 const overdue = isTaskOverdue(task, nowMillis);
                 const dueStr = formatDueAtMillis(task.dueAtMillis);
                 const subtasks = task.subtasks ?? [];
-                const { done: doneSubtasks, total: totalSubtasks } = getSubtaskProgress(task);
-                const lockedBySubtasks = !task.completed && hasIncompleteSubtasks(task);
+                const { done: doneSubtasks, total: totalSubtasks } = getSubtaskProgressForDay(
+                  task,
+                  todayKey,
+                );
+                const lockedBySubtasks = !doneToday && hasIncompleteSubtasksForDay(task, todayKey);
                 const isExpanded = Boolean(expandedTaskIds[task.id]);
                 const inBlocks = scheduledBlockTaskIds.has(task.id);
                 const isInspected = inspectedTaskId === task.id;
@@ -480,12 +865,12 @@ export function TasksView({
                 return (
                   <div
                     key={task.id}
-                    onClick={() => handleFocusTaskSubtasks(task)}
+                    onClick={() => handleToggleTaskSubtasks(task)}
                     onDoubleClick={() => onOpenTaskEditor(task)}
-                    className={`transition-colors cursor-pointer select-none ${
+                    className={`group/row transition-colors duration-150 cursor-pointer select-none ${
                       isInspected
-                        ? 'bg-[#EDF0F7]/70 dark:bg-[#232732]/90'
-                        : 'hover:bg-[#F6F7FB] dark:hover:bg-[#232732]'
+                        ? 'bg-[#F0F3FA] dark:bg-[#20242F]'
+                        : 'hover:bg-[#F7F8FC] dark:hover:bg-[#20242F]/70'
                     }`}
                   >
                     <div className="px-5 py-3.5 flex items-start justify-between gap-4">
@@ -493,7 +878,7 @@ export function TasksView({
                         <button
                           type="button"
                           role="checkbox"
-                          aria-checked={task.completed}
+                          aria-checked={doneToday}
                           aria-disabled={lockedBySubtasks}
                           aria-label={
                             lockedBySubtasks
@@ -503,7 +888,7 @@ export function TasksView({
                           title={
                             lockedBySubtasks
                               ? `Complete all subtasks first (${doneSubtasks}/${totalSubtasks} done)`
-                              : task.completed
+                              : doneToday
                                 ? 'Mark incomplete'
                                 : 'Mark completed'
                           }
@@ -516,14 +901,14 @@ export function TasksView({
                           }}
                           onDoubleClick={(e) => e.stopPropagation()}
                           className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
-                            task.completed
+                            doneToday
                               ? 'bg-[#149E73] border-[#149E73] text-white'
                               : lockedBySubtasks
                                 ? 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-[#5E6678] dark:text-[#A2ABB9]'
-                                : `${PRIORITY_BORDER[task.priority]} bg-white dark:bg-[#1C2029]`
+                                : `${PRIORITY_BORDER[effectivePriority]} bg-white dark:bg-[#1C2029]`
                           }`}
                         >
-                          {task.completed ? (
+                          {doneToday ? (
                             <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                           ) : lockedBySubtasks ? (
                             <Lock className="w-3 h-3" />
@@ -533,7 +918,7 @@ export function TasksView({
                         <div className="min-w-0 flex-1">
                           <p
                             className={`text-sm font-medium break-words ${
-                              task.completed
+                              doneToday
                                 ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
                                 : 'text-[#1A1D24] dark:text-[#F2F4F8]'
                             }`}
@@ -545,13 +930,40 @@ export function TasksView({
                               {task.notes}
                             </p>
                           )}
+                          {isGeneral && todayLog?.note && (
+                            <p className="mt-0.5 text-xs text-[#149E73] dark:text-[#34D399] line-clamp-1">
+                              Today: {todayLog.note}
+                            </p>
+                          )}
 
                           <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                            <span className={`font-medium ${PRIORITY_LABEL_CLASS[task.priority]}`}>
-                              {task.priority}
+                            <span className={`font-medium ${PRIORITY_LABEL_CLASS[effectivePriority]}`}>
+                              {effectivePriority}
                             </span>
+                            {autoPriority && (
+                              <span className="font-mono tabular-nums text-[11px] opacity-80">
+                                Auto · {stepCounts.total} {stepCounts.total === 1 ? 'step' : 'steps'}
+                              </span>
+                            )}
                             <span aria-hidden="true">·</span>
                             <span>{task.category}</span>
+                            {isGeneral && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 text-[#4772FA] dark:text-[#6C92FF] font-medium">
+                                  <Repeat className="w-3 h-3" />
+                                  <span>Daily repeat</span>
+                                </span>
+                                {streak > 0 && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono tabular-nums text-[#D97706] dark:text-[#FBBF24]">
+                                      Streak {streak}d
+                                    </span>
+                                  </>
+                                )}
+                              </>
+                            )}
                             {task.aimId && aimMap[task.aimId] && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -619,20 +1031,17 @@ export function TasksView({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setExpandedTaskIds((prev) => ({
-                                  ...prev,
-                                  [task.id]: !prev[task.id],
-                                }));
+                                handleToggleTaskSubtasks(task);
                               }}
                               onDoubleClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[11px] font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:border-[#4772FA] cursor-pointer"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 -ml-0.5 rounded-md text-[11px] font-medium text-[#5E6678] dark:text-[#9CA5B4] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] hover:bg-[#E7ECF3]/70 dark:hover:bg-[#2A303E] transition-colors cursor-pointer"
                             >
                               {isExpanded ? (
                                 <ChevronDown className="w-3 h-3" />
                               ) : (
                                 <ChevronRight className="w-3 h-3" />
                               )}
-                              <CheckSquare className="w-3 h-3 text-[#4772FA]" />
+                              <CheckSquare className="w-3 h-3 text-[#4772FA] dark:text-[#6C92FF]" />
                               <span className="font-mono tabular-nums">
                                 {totalSubtasks > 0 ? `${doneSubtasks}/${totalSubtasks}` : 'Subtasks'}
                               </span>
@@ -642,7 +1051,7 @@ export function TasksView({
                       </div>
 
                       <div
-                        className="flex items-center gap-1 shrink-0"
+                        className="flex items-center gap-0.5 shrink-0 opacity-70 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity"
                         onClick={(e) => e.stopPropagation()}
                         onDoubleClick={(e) => e.stopPropagation()}
                       >
@@ -660,7 +1069,7 @@ export function TasksView({
                                 setRescheduleError('');
                               }
                             }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#4772FA] text-[#4772FA] dark:text-[#6C92FF] text-xs font-medium whitespace-nowrap cursor-pointer mr-1"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#4772FA] text-[#4772FA] dark:text-[#6C92FF] hover:bg-[#EDF2FF] dark:hover:bg-[#1E2A4A] text-xs font-medium whitespace-nowrap transition-colors cursor-pointer mr-1"
                           >
                             <CalendarClock className="w-3.5 h-3.5" />
                             <span>Move to Active</span>
@@ -671,7 +1080,7 @@ export function TasksView({
                           onClick={() => onScheduleTaskAsBlock(task)}
                           title="Schedule in Time Blocking"
                           aria-label={`Schedule "${task.title}" as time block`}
-                          className="p-2 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E5E9F2] dark:hover:bg-[#343A48] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] cursor-pointer"
+                          className="p-2 rounded-lg text-[#5E6678] dark:text-[#9CA5B4] hover:bg-[#E5E9F2] dark:hover:bg-[#2E3442] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] transition-colors cursor-pointer"
                         >
                           <Clock className="w-4 h-4" />
                         </button>
@@ -679,7 +1088,7 @@ export function TasksView({
                           type="button"
                           onClick={() => onOpenTaskEditor(task)}
                           aria-label={`Edit "${task.title}"`}
-                          className="p-2 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E5E9F2] dark:hover:bg-[#343A48] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] cursor-pointer"
+                          className="p-2 rounded-lg text-[#5E6678] dark:text-[#9CA5B4] hover:bg-[#E5E9F2] dark:hover:bg-[#2E3442] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] transition-colors cursor-pointer"
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
@@ -687,7 +1096,7 @@ export function TasksView({
                           type="button"
                           onClick={() => onDeleteTask(task)}
                           aria-label={`Delete "${task.title}"`}
-                          className="p-2 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E5E9F2] dark:hover:bg-[#343A48] hover:text-[#E13B44] cursor-pointer"
+                          className="p-2 rounded-lg text-[#5E6678] dark:text-[#9CA5B4] hover:bg-[#FDE8E9] dark:hover:bg-[#491C22] hover:text-[#E13B44] dark:hover:text-[#FF6B72] transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -771,66 +1180,247 @@ export function TasksView({
                       <div
                         onClick={(e) => e.stopPropagation()}
                         onDoubleClick={(e) => e.stopPropagation()}
-                        className="pl-14 pr-5 pb-4 space-y-2 cursor-default select-text"
+                        className="cadence-expand pl-12 sm:pl-14 pr-5 pb-4 space-y-2.5 cursor-default select-text"
                       >
-                        {subtasks.length > 0 && (
-                          <ul className="space-y-1.5">
-                            {subtasks.map((sub, idx) => (
-                              <li
-                                key={sub.id}
-                                className="flex items-center justify-between gap-2 text-xs py-1 px-2.5 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38]"
+                        {isGeneral && onSaveDailyLogNote && (
+                          <div className="p-3 rounded-xl bg-[#EEF8F4] dark:bg-[#122D24] space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-medium text-[#0A4D38] dark:text-[#A7F3D0]">
+                                Today&apos;s Work &amp; Progress
+                              </span>
+                              <span className="text-[10px] font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6]">
+                                {todayKey}
+                              </span>
+                            </div>
+                            <textarea
+                              rows={2}
+                              value={dailyNoteDrafts[task.id] ?? todayLog?.note ?? ''}
+                              maxLength={CADENCE_LIMITS.DAILY_LOG_NOTE_MAX}
+                              onChange={(e) =>
+                                setDailyNoteDrafts((prev) => ({
+                                  ...prev,
+                                  [task.id]: capitalizeLeadingLetter(e.target.value),
+                                }))
+                              }
+                              placeholder="Log today's reps, notes, or progress..."
+                              className="w-full text-xs bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2C3240] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#149E73] focus:outline-none resize-y"
+                            />
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const nextVal = dailyNoteDrafts[task.id] ?? todayLog?.note ?? '';
+                                  await onSaveDailyLogNote(task, todayKey, nextVal);
+                                  setDailyNoteDrafts((prev) => {
+                                    const copy = { ...prev };
+                                    delete copy[task.id];
+                                    return copy;
+                                  });
+                                }}
+                                className="px-3 py-1 rounded-lg bg-[#149E73] hover:bg-[#0F835F] text-white text-[11px] font-medium transition-colors cursor-pointer"
                               >
-                                <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={sub.completed}
-                                    onChange={() => void onToggleSubtask(task, sub.id)}
-                                    className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
-                                  />
-                                  <span
-                                    className={`truncate ${
-                                      sub.completed
-                                        ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                                        : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                                    }`}
-                                  >
-                                    {sub.title}
-                                  </span>
-                                </label>
-                                <div className="flex items-center gap-0.5 shrink-0">
-                                  {onReorderSubtasks && subtasks.length > 1 && (
-                                    <>
+                                Save Progress
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {subtasks.length > 0 && (
+                          <ul className="divide-y divide-[#E3E8F0] dark:divide-[#272D3B] rounded-xl bg-[#F6F7FB]/85 dark:bg-[#171A22]">
+                            {subtasks.map((sub, idx) => {
+                              const effectiveParent = { ...task, priority: effectivePriority };
+                              const subDone = isSubtaskCompletedForDay(task, sub, todayKey);
+                              const childProg = getSubtaskChildProgress(sub, task, todayKey);
+                              const subPrio = resolveSubtaskPriority(sub, effectiveParent);
+                              const subCat = resolveSubtaskCategory(sub, effectiveParent);
+                              const subDue = formatDueAtMillis(sub.dueAtMillis);
+                              const subOver =
+                                !subDone &&
+                                sub.dueAtMillis != null &&
+                                sub.dueAtMillis < nowMillis;
+                              const children = sub.children ?? [];
+                              return (
+                                <li
+                                  key={sub.id}
+                                  onDoubleClick={() => onOpenSubtaskEditor?.(task, sub)}
+                                  title="Double-tap or click edit for full subtask details & nested sub-tasks"
+                                  className="group/sub text-xs py-2.5 px-3 first:rounded-t-xl last:rounded-b-xl hover:bg-[#EEF1F7]/80 dark:hover:bg-[#1F2430] transition-colors space-y-1.5 cursor-pointer"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                                      <input
+                                        type="checkbox"
+                                        checked={subDone}
+                                        onDoubleClick={(e) => e.stopPropagation()}
+                                        onChange={() => void onToggleSubtask(task, sub.id)}
+                                        className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <span
+                                          className={`block truncate ${
+                                            subDone
+                                              ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                              : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                          }`}
+                                        >
+                                          <span className="font-mono tabular-nums text-[10px] text-[#5E6678] dark:text-[#A2ABB9] mr-1.5">
+                                            #{idx + 1}
+                                          </span>
+                                          {sub.title}
+                                        </span>
+                                        <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                                          <span className={`font-medium ${PRIORITY_LABEL_CLASS[subPrio]}`}>
+                                            {subPrio}
+                                          </span>
+                                          <span aria-hidden="true">·</span>
+                                          <span>{subCat}</span>
+                                          {childProg.total > 0 && (
+                                            <>
+                                              <span aria-hidden="true">·</span>
+                                              <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
+                                                {childProg.done}/{childProg.total} sub-steps
+                                              </span>
+                                            </>
+                                          )}
+                                          {subDue && (
+                                            <>
+                                              <span aria-hidden="true">·</span>
+                                              <span
+                                                className={`font-mono tabular-nums ${
+                                                  subOver
+                                                    ? 'text-[#E13B44] dark:text-[#FF6B72] font-medium'
+                                                    : ''
+                                                }`}
+                                              >
+                                                {subOver ? 'Overdue · ' : ''}
+                                                {subDue}
+                                              </span>
+                                            </>
+                                          )}
+                                          {Boolean((sub.notes ?? '').trim()) && (
+                                            <FileText className="w-3 h-3 opacity-75" />
+                                          )}
+                                          {sub.reminderEnabled && (
+                                            <Bell className="w-3 h-3 opacity-75" />
+                                          )}
+                                          {sub.dailyReminderEnabled && (
+                                            <Repeat className="w-3 h-3 text-[#4772FA] dark:text-[#6C92FF]" />
+                                          )}
+                                          {sub.dailyReminderRandomEnabled && (
+                                            <Shuffle className="w-3 h-3 text-[#149E73] dark:text-[#34D399]" />
+                                          )}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <div
+                                      className="flex items-center gap-0.5 shrink-0 opacity-65 group-hover/sub:opacity-100 focus-within:opacity-100 transition-opacity"
+                                      onDoubleClick={(e) => e.stopPropagation()}
+                                    >
+                                      {onReorderSubtasks && subtasks.length > 1 && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            disabled={idx === 0}
+                                            onClick={() => void onReorderSubtasks(task, idx, idx - 1)}
+                                            aria-label={`Move "${sub.title}" up`}
+                                            className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                                          >
+                                            <ArrowUp className="w-3 h-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={idx === subtasks.length - 1}
+                                            onClick={() => void onReorderSubtasks(task, idx, idx + 1)}
+                                            aria-label={`Move "${sub.title}" down`}
+                                            className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                                          >
+                                            <ArrowDown className="w-3 h-3" />
+                                          </button>
+                                        </>
+                                      )}
+                                      {onScheduleSubtaskAsBlock && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onScheduleSubtaskAsBlock(task, sub)}
+                                          aria-label={`Schedule subtask "${sub.title}"`}
+                                          title="Block time for subtask"
+                                          className="p-0.5 rounded text-[#5E6678] hover:text-[#149E73] cursor-pointer"
+                                        >
+                                          <Clock className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                      {onOpenSubtaskEditor && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onOpenSubtaskEditor(task, sub)}
+                                          aria-label={`Edit details for "${sub.title}"`}
+                                          title="Edit subtask details"
+                                          className="p-0.5 rounded text-[#5E6678] hover:text-[#4772FA] dark:text-[#A2ABB9] dark:hover:text-[#6C92FF] cursor-pointer"
+                                        >
+                                          <Pencil className="w-3 h-3" />
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
-                                        disabled={idx === 0}
-                                        onClick={() => void onReorderSubtasks(task, idx, idx - 1)}
-                                        aria-label={`Move "${sub.title}" up`}
-                                        className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                                        onClick={() => void onDeleteSubtask(task, sub.id)}
+                                        aria-label={`Remove subtask "${sub.title}"`}
+                                        className="text-[#5E6678] hover:text-[#E13B44] p-0.5 cursor-pointer"
                                       >
-                                        <ArrowUp className="w-3 h-3" />
+                                        <X className="w-3.5 h-3.5" />
                                       </button>
-                                      <button
-                                        type="button"
-                                        disabled={idx === subtasks.length - 1}
-                                        onClick={() => void onReorderSubtasks(task, idx, idx + 1)}
-                                        aria-label={`Move "${sub.title}" down`}
-                                        className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
-                                      >
-                                        <ArrowDown className="w-3 h-3" />
-                                      </button>
-                                    </>
+                                    </div>
+                                  </div>
+
+                                  {children.length > 0 && (
+                                    <ul className="pl-5 space-y-1 border-l border-[#D5DCE6] dark:border-[#343A48] ml-1.5">
+                                      {children.map((ch, cIdx) => {
+                                        const chDone = isChildCompletedForDay(
+                                          task,
+                                          sub.id,
+                                          ch,
+                                          todayKey,
+                                        );
+                                        return (
+                                          <li
+                                            key={ch.id}
+                                            className="flex items-start gap-2 text-[11px]"
+                                          >
+                                            <input
+                                              type="checkbox"
+                                              checked={chDone}
+                                              onDoubleClick={(e) => e.stopPropagation()}
+                                              onChange={() =>
+                                                void onToggleSubtaskChild?.(task, sub.id, ch.id)
+                                              }
+                                              className="mt-0.5 w-3 h-3 accent-[#149E73] cursor-pointer shrink-0"
+                                            />
+                                            <div className="min-w-0 flex-1">
+                                              <span
+                                                className={
+                                                  chDone
+                                                    ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                                    : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                                }
+                                              >
+                                                <span className="font-mono tabular-nums text-[10px] text-[#5E6678] dark:text-[#A2ABB9] mr-1">
+                                                  #{idx + 1}.{cIdx + 1}
+                                                </span>
+                                                {ch.title}
+                                              </span>
+                                              {ch.notes && (
+                                                <p className="text-[10px] text-[#5E6678] dark:text-[#A2ABB9] line-clamp-1">
+                                                  {ch.notes}
+                                                </p>
+                                              )}
+                                            </div>
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
                                   )}
-                                  <button
-                                    type="button"
-                                    onClick={() => void onDeleteSubtask(task, sub.id)}
-                                    aria-label={`Remove subtask "${sub.title}"`}
-                                    className="text-[#5E6678] hover:text-[#E13B44] p-0.5 cursor-pointer"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </li>
-                            ))}
+                                </li>
+                              );
+                            })}
                           </ul>
                         )}
 
@@ -900,74 +1490,150 @@ export function TasksView({
                   <span>Subtasks</span>
                 </span>
                 <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
-                  {getSubtaskProgress(inspectedTask).done}/{getSubtaskProgress(inspectedTask).total}
+                  {getSubtaskProgressForDay(inspectedTask, todayKey).done}/
+                  {getSubtaskProgressForDay(inspectedTask, todayKey).total}
                 </span>
               </div>
 
-              {!inspectedTask.completed && hasIncompleteSubtasks(inspectedTask) && (
-                <p className="text-[11px] text-[#D97706] dark:text-[#FBBF24]">
-                  Complete all subtasks before clearing the main task.
-                </p>
-              )}
+              {!isTaskCompletedForDay(inspectedTask, todayKey) &&
+                hasIncompleteSubtasksForDay(inspectedTask, todayKey) && (
+                  <p className="text-[11px] text-[#D97706] dark:text-[#FBBF24]">
+                    Complete all subtasks before clearing the main task.
+                  </p>
+                )}
 
               {(inspectedTask.subtasks ?? []).length > 0 ? (
-                <ul className="space-y-1.5 max-h-60 overflow-y-auto">
-                  {(inspectedTask.subtasks ?? []).map((sub, idx) => (
-                    <li
-                      key={sub.id}
-                      className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38]"
-                    >
-                      <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={sub.completed}
-                          onChange={() => void onToggleSubtask(inspectedTask, sub.id)}
-                          className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
-                        />
-                        <span
-                          className={`break-words ${
-                            sub.completed
-                              ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                              : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                          }`}
+                <ul className="divide-y divide-[#E3E8F0] dark:divide-[#272D3B] rounded-xl bg-[#F6F7FB]/80 dark:bg-[#171A22] max-h-64 overflow-y-auto">
+                  {(inspectedTask.subtasks ?? []).map((sub, idx) => {
+                    const effectiveInspectedParent = {
+                      ...inspectedTask,
+                      priority: resolveEffectiveTaskPriority(inspectedTask),
+                    };
+                    const subDone = isSubtaskCompletedForDay(inspectedTask, sub, todayKey);
+                    const childProg = getSubtaskChildProgress(sub, inspectedTask, todayKey);
+                    const subPrio = resolveSubtaskPriority(sub, effectiveInspectedParent);
+                    const subCat = resolveSubtaskCategory(sub, effectiveInspectedParent);
+                    const subDue = formatDueAtMillis(sub.dueAtMillis);
+                    const subOver =
+                      !subDone && sub.dueAtMillis != null && sub.dueAtMillis < nowMillis;
+                    return (
+                      <li
+                        key={sub.id}
+                        onDoubleClick={() => onOpenSubtaskEditor?.(inspectedTask, sub)}
+                        title="Double-tap or click edit for full subtask details"
+                        className="group/isub flex items-start justify-between gap-2 text-xs px-3 py-2 first:rounded-t-xl last:rounded-b-xl hover:bg-[#EEF1F7] dark:hover:bg-[#1F2430] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-start gap-2 min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={subDone}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            onChange={() => void onToggleSubtask(inspectedTask, sub.id)}
+                            className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <span
+                              className={`block break-words ${
+                                subDone
+                                  ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                  : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                              }`}
+                            >
+                              <span className="font-mono tabular-nums text-[10px] text-[#5E6678] dark:text-[#A2ABB9] mr-1.5">
+                                #{idx + 1}
+                              </span>
+                              {sub.title}
+                            </span>
+                            <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                              <span className={`font-medium ${PRIORITY_LABEL_CLASS[subPrio]}`}>
+                                {subPrio}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{subCat}</span>
+                              {childProg.total > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
+                                    {childProg.done}/{childProg.total} sub-steps
+                                  </span>
+                                </>
+                              )}
+                              {subDue && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span
+                                    className={`font-mono tabular-nums ${
+                                      subOver
+                                        ? 'text-[#E13B44] dark:text-[#FF6B72] font-medium'
+                                        : ''
+                                    }`}
+                                  >
+                                    {subDue}
+                                  </span>
+                                </>
+                              )}
+                              {Boolean((sub.notes ?? '').trim()) && (
+                                <FileText className="w-3 h-3 opacity-75" />
+                              )}
+                              {sub.reminderEnabled && <Bell className="w-3 h-3 opacity-75" />}
+                              {sub.dailyReminderEnabled && (
+                                <Repeat className="w-3 h-3 text-[#4772FA] dark:text-[#6C92FF]" />
+                              )}
+                              {sub.dailyReminderRandomEnabled && (
+                                <Shuffle className="w-3 h-3 text-[#149E73] dark:text-[#34D399]" />
+                              )}
+                            </span>
+                          </div>
+                        </div>
+                        <div
+                          className="flex items-center gap-0.5 shrink-0"
+                          onDoubleClick={(e) => e.stopPropagation()}
                         >
-                          {sub.title}
-                        </span>
-                      </label>
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        {onReorderSubtasks && (inspectedTask.subtasks ?? []).length > 1 && (
-                          <>
+                          {onReorderSubtasks && (inspectedTask.subtasks ?? []).length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => void onReorderSubtasks(inspectedTask, idx, idx - 1)}
+                                aria-label={`Move "${sub.title}" up`}
+                                className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === (inspectedTask.subtasks ?? []).length - 1}
+                                onClick={() => void onReorderSubtasks(inspectedTask, idx, idx + 1)}
+                                aria-label={`Move "${sub.title}" down`}
+                                className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
+                          {onOpenSubtaskEditor && (
                             <button
                               type="button"
-                              disabled={idx === 0}
-                              onClick={() => void onReorderSubtasks(inspectedTask, idx, idx - 1)}
-                              aria-label={`Move "${sub.title}" up`}
-                              className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                              onClick={() => onOpenSubtaskEditor(inspectedTask, sub)}
+                              aria-label={`Edit details for "${sub.title}"`}
+                              title="Edit subtask details"
+                              className="p-0.5 rounded text-[#5E6678] hover:text-[#4772FA] dark:text-[#A2ABB9] dark:hover:text-[#6C92FF] cursor-pointer"
                             >
-                              <ArrowUp className="w-3 h-3" />
+                              <Pencil className="w-3 h-3" />
                             </button>
-                            <button
-                              type="button"
-                              disabled={idx === (inspectedTask.subtasks ?? []).length - 1}
-                              onClick={() => void onReorderSubtasks(inspectedTask, idx, idx + 1)}
-                              aria-label={`Move "${sub.title}" down`}
-                              className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
-                            >
-                              <ArrowDown className="w-3 h-3" />
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteSubtask(inspectedTask, sub.id)}
-                          aria-label={`Remove subtask "${sub.title}"`}
-                          className="text-[#5E6678] hover:text-[#E13B44] p-0.5 cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </li>
-                  ))}
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteSubtask(inspectedTask, sub.id)}
+                            aria-label={`Remove subtask "${sub.title}"`}
+                            className="text-[#5E6678] hover:text-[#E13B44] p-0.5 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               ) : (
                 <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
@@ -1011,12 +1677,43 @@ export function TasksView({
               </div>
             )}
 
+            {isGeneralTask(inspectedTask) && (inspectedTask.dailyLogs ?? []).length > 0 && (
+              <div className="p-3 rounded-xl bg-[#DDF5EC]/50 dark:bg-[#0D4D3A]/35 border border-[#149E73]/25 text-xs space-y-1">
+                <p className="font-medium text-[#0A4D38] dark:text-[#C4FAEA]">
+                  Daily Progress Log ({getDailyLogForDay(inspectedTask, todayKey)?.note ? 'Today' : 'Recent'})
+                </p>
+                <p className="text-[#1A1D24] dark:text-[#F2F4F8] whitespace-pre-wrap">
+                  {getDailyLogForDay(inspectedTask, todayKey)?.note ||
+                    inspectedTask.dailyLogs?.[0]?.note ||
+                    'No progress note written yet.'}
+                </p>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className={`font-semibold ${PRIORITY_LABEL_CLASS[inspectedTask.priority]}`}>
-                {inspectedTask.priority}
+              <span
+                className={`font-semibold ${
+                  PRIORITY_LABEL_CLASS[resolveEffectiveTaskPriority(inspectedTask)]
+                }`}
+              >
+                {resolveEffectiveTaskPriority(inspectedTask)}
               </span>
+              {usesPriorityBySubtasks(inspectedTask) && (
+                <span className="font-mono tabular-nums text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                  Auto · {countTaskSubtaskSteps(inspectedTask).total} steps
+                </span>
+              )}
               <span aria-hidden="true">·</span>
               <span className="text-[#5E6678] dark:text-[#A2ABB9]">{inspectedTask.category}</span>
+              {isGeneralTask(inspectedTask) && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#4772FA] dark:text-[#6C92FF] font-medium">
+                    <Repeat className="w-3 h-3" />
+                    <span>Daily repeat</span>
+                  </span>
+                </>
+              )}
               {inspectedTask.aimId && aimMap[inspectedTask.aimId] && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -1062,11 +1759,13 @@ export function TasksView({
           mode="create"
           initialDueDate={createInitialDueDate}
           initialAimId={createInitialAimId}
+          initialTaskType={scope === 'GENERAL' ? 'GENERAL' : 'STANDARD'}
           aims={aims}
           categories={categories}
           onClose={() => setCreateModalOpen(false)}
           onCreateTask={onCreateTask}
           onUpdateTask={onUpdateTask}
+          onScheduleSubtaskAsBlock={onScheduleSubtaskAsBlock}
         />
       )}
     </div>

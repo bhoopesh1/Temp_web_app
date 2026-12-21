@@ -1,10 +1,44 @@
 export const SYNC_PROTOCOL_VERSION = 1;
 export const DEFAULT_CADENCE_LAN_PORT = 8765;
 
+export interface SyncSubtaskChildDto {
+  id: string;
+  title: string;
+  completed: boolean;
+  notes?: string;
+  priority?: 'HIGH' | 'MEDIUM' | 'LOW';
+  category?: string;
+  dueAtMillis?: number | null;
+  completedAtMillis?: number | null;
+}
+
+export interface SyncDailyTaskLogDto {
+  dayKey: string;
+  note: string;
+  completed: boolean;
+  completedSubtaskIds?: string[];
+  completedChildKeys?: string[];
+  updatedAtMillis?: number;
+}
+
 export interface SyncSubtaskDto {
   id: string;
   title: string;
   completed: boolean;
+  notes?: string;
+  priority?: 'HIGH' | 'MEDIUM' | 'LOW';
+  category?: string;
+  dueAtMillis?: number | null;
+  reminderEnabled?: boolean;
+  dailyReminderEnabled?: boolean;
+  dailyReminderHour?: number;
+  dailyReminderMinute?: number;
+  dailyReminderRandomEnabled?: boolean;
+  dailyReminderRandomCount?: number;
+  dailyReminderRandomStartHour?: number;
+  dailyReminderRandomEndHour?: number;
+  completedAtMillis?: number | null;
+  children?: SyncSubtaskChildDto[];
 }
 
 export interface SyncTaskDto {
@@ -25,6 +59,9 @@ export interface SyncTaskDto {
   dailyReminderRandomEndHour?: number;
   completed: boolean;
   completedAtMillis?: number | null;
+  taskType?: 'STANDARD' | 'GENERAL';
+  priorityBySubtasks?: boolean;
+  dailyLogs?: SyncDailyTaskLogDto[];
   subtasks?: SyncSubtaskDto[];
   createdAtMillis: number;
   updatedAtMillis: number;
@@ -40,6 +77,7 @@ export interface SyncTimeBlockDto {
   priority: 'HIGH' | 'MEDIUM' | 'LOW';
   category: string;
   linkedTaskId?: string | null;
+  linkedSubtaskId?: string | null;
   aimId?: string | null;
   completed: boolean;
   createdAtMillis: number;
@@ -431,11 +469,143 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
           const sTitle = typeof s.title === 'string' ? s.title.trim().slice(0, 120) : '';
           if (!sTitle) continue;
           const sId = sanitizeSyncId(s.id)?.slice(0, 64) ?? `sub_${i + 1}`;
-          subtasks.push({
+          const subDto: SyncSubtaskDto = {
             id: sId,
             title: sTitle,
             completed: Boolean(s.completed),
-          });
+          };
+          if (typeof s.notes === 'string' && s.notes.trim()) {
+            subDto.notes = s.notes.trim().slice(0, 600);
+          }
+          if (typeof s.priority === 'string') {
+            const pUpper = s.priority.trim().toUpperCase();
+            if (pUpper === 'HIGH' || pUpper === 'MEDIUM' || pUpper === 'LOW') {
+              subDto.priority = pUpper;
+            }
+          }
+          if (typeof s.category === 'string' && s.category.trim()) {
+            subDto.category = s.category.trim().slice(0, 40);
+          }
+          if (typeof s.dueAtMillis === 'number' && Number.isFinite(s.dueAtMillis) && s.dueAtMillis >= 0) {
+            subDto.dueAtMillis = Math.round(s.dueAtMillis);
+          } else if (s.dueAtMillis === null) {
+            subDto.dueAtMillis = null;
+          }
+          if (s.reminderEnabled !== undefined) {
+            subDto.reminderEnabled = Boolean(s.reminderEnabled);
+          }
+          if (s.dailyReminderEnabled !== undefined) {
+            subDto.dailyReminderEnabled = Boolean(s.dailyReminderEnabled);
+            subDto.dailyReminderHour =
+              typeof s.dailyReminderHour === 'number'
+                ? Math.max(0, Math.min(23, Math.round(s.dailyReminderHour)))
+                : 9;
+            subDto.dailyReminderMinute =
+              typeof s.dailyReminderMinute === 'number'
+                ? Math.max(0, Math.min(59, Math.round(s.dailyReminderMinute)))
+                : 0;
+          }
+          if (s.dailyReminderRandomEnabled !== undefined) {
+            const rStart =
+              typeof s.dailyReminderRandomStartHour === 'number'
+                ? Math.max(0, Math.min(23, Math.round(s.dailyReminderRandomStartHour)))
+                : 9;
+            const rEnd =
+              typeof s.dailyReminderRandomEndHour === 'number'
+                ? Math.max(rStart, Math.min(23, Math.round(s.dailyReminderRandomEndHour)))
+                : Math.max(rStart, 21);
+            subDto.dailyReminderRandomEnabled = Boolean(s.dailyReminderRandomEnabled);
+            subDto.dailyReminderRandomCount =
+              typeof s.dailyReminderRandomCount === 'number'
+                ? Math.max(1, Math.min(6, Math.round(s.dailyReminderRandomCount)))
+                : 2;
+            subDto.dailyReminderRandomStartHour = rStart;
+            subDto.dailyReminderRandomEndHour = rEnd;
+          }
+          if (
+            subDto.completed &&
+            typeof s.completedAtMillis === 'number' &&
+            Number.isFinite(s.completedAtMillis) &&
+            s.completedAtMillis >= 0
+          ) {
+            subDto.completedAtMillis = Math.round(s.completedAtMillis);
+          }
+          if (Array.isArray(s.children)) {
+            const children: SyncSubtaskChildDto[] = [];
+            for (let j = 0; j < s.children.length && children.length < 20; j++) {
+              const rawCh = s.children[j];
+              if (!rawCh || typeof rawCh !== 'object') continue;
+              const ch = rawCh as Record<string, unknown>;
+              const chTitle = typeof ch.title === 'string' ? ch.title.trim().slice(0, 120) : '';
+              if (!chTitle) continue;
+              const chId = sanitizeSyncId(ch.id)?.slice(0, 64) ?? `ch_${j + 1}`;
+              const childDto: SyncSubtaskChildDto = {
+                id: chId,
+                title: chTitle,
+                completed: Boolean(ch.completed),
+              };
+              if (typeof ch.notes === 'string' && ch.notes.trim()) {
+                childDto.notes = ch.notes.trim().slice(0, 400);
+              }
+              if (typeof ch.priority === 'string') {
+                const cp = ch.priority.trim().toUpperCase();
+                if (cp === 'HIGH' || cp === 'MEDIUM' || cp === 'LOW') childDto.priority = cp;
+              }
+              if (typeof ch.category === 'string' && ch.category.trim()) {
+                childDto.category = ch.category.trim().slice(0, 40);
+              }
+              if (typeof ch.dueAtMillis === 'number' && Number.isFinite(ch.dueAtMillis) && ch.dueAtMillis >= 0) {
+                childDto.dueAtMillis = Math.round(ch.dueAtMillis);
+              } else if (ch.dueAtMillis === null) {
+                childDto.dueAtMillis = null;
+              }
+              if (
+                childDto.completed &&
+                typeof ch.completedAtMillis === 'number' &&
+                Number.isFinite(ch.completedAtMillis) &&
+                ch.completedAtMillis >= 0
+              ) {
+                childDto.completedAtMillis = Math.round(ch.completedAtMillis);
+              }
+              children.push(childDto);
+            }
+            if (children.length > 0) subDto.children = children;
+          }
+          subtasks.push(subDto);
+        }
+      }
+
+      const dailyLogs: SyncDailyTaskLogDto[] = [];
+      if (Array.isArray(t.dailyLogs)) {
+        for (let k = 0; k < t.dailyLogs.length && dailyLogs.length < 60; k++) {
+          const rawLog = t.dailyLogs[k];
+          if (!rawLog || typeof rawLog !== 'object') continue;
+          const lg = rawLog as Record<string, unknown>;
+          const dKey = typeof lg.dayKey === 'string' ? lg.dayKey.trim() : '';
+          if (!DAY_KEY_RE.test(dKey)) continue;
+          const logDto: SyncDailyTaskLogDto = {
+            dayKey: dKey,
+            note: typeof lg.note === 'string' ? lg.note.trim().slice(0, 600) : '',
+            completed: Boolean(lg.completed),
+          };
+          if (Array.isArray(lg.completedSubtaskIds)) {
+            const ids = lg.completedSubtaskIds
+              .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+              .map((v) => v.trim().slice(0, 64))
+              .slice(0, 30);
+            if (ids.length > 0) logDto.completedSubtaskIds = ids;
+          }
+          if (Array.isArray(lg.completedChildKeys)) {
+            const keys = lg.completedChildKeys
+              .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+              .map((v) => v.trim().slice(0, 140))
+              .slice(0, 120);
+            if (keys.length > 0) logDto.completedChildKeys = keys;
+          }
+          if (typeof lg.updatedAtMillis === 'number' && Number.isFinite(lg.updatedAtMillis) && lg.updatedAtMillis >= 0) {
+            logDto.updatedAtMillis = Math.round(lg.updatedAtMillis);
+          }
+          dailyLogs.push(logDto);
         }
       }
 
@@ -488,6 +658,12 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
         })(),
         completed,
         completedAtMillis,
+        taskType:
+          typeof t.taskType === 'string' && t.taskType.trim().toUpperCase() === 'GENERAL'
+            ? 'GENERAL'
+            : 'STANDARD',
+        priorityBySubtasks: Boolean(t.priorityBySubtasks),
+        ...(dailyLogs.length > 0 ? { dailyLogs } : {}),
         subtasks,
         createdAtMillis,
         updatedAtMillis,
@@ -530,6 +706,7 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
         category:
           (typeof b.category === 'string' ? b.category.trim().slice(0, 40) : '') || 'Work',
         linkedTaskId: sanitizeSyncId(b.linkedTaskId),
+        linkedSubtaskId: sanitizeSyncId(b.linkedSubtaskId)?.slice(0, 64) ?? null,
         aimId: sanitizeSyncId(b.aimId),
         completed: Boolean(b.completed),
         createdAtMillis,
@@ -918,6 +1095,10 @@ export function mergeSyncPayloads(
     localPayload.timeBlocks.map((b) => [b.id, b.aimId ?? null]),
   );
 
+  const localBlockSubtaskById = new Map<string, string | null>(
+    localPayload.timeBlocks.map((b) => [b.id, b.linkedSubtaskId ?? null]),
+  );
+
   const preservedTasks = taskPlan.mergedItems.map((t) => ({
     ...t,
     aimId: t.aimId ?? localTaskAimById.get(t.id) ?? null,
@@ -925,6 +1106,7 @@ export function mergeSyncPayloads(
   const preservedBlocks = blockPlan.mergedItems.map((b) => ({
     ...b,
     aimId: b.aimId ?? localBlockAimById.get(b.id) ?? null,
+    linkedSubtaskId: b.linkedSubtaskId ?? localBlockSubtaskById.get(b.id) ?? null,
   }));
 
   const localMutationCount =
@@ -987,10 +1169,25 @@ export function createEmptySyncPayload(clientDevice = 'CadenceWebHost'): SyncPay
 function areSubtasksEqual(a: SyncSubtaskDto[] = [], b: SyncSubtaskDto[] = []): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
     if (
-      a[i].id !== b[i].id ||
-      a[i].title.trim() !== b[i].title.trim() ||
-      Boolean(a[i].completed) !== Boolean(b[i].completed)
+      x.id !== y.id ||
+      x.title.trim() !== y.title.trim() ||
+      Boolean(x.completed) !== Boolean(y.completed) ||
+      (x.notes ?? '').trim() !== (y.notes ?? '').trim() ||
+      (x.priority ?? null) !== (y.priority ?? null) ||
+      (x.category ?? '').trim() !== (y.category ?? '').trim() ||
+      (x.dueAtMillis ?? null) !== (y.dueAtMillis ?? null) ||
+      Boolean(x.reminderEnabled) !== Boolean(y.reminderEnabled) ||
+      Boolean(x.dailyReminderEnabled) !== Boolean(y.dailyReminderEnabled) ||
+      (x.dailyReminderHour ?? 9) !== (y.dailyReminderHour ?? 9) ||
+      (x.dailyReminderMinute ?? 0) !== (y.dailyReminderMinute ?? 0) ||
+      Boolean(x.dailyReminderRandomEnabled) !== Boolean(y.dailyReminderRandomEnabled) ||
+      (x.dailyReminderRandomCount ?? 2) !== (y.dailyReminderRandomCount ?? 2) ||
+      (x.dailyReminderRandomStartHour ?? 9) !== (y.dailyReminderRandomStartHour ?? 9) ||
+      (x.dailyReminderRandomEndHour ?? 21) !== (y.dailyReminderRandomEndHour ?? 21) ||
+      JSON.stringify(x.children ?? []) !== JSON.stringify(y.children ?? [])
     ) {
       return false;
     }
@@ -1006,6 +1203,13 @@ function getTaskChangedFields(a: SyncTaskDto, b: SyncTaskDto): string[] {
   if (a.category.trim() !== b.category.trim()) changed.push('Category');
   if ((a.dueAtMillis ?? null) !== (b.dueAtMillis ?? null)) changed.push('Due date');
   if (Boolean(a.completed) !== Boolean(b.completed)) changed.push('Status');
+  if ((a.taskType ?? 'STANDARD') !== (b.taskType ?? 'STANDARD')) changed.push('Task type');
+  if (Boolean(a.priorityBySubtasks) !== Boolean(b.priorityBySubtasks)) {
+    changed.push('Priority mode');
+  }
+  if (JSON.stringify(a.dailyLogs ?? []) !== JSON.stringify(b.dailyLogs ?? [])) {
+    changed.push('Daily progress');
+  }
   if (Boolean(a.reminderEnabled) !== Boolean(b.reminderEnabled)) changed.push('Reminder');
   if (
     Boolean(a.dailyReminderEnabled) !== Boolean(b.dailyReminderEnabled) ||
@@ -1039,7 +1243,12 @@ function getBlockChangedFields(a: SyncTimeBlockDto, b: SyncTimeBlockDto): string
   }
   if (a.priority !== b.priority) changed.push('Priority');
   if (a.category.trim() !== b.category.trim()) changed.push('Category');
-  if ((a.linkedTaskId ?? null) !== (b.linkedTaskId ?? null)) changed.push('Linked task');
+  if (
+    (a.linkedTaskId ?? null) !== (b.linkedTaskId ?? null) ||
+    (a.linkedSubtaskId ?? null) !== (b.linkedSubtaskId ?? null)
+  ) {
+    changed.push('Linked task');
+  }
   if (Boolean(a.completed) !== Boolean(b.completed)) changed.push('Status');
   return changed;
 }
@@ -1414,6 +1623,7 @@ export function commitMasterChoices(
       resolvedBlocks.push({
         ...chosenBlock,
         aimId: chosenBlock.aimId ?? dbItem?.aimId ?? null,
+        linkedSubtaskId: chosenBlock.linkedSubtaskId ?? dbItem?.linkedSubtaskId ?? null,
         updatedAtMillis: authoritativeTs,
       });
     } else {

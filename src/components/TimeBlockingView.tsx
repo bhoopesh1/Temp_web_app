@@ -27,11 +27,14 @@ import {
   formatDurationShort,
   formatIntervalRange,
   formatMinuteOfDay,
+  formatNotesForSubtaskBlock,
   formatNotesForTimeBlock,
   formatRange,
   getSubtaskProgress,
   getTodayDayKey,
   hasIncompleteSubtasks,
+  resolveSubtaskCategory,
+  resolveSubtaskPriority,
   shiftDayKey,
 } from '../lib/cadenceLogic';
 import {
@@ -40,6 +43,7 @@ import {
   JUMP_HOURS,
   PRESET_CATEGORIES,
   type AimItem,
+  type SubtaskItem,
   type TaskItem,
   type TaskPriority,
   type TimeBlockItem,
@@ -56,6 +60,8 @@ interface TimeBlockingViewProps {
   onChangeDayKey: (dayKey: string) => void;
   prefillTask: TaskItem | null;
   onClearPrefillTask: () => void;
+  prefillSubtask?: { parentTask: TaskItem; subtask: SubtaskItem } | null;
+  onClearPrefillSubtask?: () => void;
   slotMinutes: number;
   defaultStartMinute: number;
   dayStartMinute: number;
@@ -80,6 +86,7 @@ interface TimeBlockingViewProps {
   onDeleteSubtask?: (task: TaskItem, subtaskId: string) => Promise<void>;
   onReorderSubtasks?: (task: TaskItem, fromIndex: number, toIndex: number) => Promise<void>;
   onOpenTaskEditor: (task: TaskItem) => void;
+  onOpenSubtaskEditor?: (task: TaskItem, subtask: SubtaskItem) => void;
 }
 
 const PRIORITY_STYLE: Record<TaskPriority, { text: string; border: string; bg: string }> = {
@@ -127,6 +134,8 @@ export function TimeBlockingView({
   onChangeDayKey,
   prefillTask,
   onClearPrefillTask,
+  prefillSubtask = null,
+  onClearPrefillSubtask,
   slotMinutes,
   defaultStartMinute,
   dayStartMinute,
@@ -143,6 +152,7 @@ export function TimeBlockingView({
   onDeleteSubtask,
   onReorderSubtasks,
   onOpenTaskEditor,
+  onOpenSubtaskEditor,
 }: TimeBlockingViewProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customSlotMinutes, setCustomSlotMinutes] = useState(String(slotMinutes));
@@ -168,6 +178,7 @@ export function TimeBlockingView({
   );
   const [formCategory, setFormCategory] = useState(prefillTask?.category ?? 'Focus');
   const [formLinkedTaskId, setFormLinkedTaskId] = useState<string>(prefillTask?.id ?? '');
+  const [formLinkedSubtaskId, setFormLinkedSubtaskId] = useState<string>('');
   const [formAimId, setFormAimId] = useState<string>(prefillTask?.aimId ?? '');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -181,6 +192,7 @@ export function TimeBlockingView({
     priority: TaskPriority;
     category: string;
     linkedTaskId: string;
+    linkedSubtaskId: string;
     aimId: string;
   }) => JSON.stringify(vals);
 
@@ -194,6 +206,7 @@ export function TimeBlockingView({
       priority: prefillTask?.priority ?? 'MEDIUM',
       category: prefillTask?.category ?? 'Focus',
       linkedTaskId: prefillTask?.id ?? '',
+      linkedSubtaskId: '',
       aimId: prefillTask?.aimId ?? '',
     }),
   );
@@ -209,6 +222,7 @@ export function TimeBlockingView({
         priority: formPriority,
         category: formCategory,
         linkedTaskId: formLinkedTaskId,
+        linkedSubtaskId: formLinkedSubtaskId,
         aimId: formAimId,
       }),
     [
@@ -220,6 +234,7 @@ export function TimeBlockingView({
       formPriority,
       formCategory,
       formLinkedTaskId,
+      formLinkedSubtaskId,
       formAimId,
     ],
   );
@@ -279,6 +294,7 @@ export function TimeBlockingView({
     setFormPriority(prefillTask.priority);
     setFormCategory(prefillTask.category);
     setFormLinkedTaskId(prefillTask.id);
+    setFormLinkedSubtaskId('');
     setFormAimId(aimStr);
     setInitialBlockSnapshot(
       buildBlockSnapshot({
@@ -290,6 +306,7 @@ export function TimeBlockingView({
         priority: prefillTask.priority,
         category: prefillTask.category,
         linkedTaskId: prefillTask.id,
+        linkedSubtaskId: '',
         aimId: aimStr,
       }),
     );
@@ -304,6 +321,65 @@ export function TimeBlockingView({
     effectiveStart,
     effectiveEnd,
     onClearPrefillTask,
+  ]);
+
+  // Sync when triggered from a subtask "Block Time" button
+  useEffect(() => {
+    if (!prefillSubtask) return;
+    const { parentTask, subtask } = prefillSubtask;
+    const desiredDuration = Math.max(5, Math.min(2880, slotMinutes));
+    const available = findFirstAvailableSlot(
+      selectedDayKey,
+      defaultStartMinute,
+      desiredDuration,
+      blocks,
+      effectiveStart,
+      effectiveEnd,
+    );
+    const startTimeStr = minuteToTimeInput(available?.startMinute ?? defaultStartMinute);
+    const dur = available?.durationMinutes ?? desiredDuration;
+    const notesStr = formatNotesForSubtaskBlock(parentTask, subtask);
+    const prio = resolveSubtaskPriority(subtask, parentTask);
+    const cat = resolveSubtaskCategory(subtask, parentTask);
+    const aimStr = parentTask.aimId ?? '';
+
+    setModalOpen(true);
+    setEditingBlock(null);
+    setFormTitle(subtask.title);
+    setFormNotes(notesStr);
+    setFormDayKey(selectedDayKey);
+    setFormStartTime(startTimeStr);
+    setFormDuration(dur);
+    setFormPriority(prio);
+    setFormCategory(cat);
+    setFormLinkedTaskId(parentTask.id);
+    setFormLinkedSubtaskId(subtask.id);
+    setFormAimId(aimStr);
+    setInitialBlockSnapshot(
+      buildBlockSnapshot({
+        title: subtask.title,
+        notes: notesStr,
+        dayKey: selectedDayKey,
+        startTime: startTimeStr,
+        duration: dur,
+        priority: prio,
+        category: cat,
+        linkedTaskId: parentTask.id,
+        linkedSubtaskId: subtask.id,
+        aimId: aimStr,
+      }),
+    );
+    setFormError(null);
+    onClearPrefillSubtask?.();
+  }, [
+    prefillSubtask,
+    selectedDayKey,
+    defaultStartMinute,
+    slotMinutes,
+    blocks,
+    effectiveStart,
+    effectiveEnd,
+    onClearPrefillSubtask,
   ]);
 
   const dayBlocks = useMemo(
@@ -441,6 +517,7 @@ export function TimeBlockingView({
     setFormPriority('MEDIUM');
     setFormCategory('Focus');
     setFormLinkedTaskId('');
+    setFormLinkedSubtaskId('');
     setFormAimId('');
     setInitialBlockSnapshot(
       buildBlockSnapshot({
@@ -452,6 +529,7 @@ export function TimeBlockingView({
         priority: 'MEDIUM',
         category: 'Focus',
         linkedTaskId: '',
+        linkedSubtaskId: '',
         aimId: '',
       }),
     );
@@ -462,6 +540,7 @@ export function TimeBlockingView({
   function openEditBlockModal(block: TimeBlockItem) {
     const startTimeStr = minuteToTimeInput(block.startMinuteOfDay);
     const linkedTaskId = block.linkedTaskId ?? '';
+    const linkedSubtaskId = block.linkedSubtaskId ?? '';
     const aimId = block.aimId ?? (block.linkedTaskId ? taskMap[block.linkedTaskId]?.aimId ?? '' : '');
     setEditingBlock(block);
     setFormTitle(block.title);
@@ -472,6 +551,7 @@ export function TimeBlockingView({
     setFormPriority(block.priority);
     setFormCategory(block.category);
     setFormLinkedTaskId(linkedTaskId);
+    setFormLinkedSubtaskId(linkedSubtaskId);
     setFormAimId(aimId);
     setInitialBlockSnapshot(
       buildBlockSnapshot({
@@ -483,6 +563,7 @@ export function TimeBlockingView({
         priority: block.priority,
         category: block.category,
         linkedTaskId,
+        linkedSubtaskId,
         aimId,
       }),
     );
@@ -522,6 +603,7 @@ export function TimeBlockingView({
       priority: formPriority,
       category: formCategory,
       linkedTaskId: formLinkedTaskId || null,
+      linkedSubtaskId: formLinkedTaskId && formLinkedSubtaskId ? formLinkedSubtaskId : null,
       aimId: formAimId || null,
     };
     try {
@@ -608,6 +690,12 @@ export function TimeBlockingView({
   const activePopoverTask = activePopoverBlock?.linkedTaskId
     ? taskMap[activePopoverBlock.linkedTaskId]
     : undefined;
+  const activePopoverSubtask =
+    activePopoverBlock?.linkedSubtaskId && activePopoverTask
+      ? (activePopoverTask.subtasks ?? []).find(
+          (s) => s.id === activePopoverBlock.linkedSubtaskId,
+        )
+      : undefined;
   const activePopoverAimId =
     activePopoverBlock?.aimId ?? activePopoverTask?.aimId ?? null;
   const activePopoverAim = activePopoverAimId ? aimMap[activePopoverAimId] : undefined;
@@ -629,6 +717,10 @@ export function TimeBlockingView({
   ) {
     const pStyle = PRIORITY_STYLE[block.priority];
     const linkedTask = block.linkedTaskId ? taskMap[block.linkedTaskId] : undefined;
+    const linkedSubtask =
+      block.linkedSubtaskId && linkedTask
+        ? (linkedTask.subtasks ?? []).find((s) => s.id === block.linkedSubtaskId)
+        : undefined;
     const resolvedAimId = block.aimId ?? linkedTask?.aimId ?? null;
     const linkedAim = resolvedAimId ? aimMap[resolvedAimId] : undefined;
     const isPopoverOpen = activePopover?.blockId === block.id;
@@ -651,16 +743,20 @@ export function TimeBlockingView({
         onClick={(e) => openBlockPopover(block.id, e.currentTarget)}
         onDoubleClick={() => {
           setActivePopover(null);
-          if (linkedTask) {
+          if (linkedTask && linkedSubtask && onOpenSubtaskEditor) {
+            onOpenSubtaskEditor(linkedTask, linkedSubtask);
+          } else if (linkedTask) {
             onOpenTaskEditor(linkedTask);
           } else {
             openEditBlockModal(block);
           }
         }}
         title={
-          linkedTask
-            ? 'Single-tap to open subtask list · Double-tap to edit task'
-            : 'Single-tap to view block list · Double-tap to edit time block'
+          linkedSubtask
+            ? 'Single-tap to view list · Double-tap to edit subtask'
+            : linkedTask
+              ? 'Single-tap to open subtask list · Double-tap to edit task'
+              : 'Single-tap to view block list · Double-tap to edit time block'
         }
         className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-colors select-none cursor-pointer ${
           pStyle.border
@@ -749,7 +845,11 @@ export function TimeBlockingView({
                     <span aria-hidden="true">·</span>
                     <span className="inline-flex items-center gap-1 text-[#4772FA] dark:text-[#6C92FF] font-medium">
                       <Link2 className="w-3 h-3" />
-                      <span className="truncate max-w-[180px]">{linkedTask.title}</span>
+                      <span className="truncate max-w-[180px]">
+                        {linkedSubtask
+                          ? `${linkedSubtask.title} (${linkedTask.title})`
+                          : linkedTask.title}
+                      </span>
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[#1A1D24] dark:text-[#F2F4F8]">
@@ -1429,6 +1529,7 @@ export function TimeBlockingView({
                   onChange={(e) => {
                     const nextTaskId = e.target.value;
                     setFormLinkedTaskId(nextTaskId);
+                    setFormLinkedSubtaskId('');
                     if (nextTaskId && taskMap[nextTaskId]?.aimId) {
                       setFormAimId(taskMap[nextTaskId].aimId ?? '');
                     }
@@ -1437,7 +1538,7 @@ export function TimeBlockingView({
                 >
                   <option value="">No linked task</option>
                   {tasks
-                    .filter((t) => !t.completed)
+                    .filter((t) => !t.completed || t.id === formLinkedTaskId)
                     .map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.title}
@@ -1445,6 +1546,26 @@ export function TimeBlockingView({
                     ))}
                 </select>
               </label>
+
+              {formLinkedTaskId && (taskMap[formLinkedTaskId]?.subtasks ?? []).length > 0 && (
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                    Link to Subtask (optional)
+                  </span>
+                  <select
+                    value={formLinkedSubtaskId}
+                    onChange={(e) => setFormLinkedSubtaskId(e.target.value)}
+                    className="w-full text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
+                  >
+                    <option value="">Whole task</option>
+                    {(taskMap[formLinkedTaskId]?.subtasks ?? []).map((sub) => (
+                      <option key={sub.id} value={sub.id}>
+                        {sub.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
               {aims.length > 0 && (
                 <label className="block space-y-1">
@@ -1513,6 +1634,7 @@ export function TimeBlockingView({
         anchorEl={activePopover?.anchorEl ?? null}
         block={activePopoverBlock}
         linkedTask={activePopoverTask}
+        linkedSubtask={activePopoverSubtask}
         linkedAim={activePopoverAim}
         onClose={() => setActivePopover(null)}
         onToggleBlockCompleted={onToggleBlockCompleted}
@@ -1525,6 +1647,7 @@ export function TimeBlockingView({
         onDeleteSubtask={onDeleteSubtask}
         onReorderSubtasks={onReorderSubtasks}
         onOpenTaskEditor={onOpenTaskEditor}
+        onOpenSubtaskEditor={onOpenSubtaskEditor}
       />
     </div>
   );

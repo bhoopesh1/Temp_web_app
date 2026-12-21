@@ -13,6 +13,7 @@ import {
   type AimHorizon,
   type AimItem,
   type AimStatus,
+  type DailyTaskLogEntry,
   type JournalEntryItem,
   type JournalMood,
   type LedgerEntryItem,
@@ -22,9 +23,11 @@ import {
   type LedgerItemKind,
   type LedgerPaymentCycle,
   type LedgerStatus,
+  type SubtaskChildItem,
   type SubtaskItem,
   type TaskItem,
   type TaskPriority,
+  type TaskType,
   type TimeBlockItem,
 } from '../types/cadence';
 import type { SyncPayloadDto } from './lanSyncProtocol';
@@ -52,10 +55,99 @@ function cleanTags(tags: string[]): string[] {
   return result;
 }
 
+export function cleanSubtaskChildren(children?: SubtaskChildItem[]): SubtaskChildItem[] {
+  if (!Array.isArray(children) || children.length === 0) return [];
+  const out: SubtaskChildItem[] = [];
+  const seen = new Set<string>();
+  const validPriorities = new Set<TaskPriority>(['HIGH', 'MEDIUM', 'LOW']);
+
+  for (let i = 0; i < children.length && out.length < CADENCE_LIMITS.SUBTASK_CHILDREN_MAX; i++) {
+    const c = children[i];
+    const title = cleanStr(c?.title ?? '', CADENCE_LIMITS.SUBTASK_TITLE_MAX);
+    if (!title) continue;
+    const rawId = cleanStr(c?.id ?? '', CADENCE_LIMITS.SUBTASK_ID_MAX).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const id = rawId || `ch_${i + 1}_${Date.now()}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+
+    const item: SubtaskChildItem = {
+      id,
+      title,
+      completed: Boolean(c?.completed),
+    };
+    if (typeof c?.notes === 'string') {
+      const notes = cleanStr(c.notes, CADENCE_LIMITS.SUBTASK_CHILD_NOTES_MAX);
+      if (notes) item.notes = notes;
+    }
+    if (typeof c?.priority === 'string' && validPriorities.has(c.priority as TaskPriority)) {
+      item.priority = c.priority as TaskPriority;
+    }
+    if (typeof c?.category === 'string') {
+      const cat = cleanStr(c.category, CADENCE_LIMITS.CATEGORY_MAX);
+      if (cat) item.category = cat;
+    }
+    if (c?.dueAtMillis != null && Number.isFinite(c.dueAtMillis) && c.dueAtMillis >= 0) {
+      item.dueAtMillis = Math.round(c.dueAtMillis);
+    } else if (c?.dueAtMillis === null) {
+      item.dueAtMillis = null;
+    }
+    if (item.completed && c?.completedAtMillis != null && Number.isFinite(c.completedAtMillis) && c.completedAtMillis >= 0) {
+      item.completedAtMillis = Math.round(c.completedAtMillis);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+export function cleanDailyLogs(logs?: DailyTaskLogEntry[]): DailyTaskLogEntry[] {
+  if (!Array.isArray(logs) || logs.length === 0) return [];
+  const byDay = new Map<string, DailyTaskLogEntry>();
+  for (const raw of logs) {
+    const dayKey = typeof raw?.dayKey === 'string' ? raw.dayKey.trim() : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) continue;
+    const note = cleanStr(typeof raw?.note === 'string' ? raw.note : '', CADENCE_LIMITS.DAILY_LOG_NOTE_MAX);
+    const completed = Boolean(raw?.completed);
+    const entry: DailyTaskLogEntry = {
+      dayKey,
+      note,
+      completed,
+    };
+    if (Array.isArray(raw?.completedSubtaskIds)) {
+      const uniqueSubIds = Array.from(
+        new Set(
+          raw.completedSubtaskIds
+            .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            .map((v) => v.trim().slice(0, CADENCE_LIMITS.SUBTASK_ID_MAX)),
+        ),
+      ).slice(0, CADENCE_LIMITS.SUBTASKS_MAX);
+      if (uniqueSubIds.length > 0) entry.completedSubtaskIds = uniqueSubIds;
+    }
+    if (Array.isArray(raw?.completedChildKeys)) {
+      const uniqueChildKeys = Array.from(
+        new Set(
+          raw.completedChildKeys
+            .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            .map((v) => v.trim().slice(0, 140)),
+        ),
+      ).slice(0, 120);
+      if (uniqueChildKeys.length > 0) entry.completedChildKeys = uniqueChildKeys;
+    }
+    if (typeof raw?.updatedAtMillis === 'number' && Number.isFinite(raw.updatedAtMillis) && raw.updatedAtMillis >= 0) {
+      entry.updatedAtMillis = Math.round(raw.updatedAtMillis);
+    }
+    byDay.set(dayKey, entry);
+  }
+  return Array.from(byDay.values())
+    .sort((a, b) => b.dayKey.localeCompare(a.dayKey))
+    .slice(0, CADENCE_LIMITS.DAILY_LOGS_MAX);
+}
+
 export function cleanSubtasks(subtasks?: SubtaskItem[]): SubtaskItem[] {
   if (!Array.isArray(subtasks) || subtasks.length === 0) return [];
   const out: SubtaskItem[] = [];
   const seen = new Set<string>();
+  const validPriorities = new Set<TaskPriority>(['HIGH', 'MEDIUM', 'LOW']);
+
   for (let i = 0; i < subtasks.length && out.length < CADENCE_LIMITS.SUBTASKS_MAX; i++) {
     const s = subtasks[i];
     const title = cleanStr(s?.title ?? '', CADENCE_LIMITS.SUBTASK_TITLE_MAX);
@@ -64,10 +156,77 @@ export function cleanSubtasks(subtasks?: SubtaskItem[]): SubtaskItem[] {
     const id = rawId || `sub_${i + 1}_${Date.now()}`;
     if (seen.has(id)) continue;
     seen.add(id);
-    out.push({
+
+    const item: SubtaskItem = {
       id,
       title,
       completed: Boolean(s?.completed),
+    };
+
+    if (typeof s?.notes === 'string') {
+      const notes = cleanStr(s.notes, CADENCE_LIMITS.SUBTASK_NOTES_MAX);
+      if (notes) item.notes = notes;
+    }
+    if (typeof s?.priority === 'string' && validPriorities.has(s.priority as TaskPriority)) {
+      item.priority = s.priority as TaskPriority;
+    }
+    if (typeof s?.category === 'string') {
+      const cat = cleanStr(s.category, CADENCE_LIMITS.CATEGORY_MAX);
+      if (cat) item.category = cat;
+    }
+    if (s?.dueAtMillis != null && Number.isFinite(s.dueAtMillis) && s.dueAtMillis >= 0) {
+      item.dueAtMillis = Math.round(s.dueAtMillis);
+    } else if (s?.dueAtMillis === null) {
+      item.dueAtMillis = null;
+    }
+    if (s?.reminderEnabled !== undefined) {
+      item.reminderEnabled = Boolean(s.reminderEnabled);
+    }
+    if (s?.dailyReminderEnabled !== undefined) {
+      item.dailyReminderEnabled = Boolean(s.dailyReminderEnabled);
+      item.dailyReminderHour = Math.max(0, Math.min(23, Math.round(s.dailyReminderHour ?? 9)));
+      item.dailyReminderMinute = Math.max(0, Math.min(59, Math.round(s.dailyReminderMinute ?? 0)));
+    }
+    if (s?.dailyReminderRandomEnabled !== undefined) {
+      const startHr = Math.max(0, Math.min(23, Math.round(s.dailyReminderRandomStartHour ?? 9)));
+      const endHr = Math.max(startHr, Math.min(23, Math.round(s.dailyReminderRandomEndHour ?? 21)));
+      item.dailyReminderRandomEnabled = Boolean(s.dailyReminderRandomEnabled);
+      item.dailyReminderRandomCount = Math.max(
+        1,
+        Math.min(6, Math.round(s.dailyReminderRandomCount ?? 2)),
+      );
+      item.dailyReminderRandomStartHour = startHr;
+      item.dailyReminderRandomEndHour = endHr;
+    }
+    if (item.completed && s?.completedAtMillis != null && Number.isFinite(s.completedAtMillis) && s.completedAtMillis >= 0) {
+      item.completedAtMillis = Math.round(s.completedAtMillis);
+    }
+    const cleanedChildren = cleanSubtaskChildren(s?.children);
+    if (cleanedChildren.length > 0) {
+      item.children = cleanedChildren;
+    }
+
+    out.push(item);
+  }
+  return out;
+}
+
+export function cleanMilestones(milestones?: SubtaskItem[]): SubtaskItem[] {
+  if (!Array.isArray(milestones) || milestones.length === 0) return [];
+  const out: SubtaskItem[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < milestones.length && out.length < CADENCE_LIMITS.AIM_MILESTONES_MAX; i++) {
+    const m = milestones[i];
+    const title = cleanStr(m?.title ?? '', CADENCE_LIMITS.SUBTASK_TITLE_MAX);
+    if (!title) continue;
+    const rawId = cleanStr(m?.id ?? '', CADENCE_LIMITS.SUBTASK_ID_MAX).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const id = rawId || `ms_${i + 1}_${Date.now()}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      title,
+      completed: Boolean(m?.completed),
     });
   }
   return out;
@@ -91,6 +250,9 @@ export interface TaskPayloadInput {
   dailyReminderRandomCount?: number;
   dailyReminderRandomStartHour?: number;
   dailyReminderRandomEndHour?: number;
+  taskType?: TaskType;
+  priorityBySubtasks?: boolean;
+  dailyLogs?: DailyTaskLogEntry[];
   subtasks?: SubtaskItem[];
   aimId?: string | null;
 }
@@ -113,6 +275,9 @@ export async function createCadenceTask(
     category: cleanCategory(input.category),
     reminderEnabled: Boolean(input.reminderEnabled),
     completed: false,
+    taskType: input.taskType === 'GENERAL' ? 'GENERAL' : 'STANDARD',
+    priorityBySubtasks: Boolean(input.priorityBySubtasks),
+    dailyLogs: cleanDailyLogs(input.dailyLogs),
     subtasks: cleanSubtasks(input.subtasks),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -173,11 +338,32 @@ export async function updateCadenceTaskSubtasks(
   userId: string,
   taskId: string,
   subtasks: SubtaskItem[],
+  dailyLogs?: DailyTaskLogEntry[],
+): Promise<void> {
+  const path = `users/${userId}/tasks/${taskId}`;
+  const patch: Record<string, unknown> = {
+    subtasks: cleanSubtasks(subtasks),
+    updatedAt: serverTimestamp(),
+  };
+  if (dailyLogs !== undefined) {
+    patch.dailyLogs = cleanDailyLogs(dailyLogs);
+  }
+  try {
+    await updateDoc(doc(db, 'users', userId, 'tasks', taskId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCadenceTaskDailyLogs(
+  userId: string,
+  taskId: string,
+  dailyLogs: DailyTaskLogEntry[],
 ): Promise<void> {
   const path = `users/${userId}/tasks/${taskId}`;
   try {
     await updateDoc(doc(db, 'users', userId, 'tasks', taskId), {
-      subtasks: cleanSubtasks(subtasks),
+      dailyLogs: cleanDailyLogs(dailyLogs),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -219,6 +405,9 @@ export async function updateCadenceTask(
     ),
     completed: Boolean(input.completed),
     completedAtMillis: input.completed ? (input.completedAtMillis ?? Date.now()) : null,
+    taskType: input.taskType === 'GENERAL' ? 'GENERAL' : 'STANDARD',
+    priorityBySubtasks: Boolean(input.priorityBySubtasks),
+    dailyLogs: cleanDailyLogs(input.dailyLogs),
     subtasks: cleanSubtasks(input.subtasks),
     aimId: input.aimId ? input.aimId.slice(0, 128) : null,
     updatedAt: serverTimestamp(),
@@ -250,6 +439,9 @@ export async function restoreCadenceTask(userId: string, task: TaskItem): Promis
     category: cleanCategory(task.category),
     reminderEnabled: task.reminderEnabled,
     completed: task.completed,
+    taskType: task.taskType === 'GENERAL' ? 'GENERAL' : 'STANDARD',
+    priorityBySubtasks: Boolean(task.priorityBySubtasks),
+    dailyLogs: cleanDailyLogs(task.dailyLogs),
     subtasks: cleanSubtasks(task.subtasks),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -294,6 +486,7 @@ export interface TimeBlockInput {
   priority: TaskPriority;
   category: string;
   linkedTaskId?: string | null;
+  linkedSubtaskId?: string | null;
   aimId?: string | null;
 }
 
@@ -325,6 +518,9 @@ export async function createTimeBlock(
   };
   if (input.linkedTaskId) {
     payload.linkedTaskId = input.linkedTaskId.slice(0, 128);
+  }
+  if (input.linkedSubtaskId) {
+    payload.linkedSubtaskId = input.linkedSubtaskId.slice(0, CADENCE_LIMITS.SUBTASK_ID_MAX);
   }
   if (input.aimId) {
     payload.aimId = input.aimId.slice(0, 128);
@@ -360,6 +556,9 @@ export async function updateTimeBlock(
       priority: input.priority,
       category: cleanCategory(input.category),
       linkedTaskId: input.linkedTaskId ? input.linkedTaskId.slice(0, 128) : null,
+      linkedSubtaskId: input.linkedSubtaskId
+        ? input.linkedSubtaskId.slice(0, CADENCE_LIMITS.SUBTASK_ID_MAX)
+        : null,
       aimId: input.aimId ? input.aimId.slice(0, 128) : null,
       completed: Boolean(input.completed),
       updatedAt: serverTimestamp(),
@@ -538,7 +737,7 @@ export async function createCadenceAim(
     priority: input.priority,
     horizon: input.horizon,
     status,
-    milestones: cleanSubtasks(input.milestones),
+    milestones: cleanMilestones(input.milestones),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -592,7 +791,7 @@ export async function updateCadenceAim(
           : null,
       status,
       achievedAtMillis: status === 'ACHIEVED' ? (input.achievedAtMillis ?? Date.now()) : null,
-      milestones: cleanSubtasks(input.milestones),
+      milestones: cleanMilestones(input.milestones),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -608,7 +807,7 @@ export async function updateCadenceAimMilestones(
   const path = `users/${userId}/aims/${aimId}`;
   try {
     await updateDoc(doc(db, 'users', userId, 'aims', aimId), {
-      milestones: cleanSubtasks(milestones),
+      milestones: cleanMilestones(milestones),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -905,6 +1104,9 @@ export async function applyMergedLanPayloadToFirestore(
         ),
         completed: Boolean(t.completed),
         completedAtMillis: t.completed ? (t.completedAtMillis ?? Date.now()) : null,
+        taskType: t.taskType === 'GENERAL' ? 'GENERAL' : 'STANDARD',
+        priorityBySubtasks: Boolean(t.priorityBySubtasks),
+        dailyLogs: cleanDailyLogs(t.dailyLogs),
         subtasks: cleanSubtasks(t.subtasks),
         aimId: t.aimId ? t.aimId.slice(0, 128) : null,
         updatedAt: serverTimestamp(),
@@ -934,6 +1136,9 @@ export async function applyMergedLanPayloadToFirestore(
           Math.min(23, Math.round(t.dailyReminderRandomEndHour ?? 21)),
         ),
         completed: Boolean(t.completed),
+        taskType: t.taskType === 'GENERAL' ? 'GENERAL' : 'STANDARD',
+        priorityBySubtasks: Boolean(t.priorityBySubtasks),
+        dailyLogs: cleanDailyLogs(t.dailyLogs),
         subtasks: cleanSubtasks(t.subtasks),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -973,6 +1178,9 @@ export async function applyMergedLanPayloadToFirestore(
         priority: b.priority,
         category: cleanCategory(b.category),
         linkedTaskId: b.linkedTaskId ?? null,
+        linkedSubtaskId: b.linkedSubtaskId
+          ? b.linkedSubtaskId.slice(0, CADENCE_LIMITS.SUBTASK_ID_MAX)
+          : null,
         aimId: b.aimId ? b.aimId.slice(0, 128) : null,
         completed: Boolean(b.completed),
         updatedAt: serverTimestamp(),
@@ -992,6 +1200,9 @@ export async function applyMergedLanPayloadToFirestore(
         updatedAt: serverTimestamp(),
       };
       if (b.linkedTaskId) data.linkedTaskId = b.linkedTaskId;
+      if (b.linkedSubtaskId) {
+        data.linkedSubtaskId = b.linkedSubtaskId.slice(0, CADENCE_LIMITS.SUBTASK_ID_MAX);
+      }
       if (b.aimId) data.aimId = b.aimId.slice(0, 128);
       batch.set(ref, data);
     }
@@ -1088,7 +1299,7 @@ export async function applyMergedLanPayloadToFirestore(
             : null,
         status: a.status,
         achievedAtMillis: a.status === 'ACHIEVED' ? (a.achievedAtMillis ?? Date.now()) : null,
-        milestones: cleanSubtasks(a.milestones),
+        milestones: cleanMilestones(a.milestones),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -1100,7 +1311,7 @@ export async function applyMergedLanPayloadToFirestore(
         priority: a.priority,
         horizon: a.horizon,
         status: a.status,
-        milestones: cleanSubtasks(a.milestones),
+        milestones: cleanMilestones(a.milestones),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };

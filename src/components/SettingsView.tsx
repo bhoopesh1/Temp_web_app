@@ -3,7 +3,6 @@ import {
   Bell,
   BellOff,
   Check,
-  ChevronDown,
   ChevronRight,
   Clock,
   Cloud,
@@ -341,19 +340,23 @@ export function SettingsView({
           <div className="flex items-center gap-3 shrink-0">
             <span
               className={`hidden sm:inline text-xs font-medium whitespace-nowrap ${
-                opts.summaryToneClass ?? 'text-[#5E6678] dark:text-[#A2ABB9]'
+                opts.summaryToneClass ?? 'text-[#5E6678] dark:text-[#8E97A6]'
               }`}
             >
               {opts.summary}
             </span>
-            <span className="w-7 h-7 rounded-lg bg-[#F6F7FB] dark:bg-[#232732] border border-[#E7ECF3] dark:border-[#343A48] flex items-center justify-center text-[#5E6678] dark:text-[#A2ABB9]">
-              {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+            <span className="w-7 h-7 rounded-lg bg-[#F6F7FB] dark:bg-[#232834] border border-[#E3E8F0] dark:border-[#2E3442] flex items-center justify-center text-[#5E6678] dark:text-[#9CA5B4] transition-transform duration-150">
+              <ChevronRight
+                className={`w-4 h-4 transition-transform duration-150 ${
+                  isOpen ? 'rotate-90' : ''
+                }`}
+              />
             </span>
           </div>
         </button>
 
         {isOpen && (
-          <div className="px-5 pb-5 pt-4 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-4">
+          <div className="cadence-expand px-5 pb-5 pt-4 border-t border-[#E3E8F0] dark:border-[#272D3B] space-y-4">
             {opts.children}
           </div>
         )}

@@ -8,6 +8,20 @@
 }
 
 @layer base {
+  :root {
+    color-scheme: light;
+    --cadence-scrollbar-track: transparent;
+    --cadence-scrollbar-thumb: rgba(94, 102, 120, 0.28);
+    --cadence-scrollbar-thumb-hover: rgba(94, 102, 120, 0.48);
+  }
+
+  html.dark {
+    color-scheme: dark;
+    --cadence-scrollbar-track: transparent;
+    --cadence-scrollbar-thumb: rgba(162, 171, 185, 0.22);
+    --cadence-scrollbar-thumb-hover: rgba(162, 171, 185, 0.42);
+  }
+
   html,
   body,
   #root {
@@ -32,10 +46,121 @@
     font-family: var(--font-display);
     text-wrap: balance;
   }
+
+  /* Crisp, consistent keyboard focus rings */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [role="button"]:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid rgba(71, 114, 250, 0.65);
+    outline-offset: 2px;
+  }
+
+  html.dark button:focus-visible,
+  html.dark a:focus-visible,
+  html.dark input:focus-visible,
+  html.dark select:focus-visible,
+  html.dark textarea:focus-visible,
+  html.dark [role="button"]:focus-visible,
+  html.dark [tabindex]:focus-visible {
+    outline-color: rgba(108, 146, 255, 0.72);
+  }
+
+  /* Thin, theme-aware scrollbars */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--cadence-scrollbar-thumb) var(--cadence-scrollbar-track);
+  }
+
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: var(--cadence-scrollbar-track);
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--cadence-scrollbar-thumb);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--cadence-scrollbar-thumb-hover);
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Compositor-only UI motion primitives */
+@keyframes cadence-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cadence-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes cadence-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cadence-expand-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.cadence-backdrop {
+  animation: cadence-fade-in 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.cadence-modal {
+  animation: cadence-pop-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.cadence-toast {
+  animation: cadence-slide-up 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.cadence-expand {
+  animation: cadence-expand-in 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -162,11 +162,11 @@ export function DiscardConfirmDialog({
         e.stopPropagation();
         if (e.target === e.currentTarget) onCancel();
       }}
-      className="fixed inset-0 z-[80] bg-[#111318]/45 flex items-center justify-center p-4"
+      className="cadence-backdrop fixed inset-0 z-[80] bg-[#111318]/50 backdrop-blur-[2px] flex items-center justify-center p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl shadow-lg p-5 space-y-4"
+        className="cadence-modal w-full max-w-sm bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2E3442] rounded-2xl shadow-xl p-5 space-y-4"
       >
         <div className="flex items-start gap-3">
           <div className="w-9 h-9 rounded-xl bg-[#FDE8E9] dark:bg-[#561B21] text-[#E13B44] dark:text-[#FF6B72] flex items-center justify-center shrink-0">

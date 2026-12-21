@@ -1,7 +1,8 @@
 import type { Timestamp } from 'firebase/firestore';
 
 export type TaskPriority = 'HIGH' | 'MEDIUM' | 'LOW';
-export type TaskFilterScope = 'TODAY' | 'UPCOMING' | 'OVERDUE' | 'ALL' | 'COMPLETED';
+export type TaskType = 'STANDARD' | 'GENERAL';
+export type TaskFilterScope = 'TODAY' | 'GENERAL' | 'UPCOMING' | 'OVERDUE' | 'ALL' | 'COMPLETED';
 export type CalendarRange = '1D' | '3D' | '1W' | '2W' | '1M' | '3M' | '6M' | '1Y';
 export type AimHorizon = '1M' | '3M' | '6M' | '1Y' | 'YEARS' | 'ONGOING';
 export type AimStatus = 'ACTIVE' | 'PAUSED' | 'ACHIEVED';
@@ -23,10 +24,67 @@ export type CadenceTab =
   | 'journal'
   | 'settings';
 
+export interface SubtaskChildItem {
+  id: string;
+  title: string;
+  completed: boolean;
+  notes?: string;
+  priority?: TaskPriority;
+  category?: string;
+  dueAtMillis?: number | null;
+  completedAtMillis?: number | null;
+}
+
+export interface DailyTaskLogEntry {
+  dayKey: string;
+  note: string;
+  completed: boolean;
+  completedSubtaskIds?: string[];
+  completedChildKeys?: string[];
+  updatedAtMillis?: number;
+}
+
 export interface SubtaskItem {
   id: string;
   title: string;
   completed: boolean;
+  notes?: string;
+  priority?: TaskPriority;
+  category?: string;
+  dueAtMillis?: number | null;
+  reminderEnabled?: boolean;
+  dailyReminderEnabled?: boolean;
+  dailyReminderHour?: number;
+  dailyReminderMinute?: number;
+  dailyReminderRandomEnabled?: boolean;
+  dailyReminderRandomCount?: number;
+  dailyReminderRandomStartHour?: number;
+  dailyReminderRandomEndHour?: number;
+  completedAtMillis?: number | null;
+  children?: SubtaskChildItem[];
+}
+
+export interface ProjectedSubtaskEntry {
+  kind: 'subtask';
+  key: string;
+  parentTask: TaskItem;
+  subtask: SubtaskItem;
+  title: string;
+  notes: string;
+  priority: TaskPriority;
+  category: string;
+  aimId?: string | null;
+  dueAtMillis?: number | null;
+  reminderEnabled: boolean;
+  dailyReminderEnabled: boolean;
+  dailyReminderHour: number;
+  dailyReminderMinute: number;
+  dailyReminderRandomEnabled: boolean;
+  dailyReminderRandomCount: number;
+  dailyReminderRandomStartHour: number;
+  dailyReminderRandomEndHour: number;
+  completed: boolean;
+  completedAtMillis?: number | null;
 }
 
 export interface AimItem {
@@ -67,6 +125,9 @@ export interface TaskItem {
   dailyReminderRandomEndHour?: number;
   completed: boolean;
   completedAtMillis?: number | null;
+  taskType?: TaskType;
+  priorityBySubtasks?: boolean;
+  dailyLogs?: DailyTaskLogEntry[];
   subtasks?: SubtaskItem[];
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
@@ -85,6 +146,7 @@ export interface TimeBlockItem {
   priority: TaskPriority;
   category: string;
   linkedTaskId?: string | null;
+  linkedSubtaskId?: string | null;
   aimId?: string | null;
   completed: boolean;
   createdAt: Timestamp | null;
@@ -202,7 +264,7 @@ export const DEFAULT_CADENCE_PREFERENCES: CadencePreferences = {
   defaultCurrencySymbol: '',
 };
 
-export const PRESET_CATEGORIES = ['Work', 'Personal', 'Health', 'Errands', 'Focus'] as const;
+export const PRESET_CATEGORIES = ['General', 'Work', 'Personal', 'Health', 'Errands', 'Focus'] as const;
 
 export const AIM_HORIZONS: { id: AimHorizon; label: string; shortLabel: string }[] = [
   { id: '1M', label: '1 Month', shortLabel: '1M' },
@@ -275,6 +337,11 @@ export const CADENCE_LIMITS = {
   SUBTASKS_MAX: 30,
   SUBTASK_ID_MAX: 64,
   SUBTASK_TITLE_MAX: 120,
+  SUBTASK_NOTES_MAX: 600,
+  SUBTASK_CHILDREN_MAX: 20,
+  SUBTASK_CHILD_NOTES_MAX: 400,
+  DAILY_LOGS_MAX: 60,
+  DAILY_LOG_NOTE_MAX: 600,
   AIM_DESC_MAX: 1500,
   AIM_MILESTONES_MAX: 30,
   AIM_YEARS_MIN: 2,

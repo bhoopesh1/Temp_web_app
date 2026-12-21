@@ -1,19 +1,39 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Clock, Lock, Plus } from 'lucide-react';
 import {
+  Bell,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  FileText,
+  Lock,
+  Pencil,
+  Plus,
+  Repeat,
+  Shuffle,
+} from 'lucide-react';
+import {
+  buildCalendarSubtasksByDay,
   buildCalendarTasksByDay,
   buildLedgerCalendarEventsByDay,
   buildMonthGrid,
   formatDayChipLabel,
   formatDayKey,
+  formatDueAtMillis,
   formatLedgerAmount,
   formatRange,
-  getSubtaskProgress,
+  getSubtaskChildProgress,
+  getSubtaskProgressForDay,
   getTodayDayKey,
-  hasIncompleteSubtasks,
+  hasIncompleteSubtasksForDay,
+  isGeneralTask,
+  isSubtaskCompletedForDay,
+  isTaskCompletedForDay,
   LEDGER_TYPE_META,
   parseDayKey,
+  resolveEffectiveTaskPriority,
   resolveLedgerCurrencySymbol,
+  resolveSubtaskCategory,
+  resolveSubtaskPriority,
   shiftDayKey,
   shiftMonthKey,
 } from '../lib/cadenceLogic';
@@ -23,9 +43,17 @@ import {
   type CalendarRange,
   type JournalEntryItem,
   type LedgerEntryItem,
+  type SubtaskItem,
   type TaskItem,
+  type TaskPriority,
   type TimeBlockItem,
 } from '../types/cadence';
+
+const SUBTASK_PRIO_COLOR: Record<TaskPriority, string> = {
+  HIGH: 'text-[#E13B44] dark:text-[#FF6B72]',
+  MEDIUM: 'text-[#D97706] dark:text-[#FBBF24]',
+  LOW: 'text-[#149E73] dark:text-[#34D399]',
+};
 
 interface CalendarViewProps {
   tasks: TaskItem[];
@@ -33,9 +61,10 @@ interface CalendarViewProps {
   journalEntries: JournalEntryItem[];
   ledgerEntries?: LedgerEntryItem[];
   defaultCurrencySymbol?: string;
-  onToggleTask: (task: TaskItem) => void;
-  onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
+  onToggleTask: (task: TaskItem, dayKey?: string) => void;
+  onToggleSubtask: (task: TaskItem, subtaskId: string, dayKey?: string) => Promise<void>;
   onOpenTaskEditor: (task: TaskItem) => void;
+  onOpenSubtaskEditor?: (task: TaskItem, subtask: SubtaskItem) => void;
   onCreateTaskForDay: (dayKey: string) => void;
   onOpenBlocksForDay: (dayKey: string) => void;
   onOpenJournalForDay: (dayKey: string) => void;
@@ -53,6 +82,7 @@ export function CalendarView({
   onToggleTask,
   onToggleSubtask,
   onOpenTaskEditor,
+  onOpenSubtaskEditor,
   onCreateTaskForDay,
   onOpenBlocksForDay,
   onOpenJournalForDay,
@@ -73,11 +103,17 @@ export function CalendarView({
     [tasks, todayKey],
   );
 
+  const subtasksByDay = useMemo(
+    () => buildCalendarSubtasksByDay(tasks, todayKey),
+    [tasks, todayKey],
+  );
+
   const unscheduledTasks = useMemo(
     () =>
       tasks.filter(
         (t) =>
           !t.completed &&
+          !isGeneralTask(t) &&
           t.dueAtMillis == null &&
           !t.dailyReminderEnabled &&
           !t.dailyReminderRandomEnabled,
@@ -216,6 +252,7 @@ export function CalendarView({
   }, [range, cursorYear, cursorMonthIndex]);
 
   const dayTasks = tasksByDay[selectedDayKey] ?? [];
+  const daySubtasks = subtasksByDay[selectedDayKey] ?? [];
   const dayBlocks = [...(blocksByDay[selectedDayKey] ?? [])].sort(
     (a, b) => a.startMinuteOfDay - b.startMinuteOfDay,
   );
@@ -293,8 +330,10 @@ export function CalendarView({
                 <p className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
                   {formatDayChipLabel(selectedDayKey)}
                 </p>
-                <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] mt-0.5 font-mono tabular-nums">
-                  {dayTasks.length} tasks · {dayBlocks.length} blocks · {dayJournal.length} journal
+                <p className="text-xs text-[#5E6678] dark:text-[#8E97A6] mt-0.5 font-mono tabular-nums">
+                  {dayTasks.length + daySubtasks.length}{' '}
+                  {dayTasks.length + daySubtasks.length === 1 ? 'item' : 'items'} · {dayBlocks.length}{' '}
+                  {dayBlocks.length === 1 ? 'block' : 'blocks'} · {dayJournal.length} journal
                   {dayLedger.length > 0 ? ` · ${dayLedger.length} ledger` : ''}
                 </p>
               </div>
@@ -346,9 +385,12 @@ export function CalendarView({
                 </p>
                 <div className="divide-y divide-[#E7ECF3] dark:divide-[#272C38] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl overflow-hidden">
                   {dayTasks.map((t) => {
-                    const locked = !t.completed && hasIncompleteSubtasks(t);
-                    const subProgress = getSubtaskProgress(t);
+                    const isGeneral = isGeneralTask(t);
+                    const doneOnDay = isTaskCompletedForDay(t, selectedDayKey);
+                    const locked = !doneOnDay && hasIncompleteSubtasksForDay(t, selectedDayKey);
+                    const subProgress = getSubtaskProgressForDay(t, selectedDayKey);
                     const expanded = Boolean(expandedTaskIds[t.id]);
+                    const effectiveParent = { ...t, priority: resolveEffectiveTaskPriority(t) };
                     return (
                       <div
                         key={t.id}
@@ -366,7 +408,7 @@ export function CalendarView({
                               if (locked) {
                                 setExpandedTaskIds((prev) => ({ ...prev, [t.id]: true }));
                               }
-                              onToggleTask(t);
+                              onToggleTask(t, selectedDayKey);
                             }}
                             onDoubleClick={(e) => e.stopPropagation()}
                             title={
@@ -377,7 +419,7 @@ export function CalendarView({
                             aria-label={`Toggle "${t.title}"`}
                             className="w-4 h-4 rounded border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] flex items-center justify-center shrink-0 cursor-pointer"
                           >
-                            {t.completed ? (
+                            {doneOnDay ? (
                               <span className="w-2.5 h-2.5 rounded-xs bg-[#149E73]" />
                             ) : locked ? (
                               <Lock className="w-2.5 h-2.5 text-[#5E6678]" />
@@ -385,7 +427,7 @@ export function CalendarView({
                           </button>
                           <span
                             className={`flex-1 truncate font-medium ${
-                              t.completed
+                              doneOnDay
                                 ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
                                 : 'text-[#1A1D24] dark:text-[#F2F4F8]'
                             }`}
@@ -397,14 +439,19 @@ export function CalendarView({
                               {subProgress.done}/{subProgress.total}
                             </span>
                           )}
-                          <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
-                            {t.dailyReminderEnabled && t.dailyReminderRandomEnabled
-                              ? 'Daily + Random'
-                              : t.dailyReminderEnabled
-                                ? 'Daily'
-                                : t.dailyReminderRandomEnabled
-                                  ? `Random ${t.dailyReminderRandomCount ?? 2}×`
-                                  : t.category}
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                            {isGeneral && <Repeat className="w-3 h-3 text-[#4772FA] dark:text-[#6C92FF]" />}
+                            <span>
+                              {isGeneral
+                                ? 'Daily repeat'
+                                : t.dailyReminderEnabled && t.dailyReminderRandomEnabled
+                                  ? 'Daily + Random'
+                                  : t.dailyReminderEnabled
+                                    ? 'Daily'
+                                    : t.dailyReminderRandomEnabled
+                                      ? `Random ${t.dailyReminderRandomCount ?? 2}×`
+                                      : t.category}
+                            </span>
                           </span>
                         </div>
 
@@ -412,34 +459,153 @@ export function CalendarView({
                           <ul
                             onClick={(e) => e.stopPropagation()}
                             onDoubleClick={(e) => e.stopPropagation()}
-                            className="pl-7 space-y-1 cursor-default"
+                            className="pl-7 space-y-1.5 cursor-default"
                           >
-                            {(t.subtasks ?? []).map((sub) => (
-                              <li key={sub.id}>
-                                <label className="flex items-center gap-2 text-xs cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={sub.completed}
-                                    onChange={() => void onToggleSubtask(t, sub.id)}
-                                    className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
-                                  />
-                                  <span
-                                    className={
-                                      sub.completed
-                                        ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                                        : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                                    }
-                                  >
-                                    {sub.title}
-                                  </span>
-                                </label>
-                              </li>
-                            ))}
+                            {(t.subtasks ?? []).map((sub, idx) => {
+                              const subDone = isSubtaskCompletedForDay(t, sub, selectedDayKey);
+                              const childProg = getSubtaskChildProgress(sub, t, selectedDayKey);
+                              const sPrio = resolveSubtaskPriority(sub, effectiveParent);
+                              const sCat = resolveSubtaskCategory(sub, effectiveParent);
+                              const sDue = formatDueAtMillis(sub.dueAtMillis);
+                              return (
+                                <li
+                                  key={sub.id}
+                                  onDoubleClick={() => onOpenSubtaskEditor?.(t, sub)}
+                                  className="flex items-start justify-between gap-2 text-xs cursor-pointer"
+                                >
+                                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                                    <input
+                                      type="checkbox"
+                                      checked={subDone}
+                                      onDoubleClick={(e) => e.stopPropagation()}
+                                      onChange={() => void onToggleSubtask(t, sub.id, selectedDayKey)}
+                                      className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <span
+                                        className={`block truncate ${
+                                          subDone
+                                            ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                            : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                        }`}
+                                      >
+                                        <span className="font-mono tabular-nums text-[10px] text-[#5E6678] dark:text-[#A2ABB9] mr-1">
+                                          #{idx + 1}
+                                        </span>
+                                        {sub.title}
+                                      </span>
+                                      <span className="flex flex-wrap items-center gap-1.5 text-[10px] text-[#5E6678] dark:text-[#A2ABB9]">
+                                        <span className={`font-medium ${SUBTASK_PRIO_COLOR[sPrio]}`}>
+                                          {sPrio}
+                                        </span>
+                                        <span aria-hidden="true">·</span>
+                                        <span>{sCat}</span>
+                                        {childProg.total > 0 && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
+                                              {childProg.done}/{childProg.total} sub-steps
+                                            </span>
+                                          </>
+                                        )}
+                                        {sDue && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span className="font-mono tabular-nums">{sDue}</span>
+                                          </>
+                                        )}
+                                        {Boolean((sub.notes ?? '').trim()) && <FileText className="w-2.5 h-2.5 opacity-75" />}
+                                        {sub.reminderEnabled && <Bell className="w-2.5 h-2.5 opacity-75" />}
+                                        {sub.dailyReminderEnabled && <Repeat className="w-2.5 h-2.5 text-[#4772FA]" />}
+                                        {sub.dailyReminderRandomEnabled && <Shuffle className="w-2.5 h-2.5 text-[#149E73]" />}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  {onOpenSubtaskEditor && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenSubtaskEditor(t, sub)}
+                                      aria-label={`Edit subtask "${sub.title}"`}
+                                      className="p-0.5 rounded text-[#5E6678] hover:text-[#4772FA] shrink-0 cursor-pointer"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </li>
+                              );
+                            })}
                           </ul>
                         )}
                       </div>
                     );
                   })}
+                </div>
+              </div>
+            )}
+
+            {daySubtasks.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                  Scheduled Subtasks ({daySubtasks.length})
+                </p>
+                <div className="divide-y divide-[#E7ECF3] dark:divide-[#272C38] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl overflow-hidden">
+                  {daySubtasks.map((entry) => (
+                    <div
+                      key={entry.key}
+                      onDoubleClick={() => onOpenSubtaskEditor?.(entry.parentTask, entry.subtask)}
+                      className="px-4 py-2.5 bg-[#F6F7FB] dark:bg-[#181B22] text-xs cursor-pointer select-none flex items-center gap-3"
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onToggleSubtask(entry.parentTask, entry.subtask.id);
+                        }}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        aria-label={`Toggle subtask "${entry.title}"`}
+                        className="w-4 h-4 rounded border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] flex items-center justify-center shrink-0 cursor-pointer"
+                      >
+                        {entry.completed ? (
+                          <span className="w-2.5 h-2.5 rounded-xs bg-[#149E73]" />
+                        ) : null}
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`truncate font-medium ${
+                            entry.completed
+                              ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                              : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                          }`}
+                        >
+                          {entry.title}
+                        </p>
+                        <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] truncate">
+                          <span className={`font-medium ${SUBTASK_PRIO_COLOR[entry.priority]}`}>
+                            {entry.priority}
+                          </span>
+                          <span aria-hidden="true"> · </span>
+                          <span>{entry.category}</span>
+                          <span aria-hidden="true"> · </span>
+                          <span className="text-[#4772FA] dark:text-[#6C92FF]">
+                            from {entry.parentTask.title}
+                          </span>
+                        </p>
+                      </div>
+                      {onOpenSubtaskEditor && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenSubtaskEditor(entry.parentTask, entry.subtask);
+                          }}
+                          aria-label={`Edit subtask "${entry.title}"`}
+                          className="p-1 rounded text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
@@ -497,9 +663,18 @@ export function CalendarView({
               const isSelected = dk === selectedDayKey;
               const isToday = dk === todayKey;
               const dTasks = tasksByDay[dk] ?? [];
+              const dSubtasks = subtasksByDay[dk] ?? [];
               const dBlocks = blocksByDay[dk] ?? [];
               const dJournal = journalByDay[dk] ?? [];
               const dLedger = ledgerEventsByDay[dk] ?? [];
+              const combinedItems = [
+                ...dTasks.map((t) => ({
+                  key: t.id,
+                  title: t.title,
+                  completed: isTaskCompletedForDay(t, dk),
+                })),
+                ...dSubtasks.map((s) => ({ key: s.key, title: s.title, completed: s.completed })),
+              ];
               return (
                 <button
                   key={dk}
@@ -527,19 +702,19 @@ export function CalendarView({
                   </div>
 
                   <div className="space-y-1 text-[11px]">
-                    {dTasks.slice(0, 2).map((t) => (
+                    {combinedItems.slice(0, 2).map((item) => (
                       <p
-                        key={t.id}
+                        key={item.key}
                         className={`truncate ${
-                          t.completed ? 'line-through opacity-60' : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                          item.completed ? 'line-through opacity-60' : 'text-[#1A1D24] dark:text-[#F2F4F8]'
                         }`}
                       >
-                        • {t.title}
+                        • {item.title}
                       </p>
                     ))}
-                    {dTasks.length > 2 && (
+                    {combinedItems.length > 2 && (
                       <p className="text-[10px] font-mono text-[#5E6678] dark:text-[#A2ABB9]">
-                        +{dTasks.length - 2} more
+                        +{combinedItems.length - 2} more
                       </p>
                     )}
                     <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-[#5E6678] dark:text-[#A2ABB9] pt-0.5">
@@ -574,43 +749,70 @@ export function CalendarView({
                 const isSelected = cell.dayKey === selectedDayKey;
                 const isToday = cell.dayKey === todayKey;
                 const tCount = tasksByDay[cell.dayKey]?.length ?? 0;
+                const sCount = subtasksByDay[cell.dayKey]?.length ?? 0;
                 const bCount = blocksByDay[cell.dayKey]?.length ?? 0;
                 const jCount = journalByDay[cell.dayKey]?.length ?? 0;
                 const lCount = ledgerEventsByDay[cell.dayKey]?.length ?? 0;
+
+                const totalDots = [
+                  tCount > 0 ? 'bg-[#1A1D24] dark:bg-[#E5E9F0]' : null,
+                  sCount > 0 ? 'bg-[#4772FA] dark:bg-[#6C92FF]' : null,
+                  bCount > 0 ? 'bg-[#149E73] dark:bg-[#34D399]' : null,
+                  jCount > 0 ? 'bg-[#6366F1] dark:bg-[#818CF8]' : null,
+                  lCount > 0 ? 'bg-[#D97706] dark:bg-[#FBBF24]' : null,
+                ].filter(Boolean) as string[];
 
                 return (
                   <button
                     key={cell.dayKey}
                     type="button"
                     onClick={() => setSelectedDayKey(cell.dayKey)}
-                    className={`min-h-[84px] p-2.5 rounded-xl border text-left flex flex-col justify-between transition-colors cursor-pointer ${
+                    className={`min-h-[84px] p-2.5 rounded-xl border text-left flex flex-col justify-between transition-colors duration-150 cursor-pointer ${
                       isSelected
-                        ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E3272]/60'
+                        ? 'border-[#4772FA] bg-[#EDF2FF] dark:bg-[#1E2F63]/70 shadow-xs'
                         : isToday
-                          ? 'border-[#149E73] bg-[#DDF5EC]/60 dark:bg-[#0D4D3A]/50'
-                          : 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] hover:bg-white dark:hover:bg-[#232732]'
-                    } ${!cell.inCurrentMonth ? 'opacity-45' : ''}`}
+                          ? 'border-[#149E73] bg-[#E8F7F2]/75 dark:bg-[#103D2F]/60'
+                          : 'border-[#E3E8F0] dark:border-[#282E3B] bg-[#F8F9FC] dark:bg-[#181B22] hover:bg-white dark:hover:bg-[#222732] hover:border-[#C5CEDD] dark:hover:border-[#3A4254]'
+                    } ${!cell.inCurrentMonth ? 'opacity-40' : ''}`}
                   >
-                    <span
-                      className={`text-xs font-mono tabular-nums font-semibold ${
-                        isToday
-                          ? 'text-[#149E73] dark:text-[#34D399]'
-                          : isSelected
-                            ? 'text-[#153494] dark:text-[#DCE6FF]'
-                            : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                      }`}
-                    >
-                      {cell.dayNumber}
-                    </span>
+                    <div className="flex items-center justify-between gap-1 w-full">
+                      <span
+                        className={`text-xs font-mono tabular-nums font-semibold ${
+                          isToday
+                            ? 'text-[#0E7A58] dark:text-[#34D399]'
+                            : isSelected
+                              ? 'text-[#153494] dark:text-[#DCE6FF]'
+                              : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                        }`}
+                      >
+                        {cell.dayNumber}
+                      </span>
+                      {totalDots.length > 0 && (
+                        <span className="flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                          {totalDots.map((cls, dotIdx) => (
+                            <span key={dotIdx} className={`w-1.5 h-1.5 rounded-full ${cls}`} />
+                          ))}
+                        </span>
+                      )}
+                    </div>
 
-                    <div className="space-y-0.5 text-[10px] font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
-                      {tCount > 0 && <div>{tCount}t</div>}
-                      {bCount > 0 && <div>{bCount}b</div>}
+                    <div className="space-y-0.5 text-[10px] font-mono tabular-nums text-[#5E6678] dark:text-[#9CA5B4] leading-tight">
+                      {tCount > 0 && <div>{tCount} {tCount === 1 ? 'task' : 'tasks'}</div>}
+                      {sCount > 0 && (
+                        <div className="text-[#4772FA] dark:text-[#6C92FF]">
+                          {sCount} sub
+                        </div>
+                      )}
+                      {bCount > 0 && (
+                        <div className="text-[#0E7A58] dark:text-[#34D399]">
+                          {bCount} {bCount === 1 ? 'blk' : 'blks'}
+                        </div>
+                      )}
                       {jCount > 0 && (
-                        <div className="text-[#4772FA] dark:text-[#6C92FF]">Journal</div>
+                        <div className="text-[#6366F1] dark:text-[#818CF8]">Journal</div>
                       )}
                       {lCount > 0 && (
-                        <div className="text-[#D97706] dark:text-[#FBBF24]">{lCount}L</div>
+                        <div className="text-[#D97706] dark:text-[#FBBF24]">{lCount} ledger</div>
                       )}
                     </div>
                   </button>
@@ -642,6 +844,7 @@ export function CalendarView({
                     const isToday = cell.dayKey === todayKey;
                     const hasActivity =
                       (tasksByDay[cell.dayKey]?.length ?? 0) > 0 ||
+                      (subtasksByDay[cell.dayKey]?.length ?? 0) > 0 ||
                       (blocksByDay[cell.dayKey]?.length ?? 0) > 0 ||
                       (journalByDay[cell.dayKey]?.length ?? 0) > 0 ||
                       (ledgerEventsByDay[cell.dayKey]?.length ?? 0) > 0;
@@ -716,9 +919,12 @@ export function CalendarView({
             ) : (
               <ul className="space-y-2">
                 {dayTasks.map((t) => {
-                  const locked = !t.completed && hasIncompleteSubtasks(t);
-                  const subProgress = getSubtaskProgress(t);
+                  const isGeneral = isGeneralTask(t);
+                  const doneOnDay = isTaskCompletedForDay(t, selectedDayKey);
+                  const locked = !doneOnDay && hasIncompleteSubtasksForDay(t, selectedDayKey);
+                  const subProgress = getSubtaskProgressForDay(t, selectedDayKey);
                   const expanded = Boolean(expandedTaskIds[t.id]);
+                  const effectiveParent = { ...t, priority: resolveEffectiveTaskPriority(t) };
                   return (
                     <li
                       key={t.id}
@@ -731,14 +937,14 @@ export function CalendarView({
                       <div className="flex items-center gap-2.5">
                         <input
                           type="checkbox"
-                          checked={t.completed}
+                          checked={doneOnDay}
                           onClick={(e) => e.stopPropagation()}
                           onDoubleClick={(e) => e.stopPropagation()}
                           onChange={() => {
                             if (locked) {
                               setExpandedTaskIds((prev) => ({ ...prev, [t.id]: true }));
                             }
-                            onToggleTask(t);
+                            onToggleTask(t, selectedDayKey);
                           }}
                           title={
                             locked
@@ -749,7 +955,7 @@ export function CalendarView({
                         />
                         <span
                           className={`truncate flex-1 ${
-                            t.completed
+                            doneOnDay
                               ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
                               : 'text-[#1A1D24] dark:text-[#F2F4F8]'
                           }`}
@@ -762,13 +968,18 @@ export function CalendarView({
                             {subProgress.done}/{subProgress.total}
                           </span>
                         )}
-                        {(t.dailyReminderEnabled || t.dailyReminderRandomEnabled) && (
-                          <span className="text-[10px] font-mono text-[#4772FA] dark:text-[#6C92FF] shrink-0">
-                            {t.dailyReminderEnabled && t.dailyReminderRandomEnabled
-                              ? 'Daily+Rand'
-                              : t.dailyReminderEnabled
+                        {(isGeneral || t.dailyReminderEnabled || t.dailyReminderRandomEnabled) && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[#4772FA] dark:text-[#6C92FF] shrink-0">
+                            {isGeneral && <Repeat className="w-2.5 h-2.5" />}
+                            <span>
+                              {isGeneral
                                 ? 'Daily'
-                                : `Rand ${t.dailyReminderRandomCount ?? 2}×`}
+                                : t.dailyReminderEnabled && t.dailyReminderRandomEnabled
+                                  ? 'Daily+Rand'
+                                  : t.dailyReminderEnabled
+                                    ? 'Daily'
+                                    : `Rand ${t.dailyReminderRandomCount ?? 2}×`}
+                            </span>
                           </span>
                         )}
                       </div>
@@ -777,35 +988,144 @@ export function CalendarView({
                         <ul
                           onClick={(e) => e.stopPropagation()}
                           onDoubleClick={(e) => e.stopPropagation()}
-                          className="pl-6 space-y-1 cursor-default"
+                          className="pl-6 space-y-1.5 cursor-default"
                         >
-                          {(t.subtasks ?? []).map((sub) => (
-                            <li key={sub.id}>
-                              <label className="flex items-center gap-2 text-xs cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={sub.completed}
-                                  onChange={() => void onToggleSubtask(t, sub.id)}
-                                  className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
-                                />
-                                <span
-                                  className={
-                                    sub.completed
-                                      ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                                      : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                                  }
-                                >
-                                  {sub.title}
-                                </span>
-                              </label>
-                            </li>
-                          ))}
+                          {(t.subtasks ?? []).map((sub, idx) => {
+                            const subDone = isSubtaskCompletedForDay(t, sub, selectedDayKey);
+                            const childProg = getSubtaskChildProgress(sub, t, selectedDayKey);
+                            const sPrio = resolveSubtaskPriority(sub, effectiveParent);
+                            const sCat = resolveSubtaskCategory(sub, effectiveParent);
+                            const sDue = formatDueAtMillis(sub.dueAtMillis);
+                            return (
+                              <li
+                                key={sub.id}
+                                onDoubleClick={() => onOpenSubtaskEditor?.(t, sub)}
+                                className="flex items-start justify-between gap-2 text-xs cursor-pointer"
+                              >
+                                <div className="flex items-start gap-2 min-w-0 flex-1">
+                                  <input
+                                    type="checkbox"
+                                    checked={subDone}
+                                    onDoubleClick={(e) => e.stopPropagation()}
+                                    onChange={() => void onToggleSubtask(t, sub.id, selectedDayKey)}
+                                    className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                                  />
+                                  <div className="min-w-0">
+                                    <span
+                                      className={`block truncate ${
+                                        subDone
+                                          ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                          : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                      }`}
+                                    >
+                                      <span className="font-mono tabular-nums text-[10px] text-[#5E6678] dark:text-[#A2ABB9] mr-1">
+                                        #{idx + 1}
+                                      </span>
+                                      {sub.title}
+                                    </span>
+                                    <span className="flex flex-wrap items-center gap-1 text-[10px] text-[#5E6678] dark:text-[#A2ABB9]">
+                                      <span className={`font-medium ${SUBTASK_PRIO_COLOR[sPrio]}`}>
+                                        {sPrio}
+                                      </span>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{sCat}</span>
+                                      {childProg.total > 0 && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
+                                            {childProg.done}/{childProg.total}
+                                          </span>
+                                        </>
+                                      )}
+                                      {sDue && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="font-mono tabular-nums">{sDue}</span>
+                                        </>
+                                      )}
+                                    </span>
+                                  </div>
+                                </div>
+                                {onOpenSubtaskEditor && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenSubtaskEditor(t, sub)}
+                                    aria-label={`Edit subtask "${sub.title}"`}
+                                    className="p-0.5 rounded text-[#5E6678] hover:text-[#4772FA] shrink-0 cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </li>
+                            );
+                          })}
                         </ul>
                       )}
                     </li>
                   );
                 })}
               </ul>
+            )}
+
+            {daySubtasks.length > 0 && (
+              <div className="pt-2.5 mt-2.5 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-2">
+                <span className="text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                  Subtasks Due &amp; Daily ({daySubtasks.length})
+                </span>
+                <ul className="space-y-2">
+                  {daySubtasks.map((entry) => (
+                    <li
+                      key={entry.key}
+                      onDoubleClick={() => onOpenSubtaskEditor?.(entry.parentTask, entry.subtask)}
+                      className="flex items-start gap-2.5 text-xs cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={entry.completed}
+                        onClick={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onChange={() => void onToggleSubtask(entry.parentTask, entry.subtask.id)}
+                        className="mt-0.5 accent-[#149E73] w-3.5 h-3.5 cursor-pointer shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`truncate font-medium ${
+                            entry.completed
+                              ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                              : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                          }`}
+                        >
+                          {entry.title}
+                        </p>
+                        <p className="text-[10px] text-[#5E6678] dark:text-[#A2ABB9] truncate">
+                          <span className={`font-medium ${SUBTASK_PRIO_COLOR[entry.priority]}`}>
+                            {entry.priority}
+                          </span>
+                          <span aria-hidden="true"> · </span>
+                          <span>{entry.category}</span>
+                          <span aria-hidden="true"> · </span>
+                          <span className="text-[#4772FA] dark:text-[#6C92FF]">
+                            from {entry.parentTask.title}
+                          </span>
+                        </p>
+                      </div>
+                      {onOpenSubtaskEditor && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenSubtaskEditor(entry.parentTask, entry.subtask);
+                          }}
+                          aria-label={`Edit subtask "${entry.title}"`}
+                          className="p-0.5 rounded text-[#5E6678] hover:text-[#4772FA] shrink-0 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </div>
 
@@ -921,8 +1241,8 @@ export function CalendarView({
             </span>
             <ul className="space-y-2 max-h-48 overflow-y-auto">
               {unscheduledTasks.map((t) => {
-                const locked = !t.completed && hasIncompleteSubtasks(t);
-                const subProgress = getSubtaskProgress(t);
+                const locked = !t.completed && hasIncompleteSubtasksForDay(t, selectedDayKey);
+                const subProgress = getSubtaskProgressForDay(t, selectedDayKey);
                 return (
                   <li
                     key={t.id}

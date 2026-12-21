@@ -67,16 +67,16 @@ export function CadenceSidebar({
   ];
 
   return (
-    <aside className="w-[256px] shrink-0 h-full bg-[#EDF0F7] dark:bg-[#181B22] border-r border-[#D5DCE6] dark:border-[#272C38] flex flex-col justify-between select-none">
-      <div className="px-4 py-5 space-y-6">
-        <div className="px-2.5 flex items-center justify-between">
+    <aside className="w-[252px] shrink-0 h-full bg-[#EEF1F7] dark:bg-[#161920] border-r border-[#DCE2EC] dark:border-[#242936] flex flex-col justify-between select-none">
+      <div className="px-3.5 py-5 space-y-6">
+        <div className="px-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="/assets/cadence/cadence_logo.jpg"
               alt="Cadence logo"
-              className="w-8 h-8 rounded-lg object-cover shrink-0 border border-[#D5DCE6] dark:border-[#343A48]"
+              className="w-8 h-8 rounded-lg object-cover shrink-0 border border-[#D5DCE6] dark:border-[#2E3442] shadow-xs"
             />
-            <span className="font-display text-xl font-bold tracking-tight text-[#1A1D24] dark:text-[#F2F4F8] truncate">
+            <span className="font-display text-lg font-bold tracking-tight text-[#1A1D24] dark:text-[#F2F4F8] truncate">
               Cadence
             </span>
           </div>
@@ -85,13 +85,13 @@ export function CadenceSidebar({
             onClick={onToggleDarkMode}
             aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
             title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E5E9F2] dark:hover:bg-[#232732] transition-colors cursor-pointer"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E2E7F1] dark:hover:bg-[#222632] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] transition-colors duration-150 cursor-pointer shrink-0"
           >
             {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
         </div>
 
-        <nav aria-label="Primary Navigation" className="space-y-1">
+        <nav aria-label="Primary Navigation" className="space-y-0.5">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -99,19 +99,30 @@ export function CadenceSidebar({
               <button
                 key={item.id}
                 type="button"
+                aria-current={isActive ? 'page' : undefined}
                 onClick={() => onSelectTab(item.id)}
-                className={`w-full min-h-[42px] px-3 py-2 rounded-xl flex items-center justify-between text-sm transition-colors duration-150 cursor-pointer ${
+                className={`w-full min-h-[40px] px-3 py-2 rounded-xl flex items-center justify-between text-[13.5px] transition-colors duration-150 cursor-pointer ${
                   isActive
-                    ? 'bg-[#DDF5EC] dark:bg-[#113F31] text-[#0A4D38] dark:text-[#C5F7E3] font-semibold'
-                    : 'text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E5E9F2] dark:hover:bg-[#232732] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
+                    ? 'bg-[#DDF5EC] dark:bg-[#13382D] text-[#0A4D38] dark:text-[#A7F3D0] font-semibold'
+                    : 'text-[#555E70] dark:text-[#9CA5B4] hover:bg-[#E3E8F2] dark:hover:bg-[#20242F] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] font-medium'
                 }`}
               >
-                <span className="flex items-center gap-3 min-w-0">
-                  <Icon className="w-4 h-4 shrink-0" />
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon
+                    className={`w-4 h-4 shrink-0 transition-opacity ${
+                      isActive ? 'opacity-100' : 'opacity-80'
+                    }`}
+                  />
                   <span className="truncate whitespace-nowrap">{item.label}</span>
                 </span>
                 {item.badge !== undefined && (
-                  <span className="text-xs font-mono tabular-nums opacity-80 shrink-0 ml-2">
+                  <span
+                    className={`text-[11px] font-mono tabular-nums shrink-0 ml-2 ${
+                      isActive
+                        ? 'text-[#0A4D38]/80 dark:text-[#A7F3D0]/85 font-semibold'
+                        : 'text-[#5E6678]/85 dark:text-[#8E97A6]'
+                    }`}
+                  >
                     {item.badge}
                   </span>
                 )}
@@ -122,11 +133,11 @@ export function CadenceSidebar({
       </div>
 
       {/* Wi-Fi Host Status + Account Footer */}
-      <div className="p-4 border-t border-[#D5DCE6] dark:border-[#272C38] space-y-3">
+      <div className="p-3.5 border-t border-[#DCE2EC] dark:border-[#242936] space-y-2.5">
         <button
           type="button"
           onClick={onOpenWifiHost}
-          className="w-full px-3 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] hover:bg-[#F6F7FB] dark:hover:bg-[#232732] flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer"
+          className="w-full min-h-[38px] px-3 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#2C3240] bg-white/90 dark:bg-[#1C2029] hover:bg-white dark:hover:bg-[#232834] hover:border-[#BFC8D8] dark:hover:border-[#3A4254] flex items-center justify-between gap-2 text-xs transition-colors duration-150 cursor-pointer"
         >
           <span className="flex items-center gap-2 min-w-0">
             <Wifi
@@ -137,22 +148,22 @@ export function CadenceSidebar({
               }`}
             />
             <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate">
-              {wifiHostOnline ? 'Wi-Fi Host Ready' : 'Wi-Fi Host Connecting'}
+              {wifiHostOnline ? 'Wi-Fi Host Ready' : 'Wi-Fi Connecting'}
             </span>
           </span>
           <span
-            className={`w-2 h-2 rounded-full shrink-0 ${
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               wifiHostOnline ? 'bg-[#149E73]' : 'bg-[#D97706]'
             }`}
           />
         </button>
 
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 px-1">
           <div className="min-w-0">
             <p className="text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate">
               {isGuest ? 'Guest · On Device' : userDisplayName}
             </p>
-            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] truncate">
+            <p className="text-[11px] text-[#5E6678] dark:text-[#8E97A6] truncate">
               {isGuest ? 'Local Wi-Fi Host Mode' : userEmail}
             </p>
           </div>
@@ -161,7 +172,7 @@ export function CadenceSidebar({
             onClick={onSignOut}
             aria-label={isGuest ? 'Exit Guest mode' : 'Sign out'}
             title={isGuest ? 'Exit Guest mode / Sign in with Google' : 'Sign out'}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E5E9F2] dark:hover:bg-[#232732] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] transition-colors shrink-0 cursor-pointer"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#5E6678] dark:text-[#9CA5B4] hover:bg-[#E2E7F1] dark:hover:bg-[#222632] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] transition-colors duration-150 shrink-0 cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
           </button>

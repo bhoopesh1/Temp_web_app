@@ -2,11 +2,15 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import {
   ArrowDown,
   ArrowUp,
+  Bell,
   Check,
+  FileText,
   Link2,
   ListChecks,
   Lock,
   Pencil,
+  Repeat,
+  Shuffle,
   Target,
   Trash2,
   X,
@@ -14,17 +18,25 @@ import {
 import {
   appendNoteChecklistLine,
   capitalizeLeadingLetter,
+  formatDueAtMillis,
   formatDurationShort,
   formatRange,
-  getSubtaskProgress,
-  hasIncompleteSubtasks,
+  getSubtaskChildProgress,
+  getSubtaskProgressForDay,
+  hasIncompleteSubtasksForDay,
+  isSubtaskCompletedForDay,
+  isTaskCompletedForDay,
   parseNoteChecklistLines,
+  resolveEffectiveTaskPriority,
+  resolveSubtaskCategory,
+  resolveSubtaskPriority,
   toggleNoteChecklistLine,
 } from '../lib/cadenceLogic';
 import type { TimeBlockInput } from '../lib/cadenceFirestore';
 import {
   CADENCE_LIMITS,
   type AimItem,
+  type SubtaskItem,
   type TaskItem,
   type TaskPriority,
   type TimeBlockItem,
@@ -37,6 +49,7 @@ interface TimeBlockPopoverProps {
   anchorEl: HTMLElement | null;
   block: TimeBlockItem | null;
   linkedTask?: TaskItem;
+  linkedSubtask?: SubtaskItem;
   linkedAim?: AimItem;
   onClose: () => void;
   onToggleBlockCompleted?: (block: TimeBlockItem) => void;
@@ -46,12 +59,13 @@ interface TimeBlockPopoverProps {
   ) => Promise<void>;
   onDeleteBlock?: (block: TimeBlockItem) => void;
   onEditBlock?: (block: TimeBlockItem) => void;
-  onToggleTask: (task: TaskItem) => void;
-  onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
+  onToggleTask: (task: TaskItem, dayKey?: string) => void;
+  onToggleSubtask: (task: TaskItem, subtaskId: string, dayKey?: string) => Promise<void>;
   onAddSubtask: (task: TaskItem, title: string) => Promise<void>;
   onDeleteSubtask?: (task: TaskItem, subtaskId: string) => Promise<void>;
   onReorderSubtasks?: (task: TaskItem, fromIndex: number, toIndex: number) => Promise<void>;
   onOpenTaskEditor: (task: TaskItem) => void;
+  onOpenSubtaskEditor?: (task: TaskItem, subtask: SubtaskItem) => void;
 }
 
 const PRIORITY_BADGE: Record<TaskPriority, string> = {
@@ -72,6 +86,7 @@ export function TimeBlockPopover({
   anchorEl,
   block,
   linkedTask,
+  linkedSubtask,
   linkedAim,
   onClose,
   onToggleBlockCompleted,
@@ -84,6 +99,7 @@ export function TimeBlockPopover({
   onDeleteSubtask,
   onReorderSubtasks,
   onOpenTaskEditor,
+  onOpenSubtaskEditor,
 }: TimeBlockPopoverProps) {
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [position, setPosition] = useState<ComputedPosition | null>(null);
@@ -205,10 +221,16 @@ export function TimeBlockPopover({
   if (!anchorEl || !block) return null;
 
   const subtasks = linkedTask?.subtasks ?? [];
-  const subProgress = linkedTask ? getSubtaskProgress(linkedTask) : { done: 0, total: 0 };
+  const subProgress = linkedTask
+    ? getSubtaskProgressForDay(linkedTask, block.dayKey)
+    : { done: 0, total: 0 };
+  const linkedTaskDone = linkedTask ? isTaskCompletedForDay(linkedTask, block.dayKey) : false;
   const mainTaskBlocked = linkedTask
-    ? !linkedTask.completed && hasIncompleteSubtasks(linkedTask)
+    ? !linkedTaskDone && hasIncompleteSubtasksForDay(linkedTask, block.dayKey)
     : false;
+  const effectiveLinkedParent = linkedTask
+    ? { ...linkedTask, priority: resolveEffectiveTaskPriority(linkedTask) }
+    : undefined;
   const noteLines = !linkedTask ? parseNoteChecklistLines(block.notes) : [];
   const checklistLines = noteLines.filter((l) => l.isChecklist);
   const plainNoteLines = noteLines.filter((l) => !l.isChecklist && l.text.trim().length > 0);
@@ -234,6 +256,7 @@ export function TimeBlockPopover({
       priority: block.priority,
       category: block.category,
       linkedTaskId: block.linkedTaskId ?? null,
+      linkedSubtaskId: block.linkedSubtaskId ?? null,
       aimId: block.aimId ?? null,
       completed: block.completed,
     });
@@ -255,6 +278,7 @@ export function TimeBlockPopover({
       priority: block.priority,
       category: block.category,
       linkedTaskId: block.linkedTaskId ?? null,
+      linkedSubtaskId: block.linkedSubtaskId ?? null,
       aimId: block.aimId ?? null,
       completed: block.completed,
     });
@@ -375,16 +399,16 @@ export function TimeBlockPopover({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => onToggleTask(linkedTask)}
+                  onClick={() => onToggleTask(linkedTask, block.dayKey)}
                   title={
                     mainTaskBlocked
                       ? 'Complete all subtasks before completing main task'
-                      : linkedTask.completed
+                      : linkedTaskDone
                         ? 'Reopen main task'
                         : 'Mark main task completed'
                   }
                   className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap cursor-pointer ${
-                    linkedTask.completed
+                    linkedTaskDone
                       ? 'border-[#149E73] bg-[#DDF5EC] dark:bg-[#0D4D3A] text-[#0A4D38] dark:text-[#C4FAEA]'
                       : mainTaskBlocked
                         ? 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-[#5E6678] dark:text-[#A2ABB9]'
@@ -397,7 +421,7 @@ export function TimeBlockPopover({
                     <Check className="w-3 h-3" />
                   )}
                   <span>
-                    {linkedTask.completed
+                    {linkedTaskDone
                       ? 'Task Done'
                       : mainTaskBlocked
                         ? 'Finish subtasks'
@@ -417,67 +441,182 @@ export function TimeBlockPopover({
               </div>
             </div>
 
+            {linkedSubtask && (
+              <div className="p-2.5 rounded-xl bg-[#E7EEFF]/50 dark:bg-[#1E326E]/35 border border-[#4772FA]/30 flex items-start justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <p className="font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate">
+                    {linkedSubtask.title}
+                  </p>
+                  <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] mt-0.5">
+                    <span className={`font-medium ${PRIORITY_BADGE[resolveSubtaskPriority(linkedSubtask, linkedTask)]}`}>
+                      {resolveSubtaskPriority(linkedSubtask, linkedTask)}
+                    </span>
+                    <span aria-hidden="true"> · </span>
+                    <span>{resolveSubtaskCategory(linkedSubtask, linkedTask)}</span>
+                    {linkedSubtask.dueAtMillis != null && (
+                      <>
+                        <span aria-hidden="true"> · </span>
+                        <span className="font-mono tabular-nums">
+                          {formatDueAtMillis(linkedSubtask.dueAtMillis)}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                </div>
+                {onOpenSubtaskEditor && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenSubtaskEditor(linkedTask, linkedSubtask);
+                    }}
+                    className="px-2 py-1 rounded-lg border border-[#4772FA]/40 bg-white dark:bg-[#1C2029] text-[11px] font-medium text-[#4772FA] dark:text-[#6C92FF] whitespace-nowrap cursor-pointer shrink-0"
+                  >
+                    Edit Subtask
+                  </button>
+                )}
+              </div>
+            )}
+
             {subtasks.length > 0 ? (
               <ul className="space-y-1.5">
-                {subtasks.map((sub, idx) => (
-                  <li
-                    key={sub.id}
-                    className="flex items-center justify-between gap-1.5 text-xs px-2.5 py-1.5 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38]"
-                  >
-                    <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={sub.completed}
-                        onChange={() => void onToggleSubtask(linkedTask, sub.id)}
-                        className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
-                      />
-                      <span
-                        className={`break-words ${
-                          sub.completed
-                            ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                            : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                        }`}
-                      >
-                        {sub.title}
-                      </span>
-                    </label>
+                {subtasks.map((sub, idx) => {
+                  const subDone = isSubtaskCompletedForDay(linkedTask, sub, block.dayKey);
+                  const childProg = getSubtaskChildProgress(sub, linkedTask, block.dayKey);
+                  const subPrio = resolveSubtaskPriority(sub, effectiveLinkedParent ?? linkedTask);
+                  const subCat = resolveSubtaskCategory(sub, effectiveLinkedParent ?? linkedTask);
+                  const subDue = formatDueAtMillis(sub.dueAtMillis);
+                  const subOver =
+                    !subDone && sub.dueAtMillis != null && sub.dueAtMillis < Date.now();
+                  return (
+                    <li
+                      key={sub.id}
+                      onDoubleClick={() => {
+                        if (onOpenSubtaskEditor) {
+                          onClose();
+                          onOpenSubtaskEditor(linkedTask, sub);
+                        }
+                      }}
+                      className={`flex items-start justify-between gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border cursor-pointer ${
+                        linkedSubtask?.id === sub.id
+                          ? 'bg-[#E7EEFF]/45 dark:bg-[#1E326E]/30 border-[#4772FA]/45'
+                          : 'bg-[#F6F7FB] dark:bg-[#181B22] border-[#E7ECF3] dark:border-[#272C38]'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          checked={subDone}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onChange={() => void onToggleSubtask(linkedTask, sub.id, block.dayKey)}
+                          className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <span
+                            className={`block break-words ${
+                              subDone
+                                ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                            }`}
+                          >
+                            <span className="font-mono tabular-nums text-[10px] text-[#5E6678] dark:text-[#A2ABB9] mr-1">
+                              #{idx + 1}
+                            </span>
+                            {sub.title}
+                          </span>
+                          <span className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-[#5E6678] dark:text-[#A2ABB9]">
+                            <span className={`font-medium ${PRIORITY_BADGE[subPrio]}`}>
+                              {subPrio}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{subCat}</span>
+                            {childProg.total > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
+                                  {childProg.done}/{childProg.total} sub-steps
+                                </span>
+                              </>
+                            )}
+                            {subDue && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className={`font-mono tabular-nums ${
+                                    subOver ? 'text-[#E13B44] dark:text-[#FF6B72] font-medium' : ''
+                                  }`}
+                                >
+                                  {subDue}
+                                </span>
+                              </>
+                            )}
+                            {Boolean((sub.notes ?? '').trim()) && (
+                              <FileText className="w-2.5 h-2.5 opacity-75" />
+                            )}
+                            {sub.reminderEnabled && <Bell className="w-2.5 h-2.5 opacity-75" />}
+                            {sub.dailyReminderEnabled && (
+                              <Repeat className="w-2.5 h-2.5 text-[#4772FA]" />
+                            )}
+                            {sub.dailyReminderRandomEnabled && (
+                              <Shuffle className="w-2.5 h-2.5 text-[#149E73]" />
+                            )}
+                          </span>
+                        </div>
+                      </div>
 
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      {onReorderSubtasks && subtasks.length > 1 && (
-                        <>
+                      <div
+                        className="flex items-center gap-0.5 shrink-0"
+                        onDoubleClick={(e) => e.stopPropagation()}
+                      >
+                        {onReorderSubtasks && subtasks.length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => void onReorderSubtasks(linkedTask, idx, idx - 1)}
+                              aria-label={`Move "${sub.title}" up`}
+                              className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === subtasks.length - 1}
+                              onClick={() => void onReorderSubtasks(linkedTask, idx, idx + 1)}
+                              aria-label={`Move "${sub.title}" down`}
+                              className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                          </>
+                        )}
+                        {onOpenSubtaskEditor && (
                           <button
                             type="button"
-                            disabled={idx === 0}
-                            onClick={() => void onReorderSubtasks(linkedTask, idx, idx - 1)}
-                            aria-label={`Move "${sub.title}" up`}
-                            className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                            onClick={() => {
+                              onClose();
+                              onOpenSubtaskEditor(linkedTask, sub);
+                            }}
+                            aria-label={`Edit details for "${sub.title}"`}
+                            className="p-0.5 rounded text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
                           >
-                            <ArrowUp className="w-3 h-3" />
+                            <Pencil className="w-3 h-3" />
                           </button>
+                        )}
+                        {onDeleteSubtask && (
                           <button
                             type="button"
-                            disabled={idx === subtasks.length - 1}
-                            onClick={() => void onReorderSubtasks(linkedTask, idx, idx + 1)}
-                            aria-label={`Move "${sub.title}" down`}
-                            className="p-0.5 rounded text-[#5E6678] hover:text-[#1A1D24] dark:text-[#A2ABB9] dark:hover:text-[#F2F4F8] disabled:opacity-25 cursor-pointer disabled:cursor-default"
+                            onClick={() => void onDeleteSubtask(linkedTask, sub.id)}
+                            aria-label={`Remove "${sub.title}"`}
+                            className="p-0.5 rounded text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
                           >
-                            <ArrowDown className="w-3 h-3" />
+                            <X className="w-3 h-3" />
                           </button>
-                        </>
-                      )}
-                      {onDeleteSubtask && (
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteSubtask(linkedTask, sub.id)}
-                          aria-label={`Remove "${sub.title}"`}
-                          className="p-0.5 rounded text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                ))}
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">

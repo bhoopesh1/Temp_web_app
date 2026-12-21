@@ -70,9 +70,22 @@
           "type": "integer",
           "description": "Optional UTC epoch milliseconds when the task was marked completed."
         },
+        "taskType": {
+          "type": "string",
+          "enum": ["STANDARD", "GENERAL"],
+          "description": "Whether this is a standard one-time task or a daily repeating General routine task."
+        },
+        "priorityBySubtasks": {
+          "type": "boolean",
+          "description": "When true, priority rank/tier is derived from the order and count of subtasks available."
+        },
+        "dailyLogs": {
+          "type": "array",
+          "description": "Up to 60 daily progress and completion records ({dayKey, note, completed, completedSubtaskIds, completedChildKeys, updatedAtMillis}) for daily repeating General tasks."
+        },
         "subtasks": {
           "type": "array",
-          "description": "Optional ordered list of up to 30 checklist subtasks ({id, title, completed})."
+          "description": "Optional ordered list of up to 30 subtasks ({id, title, completed, plus optional notes (0-600 chars), priority, category, dueAtMillis, reminderEnabled, dailyReminderEnabled, dailyReminderHour, dailyReminderMinute, dailyReminderRandomEnabled, dailyReminderRandomCount, dailyReminderRandomStartHour, dailyReminderRandomEndHour, completedAtMillis, children (up to 20 nested sub-subtasks)})."
         },
         "aimId": {
           "type": "string",
@@ -142,6 +155,10 @@
         "linkedTaskId": {
           "type": "string",
           "description": "Optional linked task ID."
+        },
+        "linkedSubtaskId": {
+          "type": "string",
+          "description": "Optional linked subtask ID within linkedTaskId."
         },
         "aimId": {
           "type": "string",

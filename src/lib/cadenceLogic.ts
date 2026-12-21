@@ -2,10 +2,13 @@ import type {
   AimHorizon,
   AimItem,
   AimStatus,
+  DailyTaskLogEntry,
   JournalEntryItem,
   JournalMood,
   LedgerEntryItem,
   LedgerEntryType,
+  ProjectedSubtaskEntry,
+  SubtaskChildItem,
   SubtaskItem,
   TaskFilterScope,
   TaskItem,
@@ -189,10 +192,13 @@ export function timeInputToMinutes(timeStr?: string | null): number | null {
 }
 
 export function isTaskOverdue(task: TaskItem, nowMillis = Date.now()): boolean {
+  if (isGeneralTask(task)) return false;
   return !task.completed && task.dueAtMillis != null && task.dueAtMillis < nowMillis;
 }
 
 export function isTaskToday(task: TaskItem, nowMillis = Date.now()): boolean {
+  const dayKey = formatDayKey(new Date(nowMillis));
+  if (isGeneralTask(task)) return !isTaskCompletedForDay(task, dayKey);
   if (task.completed) return false;
   if (isTaskOverdue(task, nowMillis)) return false;
   if (task.dailyReminderEnabled || task.dailyReminderRandomEnabled) return true;
@@ -202,6 +208,7 @@ export function isTaskToday(task: TaskItem, nowMillis = Date.now()): boolean {
 }
 
 export function isTaskUpcoming(task: TaskItem, nowMillis = Date.now()): boolean {
+  if (isGeneralTask(task)) return false;
   if (task.completed) return false;
   if (isTaskOverdue(task, nowMillis)) return false;
   if (task.dueAtMillis == null) return false;
@@ -212,12 +219,23 @@ export function computeScopeCounts(
   tasks: TaskItem[],
   nowMillis = Date.now(),
 ): Record<TaskFilterScope, number> {
+  const todayKey = formatDayKey(new Date(nowMillis));
   let today = 0;
+  let general = 0;
   let upcoming = 0;
   let overdue = 0;
   let completed = 0;
 
   for (const t of tasks) {
+    if (isGeneralTask(t)) {
+      general += 1;
+      if (isTaskCompletedForDay(t, todayKey)) {
+        completed += 1;
+      } else {
+        today += 1;
+      }
+      continue;
+    }
     if (t.completed) {
       completed += 1;
       continue;
@@ -229,6 +247,7 @@ export function computeScopeCounts(
 
   return {
     TODAY: today,
+    GENERAL: general,
     UPCOMING: upcoming,
     OVERDUE: overdue,
     ALL: tasks.length,
@@ -252,13 +271,17 @@ export function filterAndSortTasks(
     LOW: 2,
   };
 
+  const todayKey = formatDayKey(new Date(nowMillis));
   return tasks
     .filter((t) => {
+      const doneForToday = isTaskCompletedForDay(t, todayKey);
       if (scope === 'TODAY' && !isTaskToday(t, nowMillis)) return false;
+      if (scope === 'GENERAL' && !isGeneralTask(t)) return false;
       if (scope === 'UPCOMING' && !isTaskUpcoming(t, nowMillis)) return false;
       if (scope === 'OVERDUE' && !isTaskOverdue(t, nowMillis)) return false;
-      if (scope === 'COMPLETED' && !t.completed) return false;
-      if (selectedPriority && t.priority !== selectedPriority) return false;
+      if (scope === 'COMPLETED' && !doneForToday) return false;
+      const effPrio = resolveEffectiveTaskPriority(t);
+      if (selectedPriority && effPrio !== selectedPriority) return false;
       if (selectedCategory && t.category.toLowerCase() !== selectedCategory.toLowerCase()) {
         return false;
       }
@@ -272,18 +295,31 @@ export function filterAndSortTasks(
           t.title.toLowerCase().includes(q) ||
           t.notes.toLowerCase().includes(q) ||
           t.category.toLowerCase().includes(q) ||
-          (t.subtasks ?? []).some((sub) => sub.title.toLowerCase().includes(q));
+          (t.subtasks ?? []).some(
+            (sub) =>
+              sub.title.toLowerCase().includes(q) ||
+              (sub.children ?? []).some((ch) => ch.title.toLowerCase().includes(q)),
+          );
         if (!match) return false;
       }
       return true;
     })
     .sort((a, b) => {
-      if (a.completed !== b.completed) return a.completed ? 1 : -1;
+      const aDone = isTaskCompletedForDay(a, todayKey);
+      const bDone = isTaskCompletedForDay(b, todayKey);
+      if (aDone !== bDone) return aDone ? 1 : -1;
       const aOver = isTaskOverdue(a, nowMillis) ? 0 : 1;
       const bOver = isTaskOverdue(b, nowMillis) ? 0 : 1;
       if (aOver !== bOver) return aOver - bOver;
-      if (priorityOrder[a.priority] !== priorityOrder[b.priority]) {
-        return priorityOrder[a.priority] - priorityOrder[b.priority];
+      const aPrio = resolveEffectiveTaskPriority(a);
+      const bPrio = resolveEffectiveTaskPriority(b);
+      if (priorityOrder[aPrio] !== priorityOrder[bPrio]) {
+        return priorityOrder[aPrio] - priorityOrder[bPrio];
+      }
+      if (usesPriorityBySubtasks(a) || usesPriorityBySubtasks(b)) {
+        const aCount = countTaskSubtaskSteps(a).total;
+        const bCount = countTaskSubtaskSteps(b).total;
+        if (aCount !== bCount) return bCount - aCount;
       }
       const aDue = a.dueAtMillis ?? Number.MAX_SAFE_INTEGER;
       const bDue = b.dueAtMillis ?? Number.MAX_SAFE_INTEGER;
@@ -347,7 +383,38 @@ export function computeDashboardMetrics(
   for (const k of weekKeys) countsByDay[k] = 0;
 
   for (const t of tasks) {
+    const isGen = isGeneralTask(t);
+    const doneToday = isTaskCompletedForDay(t, todayKey);
+    const effPrio = resolveEffectiveTaskPriority(t);
     const dueToday = t.dueAtMillis != null && t.dueAtMillis >= todayStart && t.dueAtMillis <= todayEnd;
+    if (isGen) {
+      for (const lg of t.dailyLogs ?? []) {
+        if (lg.completed && lg.dayKey in countsByDay) {
+          countsByDay[lg.dayKey] += 1;
+        }
+      }
+      todayPoolIds.add(t.id);
+      if (doneToday) {
+        completedTotal += 1;
+        todayCompleted += 1;
+      } else {
+        activeTotal += 1;
+        activeTodayCount += 1;
+        if (effPrio === 'HIGH') {
+          highPriorityToday += 1;
+          highPriorityActive += 1;
+        }
+        if (effPrio === 'MEDIUM') {
+          mediumPriorityToday += 1;
+          mediumPriorityActive += 1;
+        }
+        if (effPrio === 'LOW') {
+          lowPriorityToday += 1;
+          lowPriorityActive += 1;
+        }
+      }
+      continue;
+    }
     if (t.completed) {
       completedTotal += 1;
       const doneAt =
@@ -373,16 +440,16 @@ export function computeDashboardMetrics(
         overdueCount += 1;
       } else if (todayActive) {
         activeTodayCount += 1;
-        if (t.priority === 'HIGH') highPriorityToday += 1;
-        if (t.priority === 'MEDIUM') mediumPriorityToday += 1;
-        if (t.priority === 'LOW') lowPriorityToday += 1;
+        if (effPrio === 'HIGH') highPriorityToday += 1;
+        if (effPrio === 'MEDIUM') mediumPriorityToday += 1;
+        if (effPrio === 'LOW') lowPriorityToday += 1;
         todayPoolIds.add(t.id);
       } else if (isTaskUpcoming(t, nowMillis)) {
         upcomingCount += 1;
       }
-      if (t.priority === 'HIGH') highPriorityActive += 1;
-      if (t.priority === 'MEDIUM') mediumPriorityActive += 1;
-      if (t.priority === 'LOW') lowPriorityActive += 1;
+      if (effPrio === 'HIGH') highPriorityActive += 1;
+      if (effPrio === 'MEDIUM') mediumPriorityActive += 1;
+      if (effPrio === 'LOW') lowPriorityActive += 1;
     }
   }
 
@@ -405,7 +472,7 @@ export function computeDashboardMetrics(
   });
 
   const focusTasks = filterAndSortTasks(tasks, 'ALL', null, null, '', nowMillis)
-    .filter((t) => !t.completed)
+    .filter((t) => !isTaskCompletedForDay(t, todayKey))
     .slice(0, 5);
 
   return {
@@ -554,9 +621,13 @@ export function buildCalendarTasksByDay(
         grouped[deadlineKey].push(task);
       }
     }
-    if ((task.dailyReminderEnabled || task.dailyReminderRandomEnabled) && !task.completed) {
-      const endKey =
-        deadlineKey && deadlineKey < todayKey
+    const repeatsDaily =
+      isGeneralTask(task) ||
+      ((task.dailyReminderEnabled || task.dailyReminderRandomEnabled) && !task.completed);
+    if (repeatsDaily) {
+      const endKey = isGeneralTask(task)
+        ? horizonKey
+        : deadlineKey && deadlineKey < todayKey
           ? null
           : deadlineKey && deadlineKey < horizonKey
             ? deadlineKey
@@ -1785,5 +1856,522 @@ export function computeLedgerReminderCheckpoints(
   return checkpoints;
 }
 
+// ==========================================
+// FULL-DETAIL SUBTASK PROJECTION HELPERS
+// ==========================================
 
+export function resolveSubtaskPriority(
+  subtask: Pick<SubtaskItem, 'priority'>,
+  parentTask: Pick<TaskItem, 'priority'>,
+): TaskPriority {
+  return subtask.priority ?? parentTask.priority;
+}
+
+export function resolveSubtaskCategory(
+  subtask: Pick<SubtaskItem, 'category'>,
+  parentTask: Pick<TaskItem, 'category'>,
+): string {
+  const clean = (subtask.category ?? '').trim();
+  return clean || parentTask.category || 'Personal';
+}
+
+export function createInheritedSubtask(
+  parentTask: Pick<TaskItem, 'priority' | 'category'>,
+  title: string,
+): SubtaskItem {
+  const cleanTitle = title.trim().slice(0, CADENCE_LIMITS.SUBTASK_TITLE_MAX);
+  return {
+    id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    title: cleanTitle,
+    completed: false,
+    priority: parentTask.priority,
+    category: (parentTask.category || 'Personal').trim().slice(0, CADENCE_LIMITS.CATEGORY_MAX),
+  };
+}
+
+export function isSubtaskScheduled(subtask: SubtaskItem): boolean {
+  return (
+    subtask.dueAtMillis != null ||
+    Boolean(subtask.dailyReminderEnabled) ||
+    Boolean(subtask.dailyReminderRandomEnabled)
+  );
+}
+
+export function hasSubtaskRichDetails(subtask: SubtaskItem): boolean {
+  return (
+    Boolean((subtask.notes ?? '').trim()) ||
+    subtask.dueAtMillis != null ||
+    Boolean(subtask.reminderEnabled) ||
+    Boolean(subtask.dailyReminderEnabled) ||
+    Boolean(subtask.dailyReminderRandomEnabled)
+  );
+}
+
+export function formatNotesForSubtaskBlock(
+  parentTask: Pick<TaskItem, 'title'>,
+  subtask: Pick<SubtaskItem, 'notes'>,
+  maxLength = CADENCE_LIMITS.NOTES_MAX,
+): string {
+  const subNotes = (subtask.notes ?? '').trim();
+  const header = `Subtask of: ${parentTask.title.trim()}`;
+  const combined = subNotes ? `${subNotes}\n\n${header}` : header;
+  return combined.slice(0, maxLength);
+}
+
+export function projectSubtaskEntries(
+  tasks: TaskItem[],
+  options?: { includeRecurringWithoutDue?: boolean; includeUnscheduled?: boolean },
+): ProjectedSubtaskEntry[] {
+  const includeRecurring = options?.includeRecurringWithoutDue ?? true;
+  const includeUnscheduled = options?.includeUnscheduled ?? false;
+  const projected: ProjectedSubtaskEntry[] = [];
+
+  for (const parentTask of tasks) {
+    for (const subtask of parentTask.subtasks ?? []) {
+      const hasDue = subtask.dueAtMillis != null;
+      const hasRecurring = Boolean(
+        subtask.dailyReminderEnabled || subtask.dailyReminderRandomEnabled,
+      );
+      if (!includeUnscheduled && !hasDue && !(includeRecurring && hasRecurring)) {
+        continue;
+      }
+      projected.push({
+        kind: 'subtask',
+        key: `sub_${parentTask.id}_${subtask.id}`,
+        parentTask,
+        subtask,
+        title: subtask.title,
+        notes: subtask.notes ?? '',
+        priority: resolveSubtaskPriority(subtask, parentTask),
+        category: resolveSubtaskCategory(subtask, parentTask),
+        aimId: parentTask.aimId ?? null,
+        dueAtMillis: subtask.dueAtMillis ?? null,
+        reminderEnabled: Boolean(subtask.reminderEnabled),
+        dailyReminderEnabled: Boolean(subtask.dailyReminderEnabled),
+        dailyReminderHour: subtask.dailyReminderHour ?? 9,
+        dailyReminderMinute: subtask.dailyReminderMinute ?? 0,
+        dailyReminderRandomEnabled: Boolean(subtask.dailyReminderRandomEnabled),
+        dailyReminderRandomCount: Math.max(
+          1,
+          Math.min(6, Math.round(subtask.dailyReminderRandomCount ?? 2)),
+        ),
+        dailyReminderRandomStartHour: Math.max(
+          0,
+          Math.min(23, Math.round(subtask.dailyReminderRandomStartHour ?? 9)),
+        ),
+        dailyReminderRandomEndHour: Math.max(
+          Math.max(0, Math.min(23, Math.round(subtask.dailyReminderRandomStartHour ?? 9))),
+          Math.min(23, Math.round(subtask.dailyReminderRandomEndHour ?? 21)),
+        ),
+        completed: Boolean(subtask.completed),
+        completedAtMillis: subtask.completedAtMillis ?? null,
+      });
+    }
+  }
+
+  return projected;
+}
+
+export function isProjectedSubtaskOverdue(
+  entry: ProjectedSubtaskEntry,
+  nowMillis = Date.now(),
+): boolean {
+  return (
+    !entry.completed &&
+    !entry.parentTask.completed &&
+    entry.dueAtMillis != null &&
+    entry.dueAtMillis < nowMillis
+  );
+}
+
+export function isProjectedSubtaskToday(
+  entry: ProjectedSubtaskEntry,
+  nowMillis = Date.now(),
+): boolean {
+  if (entry.completed || entry.parentTask.completed) return false;
+  if (isProjectedSubtaskOverdue(entry, nowMillis)) return false;
+  if (entry.dailyReminderEnabled || entry.dailyReminderRandomEnabled) return true;
+  if (entry.dueAtMillis == null) return false;
+  return entry.dueAtMillis <= endOfDayMillis(nowMillis);
+}
+
+export function isProjectedSubtaskUpcoming(
+  entry: ProjectedSubtaskEntry,
+  nowMillis = Date.now(),
+): boolean {
+  if (entry.completed || entry.parentTask.completed) return false;
+  if (isProjectedSubtaskOverdue(entry, nowMillis)) return false;
+  if (entry.dueAtMillis == null) return false;
+  return entry.dueAtMillis > endOfDayMillis(nowMillis);
+}
+
+export function buildCalendarSubtasksByDay(
+  tasks: TaskItem[],
+  todayKey = getTodayDayKey(),
+): Record<string, ProjectedSubtaskEntry[]> {
+  const grouped: Record<string, ProjectedSubtaskEntry[]> = {};
+  const horizonKey = shiftDayKey(todayKey, 60);
+  const projected = projectSubtaskEntries(tasks, { includeRecurringWithoutDue: true });
+
+  for (const entry of projected) {
+    const deadlineKey =
+      entry.dueAtMillis != null ? formatDayKey(new Date(entry.dueAtMillis)) : null;
+    if (deadlineKey) {
+      if (!grouped[deadlineKey]) grouped[deadlineKey] = [];
+      if (!grouped[deadlineKey].some((item) => item.key === entry.key)) {
+        grouped[deadlineKey].push(entry);
+      }
+    }
+    if (
+      (entry.dailyReminderEnabled || entry.dailyReminderRandomEnabled) &&
+      !entry.completed &&
+      !entry.parentTask.completed
+    ) {
+      const endKey =
+        deadlineKey && deadlineKey < todayKey
+          ? null
+          : deadlineKey && deadlineKey < horizonKey
+            ? deadlineKey
+            : horizonKey;
+      if (endKey) {
+        let cursor = todayKey;
+        let guard = 0;
+        while (guard <= 60) {
+          if (!grouped[cursor]) grouped[cursor] = [];
+          if (!grouped[cursor].some((item) => item.key === entry.key)) {
+            grouped[cursor].push(entry);
+          }
+          if (cursor === endKey) break;
+          cursor = shiftDayKey(cursor, 1);
+          guard += 1;
+        }
+      }
+    }
+  }
+
+  return grouped;
+}
+
+export type TaskOrSubtaskEntry =
+  | { kind: 'task'; key: string; task: TaskItem }
+  | ProjectedSubtaskEntry;
+
+export function computeScopeCountsWithSubtasks(
+  tasks: TaskItem[],
+  nowMillis = Date.now(),
+): Record<TaskFilterScope, number> {
+  const base = computeScopeCounts(tasks, nowMillis);
+  const scheduledSubs = projectSubtaskEntries(tasks, { includeRecurringWithoutDue: true });
+
+  let today = base.TODAY;
+  let upcoming = base.UPCOMING;
+  let overdue = base.OVERDUE;
+  let completed = base.COMPLETED;
+
+  for (const entry of scheduledSubs) {
+    if (entry.completed) {
+      completed += 1;
+      continue;
+    }
+    if (isProjectedSubtaskOverdue(entry, nowMillis)) {
+      overdue += 1;
+    } else if (isProjectedSubtaskToday(entry, nowMillis)) {
+      today += 1;
+    } else if (isProjectedSubtaskUpcoming(entry, nowMillis)) {
+      upcoming += 1;
+    }
+  }
+
+  return {
+    TODAY: today,
+    GENERAL: base.GENERAL,
+    UPCOMING: upcoming,
+    OVERDUE: overdue,
+    ALL: base.ALL + scheduledSubs.length,
+    COMPLETED: completed,
+  };
+}
+
+export function filterAndSortTaskEntries(
+  tasks: TaskItem[],
+  scope: TaskFilterScope,
+  selectedPriority: TaskPriority | null,
+  selectedCategory: string | null,
+  searchQuery: string,
+  nowMillis = Date.now(),
+  selectedAimId: string | null = null,
+): TaskOrSubtaskEntry[] {
+  const q = searchQuery.trim().toLowerCase();
+  const todayKey = formatDayKey(new Date(nowMillis));
+  const priorityOrder: Record<TaskPriority, number> = {
+    HIGH: 0,
+    MEDIUM: 1,
+    LOW: 2,
+  };
+
+  const taskEntries: TaskOrSubtaskEntry[] = tasks
+    .filter((t) => {
+      const doneForToday = isTaskCompletedForDay(t, todayKey);
+      if (scope === 'TODAY' && !isTaskToday(t, nowMillis)) return false;
+      if (scope === 'GENERAL' && !isGeneralTask(t)) return false;
+      if (scope === 'UPCOMING' && !isTaskUpcoming(t, nowMillis)) return false;
+      if (scope === 'OVERDUE' && !isTaskOverdue(t, nowMillis)) return false;
+      if (scope === 'COMPLETED' && !doneForToday) return false;
+      const effPrio = resolveEffectiveTaskPriority(t);
+      if (selectedPriority && effPrio !== selectedPriority) return false;
+      if (selectedCategory && t.category.toLowerCase() !== selectedCategory.toLowerCase()) {
+        return false;
+      }
+      if (selectedAimId === '__UNASSIGNED__') {
+        if (t.aimId) return false;
+      } else if (selectedAimId) {
+        if (t.aimId !== selectedAimId) return false;
+      }
+      if (q) {
+        const match =
+          t.title.toLowerCase().includes(q) ||
+          t.notes.toLowerCase().includes(q) ||
+          t.category.toLowerCase().includes(q) ||
+          (t.dailyLogs ?? []).some((lg) => lg.note.toLowerCase().includes(q)) ||
+          (t.subtasks ?? []).some(
+            (sub) =>
+              sub.title.toLowerCase().includes(q) ||
+              (sub.notes ?? '').toLowerCase().includes(q) ||
+              (sub.category ?? '').toLowerCase().includes(q) ||
+              (sub.children ?? []).some(
+                (ch) =>
+                  ch.title.toLowerCase().includes(q) ||
+                  (ch.notes ?? '').toLowerCase().includes(q),
+              ),
+          );
+        if (!match) return false;
+      }
+      return true;
+    })
+    .map((task) => ({ kind: 'task', key: `task_${task.id}`, task }));
+
+  const subtaskEntries: TaskOrSubtaskEntry[] =
+    scope === 'GENERAL'
+      ? []
+      : projectSubtaskEntries(tasks, {
+          includeRecurringWithoutDue: true,
+        }).filter((entry) => {
+          if (scope === 'TODAY' && !isProjectedSubtaskToday(entry, nowMillis)) return false;
+          if (scope === 'UPCOMING' && !isProjectedSubtaskUpcoming(entry, nowMillis)) return false;
+          if (scope === 'OVERDUE' && !isProjectedSubtaskOverdue(entry, nowMillis)) return false;
+          if (scope === 'COMPLETED' && !entry.completed) return false;
+          if (selectedPriority && entry.priority !== selectedPriority) return false;
+          if (selectedCategory && entry.category.toLowerCase() !== selectedCategory.toLowerCase()) {
+            return false;
+          }
+          if (selectedAimId === '__UNASSIGNED__') {
+            if (entry.aimId) return false;
+          } else if (selectedAimId) {
+            if (entry.aimId !== selectedAimId) return false;
+          }
+          if (q) {
+            const match =
+              entry.title.toLowerCase().includes(q) ||
+              entry.notes.toLowerCase().includes(q) ||
+              entry.category.toLowerCase().includes(q) ||
+              entry.parentTask.title.toLowerCase().includes(q) ||
+              (entry.subtask.children ?? []).some(
+                (ch) =>
+                  ch.title.toLowerCase().includes(q) ||
+                  (ch.notes ?? '').toLowerCase().includes(q),
+              );
+            if (!match) return false;
+          }
+          return true;
+        });
+
+  const getCompleted = (item: TaskOrSubtaskEntry) =>
+    item.kind === 'task' ? isTaskCompletedForDay(item.task, todayKey) : item.completed;
+  const getOverdue = (item: TaskOrSubtaskEntry) =>
+    item.kind === 'task'
+      ? isTaskOverdue(item.task, nowMillis)
+      : isProjectedSubtaskOverdue(item, nowMillis);
+  const getPriority = (item: TaskOrSubtaskEntry) =>
+    item.kind === 'task' ? resolveEffectiveTaskPriority(item.task) : item.priority;
+  const getSubtaskWeight = (item: TaskOrSubtaskEntry) =>
+    item.kind === 'task'
+      ? countTaskSubtaskSteps(item.task).total
+      : (item.subtask.children?.length ?? 0);
+  const getUsesSubtaskOrder = (item: TaskOrSubtaskEntry) =>
+    item.kind === 'task' && usesPriorityBySubtasks(item.task);
+  const getDue = (item: TaskOrSubtaskEntry) =>
+    item.kind === 'task'
+      ? (item.task.dueAtMillis ?? Number.MAX_SAFE_INTEGER)
+      : (item.dueAtMillis ?? Number.MAX_SAFE_INTEGER);
+
+  return [...taskEntries, ...subtaskEntries].sort((a, b) => {
+    const aDone = getCompleted(a);
+    const bDone = getCompleted(b);
+    if (aDone !== bDone) return aDone ? 1 : -1;
+    const aOver = getOverdue(a) ? 0 : 1;
+    const bOver = getOverdue(b) ? 0 : 1;
+    if (aOver !== bOver) return aOver - bOver;
+    const aPrio = priorityOrder[getPriority(a)];
+    const bPrio = priorityOrder[getPriority(b)];
+    if (aPrio !== bPrio) return aPrio - bPrio;
+    if (getUsesSubtaskOrder(a) || getUsesSubtaskOrder(b)) {
+      const aW = getSubtaskWeight(a);
+      const bW = getSubtaskWeight(b);
+      if (aW !== bW) return bW - aW;
+    }
+    return getDue(a) - getDue(b);
+  });
+}
+
+// ==========================================
+// GENERAL (DAILY REPEAT), SUBTASK-PRIORITY & NESTED SUB-SUBTASK HELPERS
+// ==========================================
+
+export function isGeneralTask(task: Pick<TaskItem, 'taskType'>): boolean {
+  return task.taskType === 'GENERAL';
+}
+
+export function usesPriorityBySubtasks(
+  task: Pick<TaskItem, 'taskType' | 'priorityBySubtasks'>,
+): boolean {
+  return Boolean(task.priorityBySubtasks);
+}
+
+export function countTaskSubtaskSteps(
+  source: Pick<TaskItem, 'subtasks'> | SubtaskItem[],
+): { topLevel: number; nested: number; total: number } {
+  const list = Array.isArray(source) ? source : (source.subtasks ?? []);
+  let nested = 0;
+  for (const s of list) {
+    nested += s.children?.length ?? 0;
+  }
+  return {
+    topLevel: list.length,
+    nested,
+    total: list.length + nested,
+  };
+}
+
+export function derivePriorityFromSubtaskCount(totalSteps: number): TaskPriority {
+  if (totalSteps >= 5) return 'HIGH';
+  if (totalSteps >= 2) return 'MEDIUM';
+  return 'LOW';
+}
+
+export function resolveEffectiveTaskPriority(
+  task: Pick<TaskItem, 'priority' | 'taskType' | 'priorityBySubtasks' | 'subtasks'>,
+): TaskPriority {
+  if (usesPriorityBySubtasks(task)) {
+    return derivePriorityFromSubtaskCount(countTaskSubtaskSteps(task).total);
+  }
+  return task.priority;
+}
+
+export function getDailyLogForDay(
+  task: Pick<TaskItem, 'dailyLogs'>,
+  dayKey = getTodayDayKey(),
+): DailyTaskLogEntry | null {
+  return (task.dailyLogs ?? []).find((lg) => lg.dayKey === dayKey) ?? null;
+}
+
+export function upsertDailyLogEntry(
+  logs: DailyTaskLogEntry[] | undefined,
+  nextEntry: DailyTaskLogEntry,
+): DailyTaskLogEntry[] {
+  const clean = (logs ?? []).filter((lg) => lg.dayKey !== nextEntry.dayKey);
+  return [
+    {
+      ...nextEntry,
+      updatedAtMillis: nextEntry.updatedAtMillis ?? Date.now(),
+    },
+    ...clean,
+  ]
+    .sort((a, b) => b.dayKey.localeCompare(a.dayKey))
+    .slice(0, CADENCE_LIMITS.DAILY_LOGS_MAX);
+}
+
+export function isTaskCompletedForDay(
+  task: Pick<TaskItem, 'completed' | 'taskType' | 'dailyLogs'>,
+  dayKey = getTodayDayKey(),
+): boolean {
+  if (isGeneralTask(task)) {
+    return Boolean(getDailyLogForDay(task, dayKey)?.completed);
+  }
+  return Boolean(task.completed);
+}
+
+export function isSubtaskCompletedForDay(
+  task: Pick<TaskItem, 'taskType' | 'dailyLogs'>,
+  subtask: Pick<SubtaskItem, 'id' | 'completed'>,
+  dayKey = getTodayDayKey(),
+): boolean {
+  if (isGeneralTask(task)) {
+    const log = getDailyLogForDay(task, dayKey);
+    return Boolean(log?.completedSubtaskIds?.includes(subtask.id));
+  }
+  return Boolean(subtask.completed);
+}
+
+export function makeSubtaskChildKey(subtaskId: string, childId: string): string {
+  return `${subtaskId}:${childId}`;
+}
+
+export function isChildCompletedForDay(
+  task: Pick<TaskItem, 'taskType' | 'dailyLogs'>,
+  subtaskId: string,
+  child: Pick<SubtaskChildItem, 'id' | 'completed'>,
+  dayKey = getTodayDayKey(),
+): boolean {
+  if (isGeneralTask(task)) {
+    const log = getDailyLogForDay(task, dayKey);
+    return Boolean(log?.completedChildKeys?.includes(makeSubtaskChildKey(subtaskId, child.id)));
+  }
+  return Boolean(child.completed);
+}
+
+export function getSubtaskProgressForDay(
+  task: Pick<TaskItem, 'taskType' | 'dailyLogs' | 'subtasks'>,
+  dayKey = getTodayDayKey(),
+): { done: number; total: number } {
+  const list = task.subtasks ?? [];
+  const done = list.filter((s) => isSubtaskCompletedForDay(task, s, dayKey)).length;
+  return { done, total: list.length };
+}
+
+export function hasIncompleteSubtasksForDay(
+  task: Pick<TaskItem, 'taskType' | 'dailyLogs' | 'subtasks'>,
+  dayKey = getTodayDayKey(),
+): boolean {
+  return (task.subtasks ?? []).some((s) => !isSubtaskCompletedForDay(task, s, dayKey));
+}
+
+export function getSubtaskChildProgress(
+  subtask: Pick<SubtaskItem, 'id' | 'children'>,
+  parentTask?: Pick<TaskItem, 'taskType' | 'dailyLogs'>,
+  dayKey = getTodayDayKey(),
+): { done: number; total: number } {
+  const children = subtask.children ?? [];
+  if (children.length === 0) return { done: 0, total: 0 };
+  const done = parentTask
+    ? children.filter((ch) => isChildCompletedForDay(parentTask, subtask.id, ch, dayKey)).length
+    : children.filter((ch) => ch.completed).length;
+  return { done, total: children.length };
+}
+
+export function computeGeneralTaskStreak(
+  task: Pick<TaskItem, 'dailyLogs'>,
+  todayKey = getTodayDayKey(),
+): number {
+  const completedDays = new Set(
+    (task.dailyLogs ?? []).filter((lg) => lg.completed).map((lg) => lg.dayKey),
+  );
+  if (completedDays.size === 0) return 0;
+  let streak = 0;
+  let cursor = completedDays.has(todayKey) ? todayKey : shiftDayKey(todayKey, -1);
+  while (completedDays.has(cursor)) {
+    streak += 1;
+    cursor = shiftDayKey(cursor, -1);
+  }
+  return streak;
+}
 

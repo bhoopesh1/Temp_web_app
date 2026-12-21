@@ -11,6 +11,7 @@ import {
 } from './lib/firebase';
 import {
   applyMergedLanPayloadToFirestore,
+  cleanDailyLogs,
   cleanSubtasks,
   createCadenceAim,
   createCadenceTask,
@@ -33,6 +34,7 @@ import {
   updateCadenceAim,
   updateCadenceAimMilestones,
   updateCadenceTask,
+  updateCadenceTaskDailyLogs,
   updateCadenceTaskSubtasks,
   updateJournalEntry,
   updateLedgerEntry,
@@ -47,17 +49,28 @@ import {
   computeDailyRandomReminderSlots,
   computeJournalMetrics,
   computeLedgerReminderCheckpoints,
+  createInheritedSubtask,
   findFirstAvailableSlot,
   findOverlappingTimeBlock,
   formatLedgerAmount,
   formatNotesForTimeBlock,
   formatRange,
+  getDailyLogForDay,
   getSubtaskProgress,
+  getSubtaskProgressForDay,
   getTodayDayKey,
   hasIncompleteSubtasks,
+  hasIncompleteSubtasksForDay,
+  isGeneralTask,
+  isTaskCompletedForDay,
   LEDGER_TYPE_META,
+  makeSubtaskChildKey,
   reorderListItems,
+  resolveEffectiveTaskPriority,
   resolveLedgerCurrencySymbol,
+  resolveSubtaskCategory,
+  resolveSubtaskPriority,
+  upsertDailyLogEntry,
 } from './lib/cadenceLogic';
 import {
   mergeSyncPayloads,
@@ -93,6 +106,7 @@ import {
   type AimStatus,
   type CadencePreferences,
   type CadenceTab,
+  type DailyTaskLogEntry,
   type DesktopStorageMode,
   type JournalEntryItem,
   type LedgerEntryItem,
@@ -109,6 +123,7 @@ import { CadenceSidebar } from './components/CadenceSidebar';
 import { DashboardView } from './components/DashboardView';
 import { TasksView } from './components/TasksView';
 import { TaskEditorModal } from './components/TaskEditorModal';
+import { SubtaskEditorModal } from './components/SubtaskEditorModal';
 
 // Lazy-load secondary views so initial launch is fast and lightweight
 const AimsView = lazy(() =>
@@ -299,6 +314,10 @@ function CadenceWorkspace() {
   const [activeTab, setActiveTab] = useState<CadenceTab>('dashboard');
   const [selectedDayKey, setSelectedDayKey] = useState<string>(() => getTodayDayKey());
   const [prefillBlockTask, setPrefillBlockTask] = useState<TaskItem | null>(null);
+  const [prefillBlockSubtask, setPrefillBlockSubtask] = useState<{
+    parentTask: TaskItem;
+    subtask: SubtaskItem;
+  } | null>(null);
   const [prefillJournalDayKey, setPrefillJournalDayKey] = useState<string | null>(null);
   const [journalExternalSection, setJournalExternalSection] = useState<JournalSection | null>(null);
   const [externalOpenLedgerEntryId, setExternalOpenLedgerEntryId] = useState<string | null>(null);
@@ -310,6 +329,10 @@ function CadenceWorkspace() {
   const [prefillCreateAimId, setPrefillCreateAimId] = useState<string | null>(null);
   const [externalTasksAimFilterId, setExternalTasksAimFilterId] = useState<string | null>(null);
   const [editingTaskModalTarget, setEditingTaskModalTarget] = useState<TaskItem | null>(null);
+  const [editingSubtaskTarget, setEditingSubtaskTarget] = useState<{
+    task: TaskItem;
+    subtask: SubtaskItem;
+  } | null>(null);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
   // Desktop Local File Link (File System Access API)
@@ -936,6 +959,20 @@ function CadenceWorkspace() {
             notify('Cadence Task Due', `${t.title} (${t.priority} · ${t.category})`);
           }
         }
+        for (const t of tasks) {
+          if (t.completed) continue;
+          for (const sub of t.subtasks ?? []) {
+            if (sub.completed || !sub.reminderEnabled || sub.dueAtMillis == null) continue;
+            const diff = now - sub.dueAtMillis;
+            const alertKey = `sub_${t.id}_${sub.id}_${sub.dueAtMillis}`;
+            if (diff >= 0 && diff <= 120000 && !alertedTaskKeysRef.current.has(alertKey)) {
+              alertedTaskKeysRef.current.add(alertKey);
+              const prio = resolveSubtaskPriority(sub, t);
+              const cat = resolveSubtaskCategory(sub, t);
+              notify('Cadence Subtask Due', `${sub.title} · ${t.title} (${prio} · ${cat})`);
+            }
+          }
+        }
       }
 
       for (const t of tasks) {
@@ -971,6 +1008,52 @@ function CadenceWorkspace() {
             ) {
               alertedTaskKeysRef.current.add(randKey);
               notify('Cadence Random Check-In', `${t.title} (${t.priority} · ${t.category})`);
+            }
+          }
+        }
+
+        for (const sub of t.subtasks ?? []) {
+          if (sub.completed) continue;
+          const prio = resolveSubtaskPriority(sub, t);
+          const cat = resolveSubtaskCategory(sub, t);
+
+          if (sub.dailyReminderEnabled) {
+            const targetMin = (sub.dailyReminderHour ?? 9) * 60 + (sub.dailyReminderMinute ?? 0);
+            const dailyKey = `sub_daily_${t.id}_${sub.id}_${todayKey}_${targetMin}`;
+            if (
+              curMin >= targetMin &&
+              curMin <= targetMin + 1 &&
+              !alertedTaskKeysRef.current.has(dailyKey)
+            ) {
+              alertedTaskKeysRef.current.add(dailyKey);
+              notify(
+                'Cadence Subtask Reminder',
+                `${sub.title} · ${t.title} (${prio} · ${cat})`,
+              );
+            }
+          }
+
+          if (sub.dailyReminderRandomEnabled) {
+            const slots = computeDailyRandomReminderSlots(
+              sub.id,
+              todayKey,
+              sub.dailyReminderRandomCount ?? 2,
+              sub.dailyReminderRandomStartHour ?? 9,
+              sub.dailyReminderRandomEndHour ?? 21,
+            );
+            for (const slotMin of slots) {
+              const randKey = `sub_rand_${t.id}_${sub.id}_${todayKey}_${slotMin}`;
+              if (
+                curMin >= slotMin &&
+                curMin <= slotMin + 1 &&
+                !alertedTaskKeysRef.current.has(randKey)
+              ) {
+                alertedTaskKeysRef.current.add(randKey);
+                notify(
+                  'Cadence Subtask Check-In',
+                  `${sub.title} · ${t.title} (${prio} · ${cat})`,
+                );
+              }
             }
           }
         }
@@ -1319,6 +1402,19 @@ function CadenceWorkspace() {
     setPrefillBlockTask(null);
   }, []);
 
+  const handleClearPrefillBlockSubtask = useCallback(() => {
+    setPrefillBlockSubtask(null);
+  }, []);
+
+  const handleScheduleSubtaskAsBlock = useCallback(
+    (parentTask: TaskItem, subtask: SubtaskItem) => {
+      setSelectedDayKey(todayKey);
+      setPrefillBlockSubtask({ parentTask, subtask });
+      setActiveTab('blocks');
+    },
+    [todayKey],
+  );
+
   const handleClearPrefillJournalDayKey = useCallback(() => {
     setPrefillJournalDayKey(null);
   }, []);
@@ -1491,6 +1587,9 @@ function CadenceWorkspace() {
           Math.max(0, Math.min(23, Math.round(input.dailyReminderRandomStartHour ?? 9))),
           Math.min(23, Math.round(input.dailyReminderRandomEndHour ?? 21)),
         ),
+        taskType: input.taskType === 'GENERAL' ? 'GENERAL' : 'STANDARD',
+        priorityBySubtasks: Boolean(input.priorityBySubtasks),
+        dailyLogs: cleanDailyLogs(input.dailyLogs),
         completed: false,
         completedAtMillis: null,
         subtasks: cleanSubs,
@@ -1520,7 +1619,7 @@ function CadenceWorkspace() {
             dayKey: todayKey,
             startMinuteOfDay: slot.startMinute,
             durationMinutes: slot.durationMinutes,
-            priority: nextTask.priority,
+            priority: resolveEffectiveTaskPriority(nextTask),
             category: nextTask.category,
             linkedTaskId: newId,
             aimId: nextTask.aimId ?? null,
@@ -1556,7 +1655,12 @@ function CadenceWorkspace() {
             dayKey: todayKey,
             startMinuteOfDay: slot.startMinute,
             durationMinutes: slot.durationMinutes,
-            priority: input.priority,
+            priority: resolveEffectiveTaskPriority({
+              priority: input.priority,
+              taskType: input.taskType,
+              priorityBySubtasks: input.priorityBySubtasks,
+              subtasks: cleanSubs,
+            }),
             category: input.category,
             linkedTaskId: taskId,
             aimId: input.aimId ?? null,
@@ -1570,22 +1674,65 @@ function CadenceWorkspace() {
     }
   }
 
-  async function handleToggleTask(task: TaskItem) {
+  async function handleToggleTask(task: TaskItem, dayKey?: string) {
     if (!uid) return;
-    if (!task.completed && hasIncompleteSubtasks(task)) {
-      const { done, total } = getSubtaskProgress(task);
+    const freshTask = latestDataRef.current.tasks.find((t) => t.id === task.id) ?? task;
+    const targetDay = dayKey ?? todayKey;
+
+    if (isGeneralTask(freshTask)) {
+      const doneToday = isTaskCompletedForDay(freshTask, targetDay);
+      if (!doneToday && hasIncompleteSubtasksForDay(freshTask, targetDay)) {
+        const { done, total } = getSubtaskProgressForDay(freshTask, targetDay);
+        setToast({
+          message: `Complete all subtasks first (${done}/${total} done) before clearing "${freshTask.title}"`,
+        });
+        return;
+      }
+      const existingLog = getDailyLogForDay(freshTask, targetDay);
+      const nextCompleted = !doneToday;
+      const nextLogs = upsertDailyLogEntry(freshTask.dailyLogs, {
+        dayKey: targetDay,
+        note: existingLog?.note ?? '',
+        completed: nextCompleted,
+        completedSubtaskIds: existingLog?.completedSubtaskIds ?? [],
+        completedChildKeys: existingLog?.completedChildKeys ?? [],
+        updatedAtMillis: Date.now(),
+      });
+      if (isLocalMode) {
+        const now = Date.now();
+        setTasks((prev) =>
+          prev.map((t) =>
+            t.id === freshTask.id
+              ? { ...t, completed: false, dailyLogs: nextLogs, localUpdatedAtMillis: now }
+              : t,
+          ),
+        );
+        if (nextCompleted) setToast({ message: `Completed "${freshTask.title}" for ${targetDay}` });
+        return;
+      }
+      try {
+        await updateCadenceTaskDailyLogs(uid, freshTask.id, nextLogs);
+        if (nextCompleted) setToast({ message: `Completed "${freshTask.title}" for ${targetDay}` });
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      }
+      return;
+    }
+
+    if (!freshTask.completed && hasIncompleteSubtasks(freshTask)) {
+      const { done, total } = getSubtaskProgress(freshTask);
       setToast({
-        message: `Complete all subtasks first (${done}/${total} done) before clearing "${task.title}"`,
+        message: `Complete all subtasks first (${done}/${total} done) before clearing "${freshTask.title}"`,
       });
       return;
     }
 
     if (isLocalMode) {
       const now = Date.now();
-      const nextCompleted = !task.completed;
+      const nextCompleted = !freshTask.completed;
       setTasks((prev) =>
         prev.map((t) =>
-          t.id === task.id
+          t.id === freshTask.id
             ? {
                 ...t,
                 completed: nextCompleted,
@@ -1595,14 +1742,14 @@ function CadenceWorkspace() {
             : t,
         ),
       );
-      if (nextCompleted) setToast({ message: `Completed "${task.title}"` });
+      if (nextCompleted) setToast({ message: `Completed "${freshTask.title}"` });
       return;
     }
 
     try {
-      await toggleCadenceTaskCompleted(uid, task);
-      if (!task.completed) {
-        setToast({ message: `Completed "${task.title}"` });
+      await toggleCadenceTaskCompleted(uid, freshTask);
+      if (!freshTask.completed) {
+        setToast({ message: `Completed "${freshTask.title}"` });
       }
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
@@ -1614,6 +1761,7 @@ function CadenceWorkspace() {
     input: TaskPayloadInput & { completed: boolean; completedAtMillis?: number | null },
   ) {
     if (!uid) return;
+    const isGeneral = input.taskType === 'GENERAL';
     if (isLocalMode) {
       const now = Date.now();
       setTasks((prev) =>
@@ -1644,9 +1792,16 @@ function CadenceWorkspace() {
                   Math.max(0, Math.min(23, Math.round(input.dailyReminderRandomStartHour ?? 9))),
                   Math.min(23, Math.round(input.dailyReminderRandomEndHour ?? 21)),
                 ),
+                taskType: isGeneral ? 'GENERAL' : 'STANDARD',
+                priorityBySubtasks: Boolean(input.priorityBySubtasks),
+                dailyLogs: cleanDailyLogs(input.dailyLogs),
                 subtasks: cleanSubtasks(input.subtasks),
-                completed: Boolean(input.completed),
-                completedAtMillis: input.completed ? (input.completedAtMillis ?? now) : null,
+                completed: isGeneral ? false : Boolean(input.completed),
+                completedAtMillis: isGeneral
+                  ? null
+                  : input.completed
+                    ? (input.completedAtMillis ?? now)
+                    : null,
                 localUpdatedAtMillis: now,
               }
             : t,
@@ -1656,62 +1811,272 @@ function CadenceWorkspace() {
     }
 
     try {
-      await updateCadenceTask(uid, taskId, input);
+      await updateCadenceTask(uid, taskId, {
+        ...input,
+        completed: isGeneral ? false : input.completed,
+        completedAtMillis: isGeneral ? null : input.completedAtMillis,
+      });
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
   }
 
-  async function handleUpdateSubtasksList(task: TaskItem, nextSubtasks: SubtaskItem[]) {
+  async function handleUpdateSubtasksList(
+    task: TaskItem,
+    nextSubtasks: SubtaskItem[],
+    options?: { reopenParent?: boolean; dailyLogs?: DailyTaskLogEntry[] },
+  ) {
     if (!uid) return;
     const cleaned = cleanSubtasks(nextSubtasks);
+    const cleanedLogs =
+      options?.dailyLogs !== undefined ? cleanDailyLogs(options.dailyLogs) : undefined;
+    const shouldReopen =
+      !isGeneralTask(task) && Boolean(options?.reopenParent && task.completed);
     if (isLocalMode) {
       const now = Date.now();
       setTasks((prev) =>
         prev.map((t) =>
-          t.id === task.id ? { ...t, subtasks: cleaned, localUpdatedAtMillis: now } : t,
+          t.id === task.id
+            ? {
+                ...t,
+                subtasks: cleaned,
+                ...(cleanedLogs !== undefined ? { dailyLogs: cleanedLogs } : {}),
+                ...(shouldReopen ? { completed: false, completedAtMillis: null } : {}),
+                localUpdatedAtMillis: now,
+              }
+            : t,
         ),
       );
       return;
     }
     try {
-      await updateCadenceTaskSubtasks(uid, task.id, cleaned);
+      await updateCadenceTaskSubtasks(uid, task.id, cleaned, cleanedLogs);
+      if (shouldReopen) {
+        await updateCadenceTask(uid, task.id, {
+          title: task.title,
+          notes: task.notes,
+          priority: task.priority,
+          category: task.category,
+          aimId: task.aimId ?? null,
+          dueAtMillis: task.dueAtMillis ?? null,
+          reminderEnabled: task.reminderEnabled,
+          dailyReminderEnabled: task.dailyReminderEnabled,
+          dailyReminderHour: task.dailyReminderHour,
+          dailyReminderMinute: task.dailyReminderMinute,
+          dailyReminderRandomEnabled: task.dailyReminderRandomEnabled,
+          dailyReminderRandomCount: task.dailyReminderRandomCount,
+          dailyReminderRandomStartHour: task.dailyReminderRandomStartHour,
+          dailyReminderRandomEndHour: task.dailyReminderRandomEndHour,
+          taskType: task.taskType ?? 'STANDARD',
+          priorityBySubtasks: Boolean(task.priorityBySubtasks),
+          dailyLogs: cleanedLogs ?? task.dailyLogs ?? [],
+          subtasks: cleaned,
+          completed: false,
+          completedAtMillis: null,
+        });
+      }
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
   }
 
-  async function handleToggleSubtask(task: TaskItem, subtaskId: string) {
-    const next = (task.subtasks ?? []).map((s) =>
-      s.id === subtaskId ? { ...s, completed: !s.completed } : s,
-    );
-    await handleUpdateSubtasksList(task, next);
+  async function handleSaveDailyLogNote(task: TaskItem, dayKey: string, note: string) {
+    if (!uid) return;
+    const freshTask = latestDataRef.current.tasks.find((t) => t.id === task.id) ?? task;
+    const existingLog = getDailyLogForDay(freshTask, dayKey);
+    const trimmed = note.trim().slice(0, CADENCE_LIMITS.DAILY_LOG_NOTE_MAX);
+    const nextLogs = upsertDailyLogEntry(freshTask.dailyLogs, {
+      dayKey,
+      note: trimmed,
+      completed: Boolean(existingLog?.completed),
+      completedSubtaskIds: existingLog?.completedSubtaskIds ?? [],
+      completedChildKeys: existingLog?.completedChildKeys ?? [],
+      updatedAtMillis: Date.now(),
+    });
+    if (isLocalMode) {
+      const now = Date.now();
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === freshTask.id
+            ? { ...t, dailyLogs: nextLogs, localUpdatedAtMillis: now }
+            : t,
+        ),
+      );
+      setToast({ message: 'Daily progress note saved' });
+      return;
+    }
+    try {
+      await updateCadenceTaskDailyLogs(uid, freshTask.id, nextLogs);
+      setToast({ message: 'Daily progress note saved' });
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  async function handleToggleSubtask(task: TaskItem, subtaskId: string, dayKey?: string) {
+    const freshTask = latestDataRef.current.tasks.find((t) => t.id === task.id) ?? task;
+    const targetDay = dayKey ?? todayKey;
+
+    if (isGeneralTask(freshTask)) {
+      const existingLog = getDailyLogForDay(freshTask, targetDay);
+      const completedIds = new Set(existingLog?.completedSubtaskIds ?? []);
+      const wasDone = completedIds.has(subtaskId);
+      if (wasDone) {
+        completedIds.delete(subtaskId);
+      } else {
+        completedIds.add(subtaskId);
+      }
+      const nextLogs = upsertDailyLogEntry(freshTask.dailyLogs, {
+        dayKey: targetDay,
+        note: existingLog?.note ?? '',
+        completed: wasDone ? false : Boolean(existingLog?.completed),
+        completedSubtaskIds: Array.from(completedIds),
+        completedChildKeys: existingLog?.completedChildKeys ?? [],
+        updatedAtMillis: Date.now(),
+      });
+      await handleUpdateSubtasksList(freshTask, freshTask.subtasks ?? [], {
+        dailyLogs: nextLogs,
+      });
+      return;
+    }
+
+    let reopened = false;
+    const next = (freshTask.subtasks ?? []).map((s) => {
+      if (s.id !== subtaskId) return s;
+      const nextCompleted = !s.completed;
+      if (!nextCompleted && freshTask.completed) reopened = true;
+      return {
+        ...s,
+        completed: nextCompleted,
+        completedAtMillis: nextCompleted ? Date.now() : null,
+      };
+    });
+    await handleUpdateSubtasksList(freshTask, next, { reopenParent: reopened });
+  }
+
+  async function handleToggleSubtaskChild(
+    task: TaskItem,
+    subtaskId: string,
+    childId: string,
+    dayKey?: string,
+  ) {
+    const freshTask = latestDataRef.current.tasks.find((t) => t.id === task.id) ?? task;
+    const targetDay = dayKey ?? todayKey;
+
+    if (isGeneralTask(freshTask)) {
+      const existingLog = getDailyLogForDay(freshTask, targetDay);
+      const childKey = makeSubtaskChildKey(subtaskId, childId);
+      const childKeys = new Set(existingLog?.completedChildKeys ?? []);
+      const subIds = new Set(existingLog?.completedSubtaskIds ?? []);
+      const wasDone = childKeys.has(childKey);
+      if (wasDone) {
+        childKeys.delete(childKey);
+        subIds.delete(subtaskId);
+      } else {
+        childKeys.add(childKey);
+      }
+      const nextLogs = upsertDailyLogEntry(freshTask.dailyLogs, {
+        dayKey: targetDay,
+        note: existingLog?.note ?? '',
+        completed: wasDone ? false : Boolean(existingLog?.completed),
+        completedSubtaskIds: Array.from(subIds),
+        completedChildKeys: Array.from(childKeys),
+        updatedAtMillis: Date.now(),
+      });
+      await handleUpdateSubtasksList(freshTask, freshTask.subtasks ?? [], {
+        dailyLogs: nextLogs,
+      });
+      return;
+    }
+
+    let reopened = false;
+    const now = Date.now();
+    const next = (freshTask.subtasks ?? []).map((s) => {
+      if (s.id !== subtaskId) return s;
+      let uncheckedChild = false;
+      const nextChildren = (s.children ?? []).map((ch) => {
+        if (ch.id !== childId) return ch;
+        const nextCompleted = !ch.completed;
+        if (!nextCompleted) uncheckedChild = true;
+        return {
+          ...ch,
+          completed: nextCompleted,
+          completedAtMillis: nextCompleted ? now : null,
+        };
+      });
+      if (uncheckedChild && freshTask.completed) reopened = true;
+      return {
+        ...s,
+        children: nextChildren,
+        ...(uncheckedChild && s.completed ? { completed: false, completedAtMillis: null } : {}),
+      };
+    });
+    await handleUpdateSubtasksList(freshTask, next, { reopenParent: reopened });
   }
 
   async function handleAddSubtask(task: TaskItem, title: string) {
-    const cleanTitle = title.trim().slice(0, CADENCE_LIMITS.SUBTASK_TITLE_MAX);
-    if (!cleanTitle) return;
-    const existing = task.subtasks ?? [];
+    const freshTask = latestDataRef.current.tasks.find((t) => t.id === task.id) ?? task;
+    const existing = freshTask.subtasks ?? [];
     if (existing.length >= CADENCE_LIMITS.SUBTASKS_MAX) return;
-    const next: SubtaskItem[] = [
-      ...existing,
-      {
-        id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        title: cleanTitle,
-        completed: false,
-      },
-    ];
-    await handleUpdateSubtasksList(task, next);
+    const inherited = createInheritedSubtask(freshTask, title);
+    if (!inherited.title) return;
+    await handleUpdateSubtasksList(freshTask, [...existing, inherited]);
+  }
+
+  async function handleUpdateSubtask(task: TaskItem, updatedSubtask: SubtaskItem) {
+    const freshTask = latestDataRef.current.tasks.find((t) => t.id === task.id) ?? task;
+    const next = (freshTask.subtasks ?? []).map((s) =>
+      s.id === updatedSubtask.id ? updatedSubtask : s,
+    );
+    const shouldReopen = !isGeneralTask(freshTask) && !updatedSubtask.completed && freshTask.completed;
+    await handleUpdateSubtasksList(freshTask, next, { reopenParent: shouldReopen });
   }
 
   async function handleDeleteSubtask(task: TaskItem, subtaskId: string) {
-    const next = (task.subtasks ?? []).filter((s) => s.id !== subtaskId);
-    await handleUpdateSubtasksList(task, next);
+    const freshTask = latestDataRef.current.tasks.find((t) => t.id === task.id) ?? task;
+    const next = (freshTask.subtasks ?? []).filter((s) => s.id !== subtaskId);
+    await handleUpdateSubtasksList(freshTask, next);
+
+    // Clear linkedSubtaskId on any scheduled time blocks pointing to this deleted subtask
+    const linkedBlocks = latestDataRef.current.blocks.filter(
+      (b) => b.linkedTaskId === freshTask.id && b.linkedSubtaskId === subtaskId,
+    );
+    for (const blk of linkedBlocks) {
+      await handleUpdateBlock(blk.id, {
+        title: blk.title,
+        notes: blk.notes,
+        dayKey: blk.dayKey,
+        startMinuteOfDay: blk.startMinuteOfDay,
+        durationMinutes: blk.durationMinutes,
+        priority: blk.priority,
+        category: blk.category,
+        linkedTaskId: blk.linkedTaskId ?? null,
+        linkedSubtaskId: null,
+        aimId: blk.aimId ?? null,
+        completed: blk.completed,
+      });
+    }
+  }
+
+  async function handleMoveOverdueSubtaskToActive(
+    task: TaskItem,
+    subtask: SubtaskItem,
+    newDueAtMillis: number,
+  ) {
+    const updated: SubtaskItem = {
+      ...subtask,
+      dueAtMillis: newDueAtMillis,
+      completed: false,
+      completedAtMillis: null,
+    };
+    await handleUpdateSubtask(task, updated);
+    setToast({ message: `Moved "${subtask.title}" to Active` });
   }
 
   async function handleReorderSubtasks(task: TaskItem, fromIndex: number, toIndex: number) {
-    const next = reorderListItems(task.subtasks ?? [], fromIndex, toIndex);
-    await handleUpdateSubtasksList(task, next);
+    const freshTask = latestDataRef.current.tasks.find((t) => t.id === task.id) ?? task;
+    const next = reorderListItems(freshTask.subtasks ?? [], fromIndex, toIndex);
+    await handleUpdateSubtasksList(freshTask, next);
   }
 
   async function handleDeleteTask(task: TaskItem) {
@@ -1752,6 +2117,9 @@ function CadenceWorkspace() {
       dailyReminderRandomCount: task.dailyReminderRandomCount,
       dailyReminderRandomStartHour: task.dailyReminderRandomStartHour,
       dailyReminderRandomEndHour: task.dailyReminderRandomEndHour,
+      taskType: task.taskType ?? 'STANDARD',
+      priorityBySubtasks: Boolean(task.priorityBySubtasks),
+      dailyLogs: task.dailyLogs ?? [],
       subtasks: task.subtasks ?? [],
       completed: false,
       completedAtMillis: null,
@@ -1841,6 +2209,7 @@ function CadenceWorkspace() {
         priority: input.priority,
         category: input.category.trim() || 'Work',
         linkedTaskId: input.linkedTaskId ?? null,
+        linkedSubtaskId: input.linkedTaskId ? (input.linkedSubtaskId ?? null) : null,
         aimId: input.aimId ?? null,
         completed: false,
         createdAt: null,
@@ -1896,6 +2265,7 @@ function CadenceWorkspace() {
                 priority: input.priority,
                 category: input.category.trim() || 'Work',
                 linkedTaskId: input.linkedTaskId ?? null,
+                linkedSubtaskId: input.linkedTaskId ? (input.linkedSubtaskId ?? null) : null,
                 aimId: input.aimId ?? null,
                 completed: Boolean(input.completed),
                 localUpdatedAtMillis: now,
@@ -1917,8 +2287,8 @@ function CadenceWorkspace() {
     if (!uid) return;
     if (!block.completed && block.linkedTaskId) {
       const linkedTask = latestDataRef.current.tasks.find((t) => t.id === block.linkedTaskId);
-      if (linkedTask && hasIncompleteSubtasks(linkedTask)) {
-        const { done, total } = getSubtaskProgress(linkedTask);
+      if (linkedTask && hasIncompleteSubtasksForDay(linkedTask, block.dayKey)) {
+        const { done, total } = getSubtaskProgressForDay(linkedTask, block.dayKey);
         setToast({
           message: `Complete all subtasks first (${done}/${total} done) before clearing "${block.title}"`,
         });
@@ -2550,13 +2920,13 @@ function CadenceWorkspace() {
       {isMobileSidebarOpen && (
         <div
           onClick={() => setIsMobileSidebarOpen(false)}
-          className="fixed inset-0 z-30 bg-[#1A1D24]/40 md:hidden"
+          className="fixed inset-0 z-30 bg-[#111318]/45 backdrop-blur-[2px] md:hidden cadence-backdrop"
         />
       )}
 
       {/* Left Navigation Sidebar */}
       <div
-        className={`fixed inset-y-0 left-0 z-40 md:static md:block h-full transition-transform duration-150 ${
+        className={`fixed inset-y-0 left-0 z-40 md:static md:block h-full transition-transform duration-200 ease-out ${
           isMobileSidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         }`}
       >
@@ -2586,36 +2956,40 @@ function CadenceWorkspace() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 h-full flex flex-col">
-        <header className="px-5 md:px-8 py-4 border-b border-[#E7ECF3] dark:border-[#272C38] bg-[#F6F7FB] dark:bg-[#111318] flex items-center justify-between gap-4 shrink-0">
+        <header className="px-4 sm:px-6 md:px-8 py-3.5 border-b border-[#E3E8F0] dark:border-[#232834] bg-[#F6F7FB]/95 dark:bg-[#111318]/95 backdrop-blur-sm flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setIsMobileSidebarOpen(true)}
               aria-label="Open navigation menu"
-              className="md:hidden w-9 h-9 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] flex items-center justify-center text-[#1A1D24] dark:text-[#F2F4F8] shrink-0 cursor-pointer"
+              className="md:hidden w-10 h-10 rounded-xl border border-[#D5DCE6] dark:border-[#2E3442] bg-white dark:bg-[#1C2029] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] flex items-center justify-center text-[#1A1D24] dark:text-[#F2F4F8] shrink-0 transition-colors cursor-pointer"
             >
               <Menu className="w-4 h-4" />
             </button>
             <div className="min-w-0">
-              <div className="flex items-baseline gap-3">
-                <h1 className="font-display text-xl md:text-2xl font-bold tracking-tight text-[#1A1D24] dark:text-[#F2F4F8] truncate">
+              <div className="flex items-baseline gap-2.5">
+                <h1 className="font-display text-lg sm:text-xl md:text-[22px] font-bold tracking-tight text-[#1A1D24] dark:text-[#F2F4F8] truncate">
                   {headerMeta.title}
                 </h1>
-                <span className="hidden sm:inline text-xs text-[#5E6678] dark:text-[#A2ABB9] whitespace-nowrap">
+                <span className="hidden sm:inline text-xs font-medium text-[#5E6678] dark:text-[#8E97A6] whitespace-nowrap">
                   {todayFormatted}
                 </span>
               </div>
-              <p className="hidden sm:block text-xs text-[#5E6678] dark:text-[#A2ABB9] truncate mt-0.5">
+              <p className="hidden sm:block text-xs text-[#5E6678] dark:text-[#8E97A6] truncate mt-0.5">
                 {headerMeta.subtitle}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            <div className="hidden lg:flex items-center gap-2 text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9] whitespace-nowrap mr-1">
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="hidden lg:flex items-center gap-2 text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#9CA5B4] whitespace-nowrap mr-1.5">
               <span>{activeTasksCount} active</span>
-              <span aria-hidden="true">·</span>
-              <span>{todayBlocksCount} blocks today</span>
+              <span aria-hidden="true" className="opacity-50">
+                ·
+              </span>
+              <span>
+                {todayBlocksCount} {todayBlocksCount === 1 ? 'block' : 'blocks'} today
+              </span>
             </div>
 
             {preferences.wifiPhoneUrl.trim() && (
@@ -2623,7 +2997,7 @@ function CadenceWorkspace() {
                 type="button"
                 disabled={isQuickSyncing}
                 onClick={() => void handleQuickSyncFromHeader()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#149E73] hover:bg-[#0F835F] disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-[#149E73] hover:bg-[#0F835F] disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer"
               >
                 <Wifi className={`w-3.5 h-3.5 ${isQuickSyncing ? 'animate-pulse' : ''}`} />
                 <span>{isQuickSyncing ? 'Syncing...' : 'Sync Phone'}</span>
@@ -2633,27 +3007,34 @@ function CadenceWorkspace() {
             <button
               type="button"
               onClick={() => setWifiModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#2E3442] bg-white dark:bg-[#1C2029] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] hover:border-[#BFC8D8] dark:hover:border-[#3A4254] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer"
             >
               <Wifi
                 className={`w-3.5 h-3.5 ${
                   wsConnected ? 'text-[#149E73]' : 'text-[#D97706]'
                 }`}
               />
-              <span>Wi-Fi Setup</span>
+              <span className="hidden sm:inline">Wi-Fi Setup</span>
             </button>
           </div>
         </header>
 
-        <main className="flex-1 min-h-0 overflow-y-auto px-5 md:px-8 py-6">
+        <main className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 md:px-8 py-6">
           {isDataLoading ? (
-            <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-4 animate-pulse">
-              {[0, 1, 2].map((card) => (
-                <div
-                  key={card}
-                  className="h-32 rounded-2xl bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48]"
-                />
-              ))}
+            <div className="max-w-6xl mx-auto space-y-6 animate-pulse">
+              <div className="h-24 rounded-2xl bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2A303E]" />
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {[0, 1, 2, 3].map((card) => (
+                  <div
+                    key={card}
+                    className="h-28 rounded-2xl bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2A303E]"
+                  />
+                ))}
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <div className="lg:col-span-5 h-64 rounded-2xl bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2A303E]" />
+                <div className="lg:col-span-7 h-64 rounded-2xl bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2A303E]" />
+              </div>
             </div>
           ) : (
             <Suspense
@@ -2672,6 +3053,7 @@ function CadenceWorkspace() {
                   scheduledBlockTaskIds={scheduledBlockTaskIds}
                   onToggleTask={handleToggleTask}
                   onToggleSubtask={handleToggleSubtask}
+                  onToggleSubtaskChild={handleToggleSubtaskChild}
                   onAddSubtask={handleAddSubtask}
                   onDeleteSubtask={handleDeleteSubtask}
                   onReorderSubtasks={handleReorderSubtasks}
@@ -2679,6 +3061,9 @@ function CadenceWorkspace() {
                   onUpdateBlock={handleUpdateBlock}
                   onDeleteBlock={handleDeleteBlock}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
+                  onOpenSubtaskEditor={(task, subtask) =>
+                    setEditingSubtaskTarget({ task, subtask })
+                  }
                   onOpenActiveOverdueModal={(mode) => setActiveOverdueModalMode(mode)}
                   onNavigate={setActiveTab}
                   onQuickNewTask={() => {
@@ -2739,17 +3124,24 @@ function CadenceWorkspace() {
                   onToggleTask={handleToggleTask}
                   onUpdateTask={handleUpdateTask}
                   onToggleSubtask={handleToggleSubtask}
+                  onToggleSubtaskChild={handleToggleSubtaskChild}
+                  onSaveDailyLogNote={handleSaveDailyLogNote}
                   onAddSubtask={handleAddSubtask}
                   onDeleteSubtask={handleDeleteSubtask}
                   onReorderSubtasks={handleReorderSubtasks}
                   onDeleteTask={handleDeleteTask}
                   onMoveOverdueToActive={handleMoveOverdueTaskToActive}
+                  onMoveOverdueSubtaskToActive={handleMoveOverdueSubtaskToActive}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
+                  onOpenSubtaskEditor={(task, subtask) =>
+                    setEditingSubtaskTarget({ task, subtask })
+                  }
                   onScheduleTaskAsBlock={(task) => {
                     setSelectedDayKey(todayKey);
                     setPrefillBlockTask(task);
                     setActiveTab('blocks');
                   }}
+                  onScheduleSubtaskAsBlock={handleScheduleSubtaskAsBlock}
                 />
               )}
 
@@ -2763,6 +3155,9 @@ function CadenceWorkspace() {
                   onToggleTask={handleToggleTask}
                   onToggleSubtask={handleToggleSubtask}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
+                  onOpenSubtaskEditor={(task, subtask) =>
+                    setEditingSubtaskTarget({ task, subtask })
+                  }
                   onCreateTaskForDay={(dayKey) => {
                     setPrefillCreateDueDate(dayKey);
                     setOpenTaskCreateNonce((n) => n + 1);
@@ -2790,6 +3185,8 @@ function CadenceWorkspace() {
                   onChangeDayKey={setSelectedDayKey}
                   prefillTask={prefillBlockTask}
                   onClearPrefillTask={handleClearPrefillBlockTask}
+                  prefillSubtask={prefillBlockSubtask}
+                  onClearPrefillSubtask={handleClearPrefillBlockSubtask}
                   slotMinutes={preferences.timeBlockSlotMinutes}
                   defaultStartMinute={preferences.timeBlockDefaultStartMinute}
                   dayStartMinute={preferences.timeBlockDayStartMinute}
@@ -2814,6 +3211,9 @@ function CadenceWorkspace() {
                   onDeleteSubtask={handleDeleteSubtask}
                   onReorderSubtasks={handleReorderSubtasks}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
+                  onOpenSubtaskEditor={(task, subtask) =>
+                    setEditingSubtaskTarget({ task, subtask })
+                  }
                 />
               )}
 
@@ -2919,9 +3319,15 @@ function CadenceWorkspace() {
             onToggleSubtask={handleToggleSubtask}
             onDeleteTask={handleDeleteTask}
             onMoveOverdueToActive={handleMoveOverdueTaskToActive}
+            onMoveOverdueSubtaskToActive={handleMoveOverdueSubtaskToActive}
+            onDeleteSubtask={handleDeleteSubtask}
             onOpenTaskEditor={(task) => {
               setActiveOverdueModalMode(null);
               setEditingTaskModalTarget(task);
+            }}
+            onOpenSubtaskEditor={(task, subtask) => {
+              setActiveOverdueModalMode(null);
+              setEditingSubtaskTarget({ task, subtask });
             }}
           />
         </Suspense>
@@ -2940,21 +3346,52 @@ function CadenceWorkspace() {
           onClose={() => setEditingTaskModalTarget(null)}
           onCreateTask={handleCreateTask}
           onUpdateTask={handleUpdateTask}
+          onScheduleSubtaskAsBlock={(parentTask, subtask) => {
+            setEditingTaskModalTarget(null);
+            handleScheduleSubtaskAsBlock(parentTask, subtask);
+          }}
         />
       )}
+
+      {/* Global Subtask Editor Modal (opened by double-tapping or clicking edit on any subtask) */}
+      {editingSubtaskTarget && (() => {
+        const freshParent =
+          tasks.find((t) => t.id === editingSubtaskTarget.task.id) ?? editingSubtaskTarget.task;
+        const freshSub =
+          (freshParent.subtasks ?? []).find((s) => s.id === editingSubtaskTarget.subtask.id) ??
+          editingSubtaskTarget.subtask;
+        return (
+          <SubtaskEditorModal
+            key={`${freshParent.id}_${freshSub.id}`}
+            parentTaskTitle={freshParent.title}
+            parentTaskPriority={resolveEffectiveTaskPriority(freshParent)}
+            parentTaskCategory={freshParent.category}
+            subtask={freshSub}
+            categories={allTaskCategories}
+            onClose={() => setEditingSubtaskTarget(null)}
+            onSave={(updated) => handleUpdateSubtask(freshParent, updated)}
+            onDelete={(subId) => handleDeleteSubtask(freshParent, subId)}
+            onScheduleBlock={(sub) => {
+              setEditingSubtaskTarget(null);
+              handleScheduleSubtaskAsBlock(freshParent, sub);
+            }}
+          />
+        );
+      })()}
 
       {/* Undo / Status Toast */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-50 bg-[#1A1D24] dark:bg-[#232732] text-white border border-[#343A48] px-4 py-2.5 rounded-xl flex items-center gap-4 text-xs shadow-sm"
+          aria-live="polite"
+          className="cadence-toast fixed bottom-5 right-5 z-50 bg-[#181B22] dark:bg-[#232834] text-white border border-[#2E3442] dark:border-[#3A4254] px-4 py-2.5 rounded-xl flex items-center gap-3.5 text-xs font-medium shadow-lg"
         >
-          <span>{toast.message}</span>
+          <span className="max-w-[300px] truncate">{toast.message}</span>
           {(toast.undoTask || toast.undoLedgerEntry) && (
             <button
               type="button"
               onClick={handleUndoDelete}
-              className="inline-flex items-center gap-1 text-[#34D399] hover:text-white font-medium whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1 pl-3 border-l border-white/15 text-[#34D399] hover:text-white font-semibold whitespace-nowrap transition-colors cursor-pointer"
             >
               <Undo2 className="w-3.5 h-3.5" />
               <span>Undo</span>

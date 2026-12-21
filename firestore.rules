@@ -27,20 +27,125 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isValidMilestonesList(milestones) {
+      return milestones is list &&
+             milestones.size() <= 30 &&
+             (milestones.size() == 0 || (
+               milestones[0] is map &&
+               milestones[0].keys().hasAll(['id', 'title', 'completed']) &&
+               milestones[0].keys().hasOnly(['id', 'title', 'completed']) &&
+               milestones[0].id is string &&
+               milestones[0].id.size() >= 1 &&
+               milestones[0].id.size() <= 64 &&
+               milestones[0].title is string &&
+               milestones[0].title.size() >= 1 &&
+               milestones[0].title.size() <= 120 &&
+               milestones[0].completed is bool
+             ));
+    }
+
+    function isValidSubtaskChildrenList(children) {
+      return children is list &&
+             children.size() <= 20 &&
+             (children.size() == 0 || (
+               children[0] is map &&
+               children[0].keys().hasAll(['id', 'title', 'completed']) &&
+               children[0].keys().hasOnly([
+                 'id',
+                 'title',
+                 'completed',
+                 'notes',
+                 'priority',
+                 'category',
+                 'dueAtMillis',
+                 'completedAtMillis'
+               ]) &&
+               children[0].id is string &&
+               children[0].id.size() >= 1 &&
+               children[0].id.size() <= 64 &&
+               children[0].title is string &&
+               children[0].title.size() >= 1 &&
+               children[0].title.size() <= 120 &&
+               children[0].completed is bool &&
+               (!('notes' in children[0]) || (children[0].notes is string && children[0].notes.size() <= 400)) &&
+               (!('priority' in children[0]) || (children[0].priority is string && children[0].priority in ['HIGH', 'MEDIUM', 'LOW'])) &&
+               (!('category' in children[0]) || (children[0].category is string && children[0].category.size() >= 1 && children[0].category.size() <= 40)) &&
+               (!('dueAtMillis' in children[0]) || children[0].dueAtMillis == null || (children[0].dueAtMillis is int && children[0].dueAtMillis >= 0)) &&
+               (!('completedAtMillis' in children[0]) || children[0].completedAtMillis == null || (children[0].completedAtMillis is int && children[0].completedAtMillis >= 0))
+             ));
+    }
+
+    function isValidDailyLogsList(logs) {
+      return logs is list &&
+             logs.size() <= 60 &&
+             (logs.size() == 0 || (
+               logs[0] is map &&
+               logs[0].keys().hasAll(['dayKey', 'note', 'completed']) &&
+               logs[0].keys().hasOnly([
+                 'dayKey',
+                 'note',
+                 'completed',
+                 'completedSubtaskIds',
+                 'completedChildKeys',
+                 'updatedAtMillis'
+               ]) &&
+               logs[0].dayKey is string &&
+               logs[0].dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+               logs[0].note is string &&
+               logs[0].note.size() <= 600 &&
+               logs[0].completed is bool &&
+               (!('completedSubtaskIds' in logs[0]) || (logs[0].completedSubtaskIds is list && logs[0].completedSubtaskIds.size() <= 30)) &&
+               (!('completedChildKeys' in logs[0]) || (logs[0].completedChildKeys is list && logs[0].completedChildKeys.size() <= 120)) &&
+               (!('updatedAtMillis' in logs[0]) || (logs[0].updatedAtMillis is int && logs[0].updatedAtMillis >= 0))
+             ));
+    }
+
     function isValidSubtasksList(subtasks) {
       return subtasks is list &&
              subtasks.size() <= 30 &&
              (subtasks.size() == 0 || (
                subtasks[0] is map &&
                subtasks[0].keys().hasAll(['id', 'title', 'completed']) &&
-               subtasks[0].keys().hasOnly(['id', 'title', 'completed']) &&
+               subtasks[0].keys().hasOnly([
+                 'id',
+                 'title',
+                 'completed',
+                 'notes',
+                 'priority',
+                 'category',
+                 'dueAtMillis',
+                 'reminderEnabled',
+                 'dailyReminderEnabled',
+                 'dailyReminderHour',
+                 'dailyReminderMinute',
+                 'dailyReminderRandomEnabled',
+                 'dailyReminderRandomCount',
+                 'dailyReminderRandomStartHour',
+                 'dailyReminderRandomEndHour',
+                 'completedAtMillis',
+                 'children'
+               ]) &&
                subtasks[0].id is string &&
                subtasks[0].id.size() >= 1 &&
                subtasks[0].id.size() <= 64 &&
                subtasks[0].title is string &&
                subtasks[0].title.size() >= 1 &&
                subtasks[0].title.size() <= 120 &&
-               subtasks[0].completed is bool
+               subtasks[0].completed is bool &&
+               (!('notes' in subtasks[0]) || (subtasks[0].notes is string && subtasks[0].notes.size() <= 600)) &&
+               (!('priority' in subtasks[0]) || (subtasks[0].priority is string && subtasks[0].priority in ['HIGH', 'MEDIUM', 'LOW'])) &&
+               (!('category' in subtasks[0]) || (subtasks[0].category is string && subtasks[0].category.size() >= 1 && subtasks[0].category.size() <= 40)) &&
+               (!('dueAtMillis' in subtasks[0]) || subtasks[0].dueAtMillis == null || (subtasks[0].dueAtMillis is int && subtasks[0].dueAtMillis >= 0)) &&
+               (!('reminderEnabled' in subtasks[0]) || subtasks[0].reminderEnabled is bool) &&
+               (!('dailyReminderEnabled' in subtasks[0]) || subtasks[0].dailyReminderEnabled is bool) &&
+               (!('dailyReminderHour' in subtasks[0]) || (subtasks[0].dailyReminderHour is int && subtasks[0].dailyReminderHour >= 0 && subtasks[0].dailyReminderHour <= 23)) &&
+               (!('dailyReminderMinute' in subtasks[0]) || (subtasks[0].dailyReminderMinute is int && subtasks[0].dailyReminderMinute >= 0 && subtasks[0].dailyReminderMinute <= 59)) &&
+               (!('dailyReminderRandomEnabled' in subtasks[0]) || subtasks[0].dailyReminderRandomEnabled is bool) &&
+               (!('dailyReminderRandomCount' in subtasks[0]) || (subtasks[0].dailyReminderRandomCount is int && subtasks[0].dailyReminderRandomCount >= 1 && subtasks[0].dailyReminderRandomCount <= 6)) &&
+               (!('dailyReminderRandomStartHour' in subtasks[0]) || (subtasks[0].dailyReminderRandomStartHour is int && subtasks[0].dailyReminderRandomStartHour >= 0 && subtasks[0].dailyReminderRandomStartHour <= 23)) &&
+               (!('dailyReminderRandomEndHour' in subtasks[0]) || (subtasks[0].dailyReminderRandomEndHour is int && subtasks[0].dailyReminderRandomEndHour >= 0 && subtasks[0].dailyReminderRandomEndHour <= 23 && (!('dailyReminderRandomStartHour' in subtasks[0]) || subtasks[0].dailyReminderRandomEndHour >= subtasks[0].dailyReminderRandomStartHour))) &&
+               (!('completedAtMillis' in subtasks[0]) || subtasks[0].completedAtMillis == null || (subtasks[0].completedAtMillis is int && subtasks[0].completedAtMillis >= 0)) &&
+               (!('children' in subtasks[0]) || isValidSubtaskChildrenList(subtasks[0].children))
              ));
     }
 
@@ -73,6 +178,9 @@ service cloud.firestore {
                'dailyReminderRandomEndHour',
                'completed',
                'completedAtMillis',
+               'taskType',
+               'priorityBySubtasks',
+               'dailyLogs',
                'subtasks',
                'aimId',
                'createdAt',
@@ -102,6 +210,9 @@ service cloud.firestore {
              (!('dailyReminderRandomEndHour' in data) || (data.dailyReminderRandomEndHour is int && data.dailyReminderRandomEndHour >= 0 && data.dailyReminderRandomEndHour <= 23 && (!('dailyReminderRandomStartHour' in data) || data.dailyReminderRandomEndHour >= data.dailyReminderRandomStartHour))) &&
              data.completed is bool &&
              (!('completedAtMillis' in data) || data.completedAtMillis == null || (data.completedAtMillis is int && data.completedAtMillis >= 0)) &&
+             (!('taskType' in data) || (data.taskType is string && data.taskType in ['STANDARD', 'GENERAL'])) &&
+             (!('priorityBySubtasks' in data) || data.priorityBySubtasks is bool) &&
+             (!('dailyLogs' in data) || isValidDailyLogsList(data.dailyLogs)) &&
              (!('subtasks' in data) || isValidSubtasksList(data.subtasks)) &&
              (!('aimId' in data) || data.aimId == null || (data.aimId is string && data.aimId.size() <= 128)) &&
              data.createdAt is timestamp &&
@@ -133,6 +244,15 @@ service cloud.firestore {
                            'updatedAt'
                          ]) ||
                          incoming().diff(existing()).affectedKeys().hasOnly([
+                           'dailyLogs',
+                           'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'subtasks',
+                           'dailyLogs',
+                           'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
                            'title',
                            'notes',
                            'priority',
@@ -148,6 +268,9 @@ service cloud.firestore {
                            'dailyReminderRandomEndHour',
                            'completed',
                            'completedAtMillis',
+                           'taskType',
+                           'priorityBySubtasks',
+                           'dailyLogs',
                            'subtasks',
                            'aimId',
                            'updatedAt'
@@ -181,6 +304,7 @@ service cloud.firestore {
                'priority',
                'category',
                'linkedTaskId',
+               'linkedSubtaskId',
                'aimId',
                'completed',
                'createdAt',
@@ -208,6 +332,7 @@ service cloud.firestore {
              data.category.size() >= 1 &&
              data.category.size() <= 40 &&
              (!('linkedTaskId' in data) || data.linkedTaskId == null || (data.linkedTaskId is string && data.linkedTaskId.size() <= 128)) &&
+             (!('linkedSubtaskId' in data) || data.linkedSubtaskId == null || (data.linkedSubtaskId is string && data.linkedSubtaskId.size() <= 64)) &&
              (!('aimId' in data) || data.aimId == null || (data.aimId is string && data.aimId.size() <= 128)) &&
              data.completed is bool &&
              data.createdAt is timestamp &&
@@ -242,6 +367,7 @@ service cloud.firestore {
                            'priority',
                            'category',
                            'linkedTaskId',
+                           'linkedSubtaskId',
                            'aimId',
                            'completed',
                            'updatedAt'
@@ -396,7 +522,7 @@ service cloud.firestore {
              data.status is string &&
              data.status in ['ACTIVE', 'PAUSED', 'ACHIEVED'] &&
              (!('achievedAtMillis' in data) || data.achievedAtMillis == null || (data.achievedAtMillis is int && data.achievedAtMillis >= 0)) &&
-             isValidSubtasksList(data.milestones) &&
+             isValidMilestonesList(data.milestones) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
