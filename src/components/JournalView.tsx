@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   BookOpen,
+  Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Flame,
+  Lock,
   Pencil,
   Pin,
   Plus,
+  Repeat,
   Search,
   Sparkles,
   Trash2,
@@ -14,10 +18,25 @@ import {
 } from 'lucide-react';
 import {
   capitalizeLeadingLetter,
+  computeGeneralTaskStreak,
   computeJournalMetrics,
+  countTaskSubtaskSteps,
   filterAndSortJournalEntries,
+  formatTaskCategoryDisplay,
+  getDailyLogForDay,
+  getSubtaskChildProgress,
+  getSubtaskProgressForDay,
   getTodayDayKey,
+  hasIncompleteSubtasksForDay,
+  isChildCompletedForDay,
+  isGeneralTask,
+  isSubtaskCompletedForDay,
+  isTaskCompletedForDay,
   parseDayKey,
+  resolveEffectiveTaskPriority,
+  resolveSubtaskCategory,
+  resolveSubtaskPriority,
+  usesPriorityBySubtasks,
 } from '../lib/cadenceLogic';
 import {
   CADENCE_LIMITS,
@@ -26,16 +45,32 @@ import {
   type JournalEntryItem,
   type JournalMood,
   type LedgerEntryItem,
+  type SubtaskItem,
+  type TaskItem,
+  type TaskPriority,
+  type TimeBlockItem,
+  type WeeklyArchivedTask,
+  type WeeklyProgressSnapshot,
 } from '../types/cadence';
 import type { JournalEntryInput, LedgerEntryInput } from '../lib/cadenceFirestore';
 import { LendingRentalsSection } from './LendingRentalsSection';
+import { WeeklyProgressSection } from './WeeklyProgressSection';
 import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
 
-export type JournalSection = 'reflections' | 'ledger';
+export type JournalSection = 'reflections' | 'weekly' | 'ledger';
+
+const DAILY_PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
+  HIGH: 'text-[#E13B44] dark:text-[#FF6B72] font-semibold',
+  MEDIUM: 'text-[#D97706] dark:text-[#FBBF24] font-semibold',
+  LOW: 'text-[#4772FA] dark:text-[#6C92FF] font-semibold',
+};
 
 interface JournalViewProps {
   entries: JournalEntryItem[];
   ledgerEntries: LedgerEntryItem[];
+  tasks?: TaskItem[];
+  blocks?: TimeBlockItem[];
+  weeklySnapshots?: WeeklyProgressSnapshot[];
   defaultCurrencySymbol: string;
   prefillDayKey: string | null;
   onClearPrefillDayKey: () => void;
@@ -51,6 +86,20 @@ interface JournalViewProps {
   onUpdateLedgerEntry: (entryId: string, input: LedgerEntryInput) => Promise<void>;
   onMarkLedgerReturned: (entry: LedgerEntryItem, returnedDateKey: string | null) => Promise<void>;
   onDeleteLedgerEntry: (entry: LedgerEntryItem) => void;
+  onRestoreArchivedTask?: (archived: WeeklyArchivedTask) => Promise<void> | void;
+  onDeleteWeeklySnapshot?: (snapshotId: string) => Promise<void> | void;
+  onToggleTask?: (task: TaskItem, dayKey?: string) => void;
+  onToggleSubtask?: (task: TaskItem, subtaskId: string, dayKey?: string) => void;
+  onToggleSubtaskChild?: (
+    task: TaskItem,
+    subtaskId: string,
+    childId: string,
+    dayKey?: string,
+  ) => void;
+  onSaveDailyLogNote?: (task: TaskItem, dayKey: string, note: string) => Promise<void> | void;
+  onOpenTaskEditor?: (task: TaskItem) => void;
+  onOpenSubtaskEditor?: (task: TaskItem, subtask: SubtaskItem) => void;
+  onCreateDailyTask?: () => void;
 }
 
 const ALL_MOODS: JournalMood[] = [
@@ -65,6 +114,9 @@ const ALL_MOODS: JournalMood[] = [
 export function JournalView({
   entries,
   ledgerEntries,
+  tasks = [],
+  blocks = [],
+  weeklySnapshots = [],
   defaultCurrencySymbol,
   prefillDayKey,
   onClearPrefillDayKey,
@@ -80,6 +132,15 @@ export function JournalView({
   onUpdateLedgerEntry,
   onMarkLedgerReturned,
   onDeleteLedgerEntry,
+  onRestoreArchivedTask,
+  onDeleteWeeklySnapshot,
+  onToggleTask,
+  onToggleSubtask,
+  onToggleSubtaskChild,
+  onSaveDailyLogNote,
+  onOpenTaskEditor,
+  onOpenSubtaskEditor,
+  onCreateDailyTask,
 }: JournalViewProps) {
   const todayKey = getTodayDayKey();
   const [section, setSection] = useState<JournalSection>('reflections');
@@ -88,6 +149,9 @@ export function JournalView({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const pendingSelectMatchRef = useRef<{ dayKey: string; title: string } | null>(null);
+  const [expandedDailyIds, setExpandedDailyIds] = useState<Record<string, boolean>>({});
+  const [dailyNoteDrafts, setDailyNoteDrafts] = useState<Record<string, string>>({});
+  const [savingDailyNoteKey, setSavingDailyNoteKey] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<JournalEntryItem | null>(null);
@@ -239,6 +303,457 @@ export function JournalView({
       ? filteredEntries[activePageIndex + 1]
       : null;
 
+  const dailyTasks = useMemo(() => {
+    const prioOrder: Record<TaskPriority, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+    return tasks
+      .filter((t) => isGeneralTask(t))
+      .sort((a, b) => {
+        const aDone = isTaskCompletedForDay(a, todayKey) ? 1 : 0;
+        const bDone = isTaskCompletedForDay(b, todayKey) ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone;
+        const pa = prioOrder[resolveEffectiveTaskPriority(a)];
+        const pb = prioOrder[resolveEffectiveTaskPriority(b)];
+        if (pa !== pb) return pa - pb;
+        return a.title.localeCompare(b.title);
+      });
+  }, [tasks, todayKey]);
+
+  const hasTodayReflection = useMemo(
+    () => entries.some((e) => e.dayKey === todayKey),
+    [entries, todayKey],
+  );
+  const showStandaloneTodayDailyCard = !hasTodayReflection || !activeEntry;
+
+  async function handleSaveDailyProgress(task: TaskItem, targetDayKey: string) {
+    if (!onSaveDailyLogNote) return;
+    const draftKey = `${task.id}__${targetDayKey}`;
+    const existing = getDailyLogForDay(task, targetDayKey)?.note ?? '';
+    const nextNote = dailyNoteDrafts[draftKey] ?? existing;
+    setSavingDailyNoteKey(draftKey);
+    try {
+      await onSaveDailyLogNote(task, targetDayKey, nextNote);
+      setDailyNoteDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[draftKey];
+        return copy;
+      });
+    } finally {
+      setSavingDailyNoteKey((prev) => (prev === draftKey ? null : prev));
+    }
+  }
+
+  function renderDailyTasksSection(targetDayKey: string, standalone = false) {
+    const doneCount = dailyTasks.filter((t) => isTaskCompletedForDay(t, targetDayKey)).length;
+    const isToday = targetDayKey === todayKey;
+    const heading = isToday ? "Today's Daily Tasks" : `Daily Tasks · ${targetDayKey}`;
+
+    const wrapperClass = standalone
+      ? 'bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-5 sm:p-6 space-y-3.5'
+      : 'pt-5 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-3';
+
+    return (
+      <section className={wrapperClass} aria-label={heading}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Repeat className="w-4 h-4 text-[#149E73] dark:text-[#34D399] shrink-0" />
+            <h3 className="font-display text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8] truncate">
+              {heading}
+            </h3>
+            {dailyTasks.length > 0 && (
+              <span className="font-mono tabular-nums text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                {doneCount}/{dailyTasks.length}
+              </span>
+            )}
+          </div>
+
+          {onCreateDailyTask && (
+            <button
+              type="button"
+              onClick={onCreateDailyTask}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] hover:border-[#149E73] dark:hover:border-[#34D399] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 text-[#149E73] dark:text-[#34D399]" />
+              <span>Daily task</span>
+            </button>
+          )}
+        </div>
+
+        {dailyTasks.length === 0 ? (
+          <div className="rounded-xl bg-[#F6F7FB]/80 dark:bg-[#171A22] px-4 py-3.5 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+              No Daily tasks yet. Add repeating routines like Daily workout or Reading to track and log them here every day.
+            </p>
+            {onCreateDailyTask && (
+              <button
+                type="button"
+                onClick={onCreateDailyTask}
+                className="text-xs font-semibold text-[#149E73] dark:text-[#34D399] hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Add first Daily task
+              </button>
+            )}
+          </div>
+        ) : (
+          <div
+            className={
+              standalone
+                ? 'divide-y divide-[#E7ECF3] dark:divide-[#272C38]'
+                : 'rounded-xl bg-[#F6F7FB]/85 dark:bg-[#171A22] divide-y divide-[#E7ECF3] dark:divide-[#272C38] px-3.5'
+            }
+          >
+            {dailyTasks.map((task) => {
+              const rowKey = `${targetDayKey}__${task.id}`;
+              const draftKey = `${task.id}__${targetDayKey}`;
+              const expanded = Boolean(expandedDailyIds[rowKey]);
+              const done = isTaskCompletedForDay(task, targetDayKey);
+              const effPrio = resolveEffectiveTaskPriority(task);
+              const autoPrio = usesPriorityBySubtasks(task);
+              const stepCounts = countTaskSubtaskSteps(task);
+              const { done: subDoneCount, total: subTotalCount } = getSubtaskProgressForDay(
+                task,
+                targetDayKey,
+              );
+              const locked = !done && hasIncompleteSubtasksForDay(task, targetDayKey);
+              const streak = computeGeneralTaskStreak(task, todayKey);
+              const dayLog = getDailyLogForDay(task, targetDayKey);
+              const savedNote = dayLog?.note ?? '';
+              const draftNote = dailyNoteDrafts[draftKey] ?? savedNote;
+              const isNoteDirty = draftNote.trim() !== savedNote.trim();
+              const isSavingNote = savingDailyNoteKey === draftKey;
+              const subtasks = task.subtasks ?? [];
+              const displayCategory = formatTaskCategoryDisplay(task.category, task.taskType);
+
+              return (
+                <div key={task.id} className="py-3 space-y-2.5">
+                  <div
+                    onClick={() =>
+                      setExpandedDailyIds((prev) => ({
+                        ...prev,
+                        [rowKey]: !prev[rowKey],
+                      }))
+                    }
+                    onDoubleClick={() => onOpenTaskEditor?.(task)}
+                    className="flex items-start justify-between gap-3 cursor-pointer select-none group"
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (locked) {
+                            setExpandedDailyIds((prev) => ({ ...prev, [rowKey]: true }));
+                          }
+                          onToggleTask?.(task, targetDayKey);
+                        }}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        title={
+                          locked
+                            ? `Complete all subtasks first (${subDoneCount}/${subTotalCount} done)`
+                            : done
+                              ? `Mark "${task.title}" incomplete`
+                              : `Complete "${task.title}"`
+                        }
+                        aria-label={`Toggle "${task.title}"`}
+                        className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                          done
+                            ? 'bg-[#149E73] border-[#149E73] text-white'
+                            : locked
+                              ? 'border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#5E6678] dark:text-[#A2ABB9]'
+                              : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73] dark:hover:border-[#34D399]'
+                        }`}
+                      >
+                        {done ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : locked ? (
+                          <Lock className="w-3 h-3" />
+                        ) : null}
+                      </button>
+
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`text-sm font-medium break-words ${
+                            done
+                              ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                              : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                          }`}
+                        >
+                          {task.title}
+                        </p>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                          <span className={DAILY_PRIORITY_TEXT_CLASS[effPrio]}>{effPrio}</span>
+                          {autoPrio && (
+                            <span className="font-mono tabular-nums opacity-80">
+                              Auto · {stepCounts.total}
+                            </span>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span>{displayCategory}</span>
+                          {streak > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums text-[#D97706] dark:text-[#FBBF24]">
+                                {streak}d streak
+                              </span>
+                            </>
+                          )}
+                          {subTotalCount > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
+                                <CheckSquare className="w-3 h-3" />
+                                <span>
+                                  {subDoneCount}/{subTotalCount}
+                                </span>
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        {!expanded && savedNote && (
+                          <p className="mt-1 text-xs text-[#149E73] dark:text-[#34D399] truncate">
+                            {savedNote}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      className="flex items-center gap-1 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                    >
+                      {onOpenTaskEditor && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenTaskEditor(task)}
+                          aria-label={`Edit "${task.title}"`}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] transition-colors cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedDailyIds((prev) => ({
+                            ...prev,
+                            [rowKey]: !prev[rowKey],
+                          }))
+                        }
+                        aria-label={expanded ? 'Collapse details' : 'Expand details'}
+                        className="p-1 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] transition-colors cursor-pointer"
+                      >
+                        <ChevronRight
+                          className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                            expanded ? 'rotate-90' : ''
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  {expanded && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="cadence-expand pl-7 space-y-3"
+                    >
+                      {task.notes && (
+                        <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] whitespace-pre-wrap break-words leading-relaxed">
+                          {task.notes}
+                        </p>
+                      )}
+
+                      {subtasks.length > 0 && (
+                        <ul className="divide-y divide-[#E7ECF3]/80 dark:divide-[#272C38]/80">
+                          {subtasks.map((sub, idx) => {
+                            const subDone = isSubtaskCompletedForDay(task, sub, targetDayKey);
+                            const childProg = getSubtaskChildProgress(sub, task, targetDayKey);
+                            const sPrio = resolveSubtaskPriority(sub, { priority: effPrio });
+                            const sCat = resolveSubtaskCategory(sub, { category: displayCategory });
+                            const children = sub.children ?? [];
+                            return (
+                              <li key={sub.id} className="py-2 first:pt-0 space-y-1.5">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onToggleSubtask?.(task, sub.id, targetDayKey)
+                                      }
+                                      aria-label={`Toggle subtask "${sub.title}"`}
+                                      className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                        subDone
+                                          ? 'bg-[#149E73] border-[#149E73] text-white'
+                                          : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                                      }`}
+                                    >
+                                      {subDone && <Check className="w-2.5 h-2.5" />}
+                                    </button>
+                                    <div
+                                      onDoubleClick={() => onOpenSubtaskEditor?.(task, sub)}
+                                      className="min-w-0 flex-1 cursor-pointer"
+                                    >
+                                      <p
+                                        className={`text-xs font-medium break-words ${
+                                          subDone
+                                            ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                            : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                        }`}
+                                      >
+                                        <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
+                                          #{idx + 1}
+                                        </span>
+                                        {sub.title}
+                                      </p>
+                                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-[#5E6678] dark:text-[#8E97A6]">
+                                        <span className={DAILY_PRIORITY_TEXT_CLASS[sPrio]}>
+                                          {sPrio}
+                                        </span>
+                                        <span aria-hidden="true">·</span>
+                                        <span>{sCat}</span>
+                                        {childProg.total > 0 && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
+                                              {childProg.done}/{childProg.total} sub-steps
+                                            </span>
+                                          </>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {onOpenSubtaskEditor && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenSubtaskEditor(task, sub)}
+                                      aria-label={`Edit subtask "${sub.title}"`}
+                                      className="p-1 rounded text-[#5E6678] hover:text-[#4772FA] dark:hover:text-[#6C92FF] shrink-0 cursor-pointer"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+
+                                {children.length > 0 && (
+                                  <ul className="pl-6 space-y-1 border-l border-[#E7ECF3] dark:border-[#2C3240] ml-2">
+                                    {children.map((ch, cIdx) => {
+                                      const chDone = isChildCompletedForDay(
+                                        task,
+                                        sub.id,
+                                        ch,
+                                        targetDayKey,
+                                      );
+                                      return (
+                                        <li key={ch.id} className="flex items-start gap-2">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              onToggleSubtaskChild?.(
+                                                task,
+                                                sub.id,
+                                                ch.id,
+                                                targetDayKey,
+                                              )
+                                            }
+                                            aria-label={`Toggle sub-step "${ch.title}"`}
+                                            className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                              chDone
+                                                ? 'bg-[#149E73] border-[#149E73] text-white'
+                                                : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                                            }`}
+                                          >
+                                            {chDone && <Check className="w-2.5 h-2.5" />}
+                                          </button>
+                                          <span
+                                            className={`text-[11px] break-words ${
+                                              chDone
+                                                ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
+                                                : 'text-[#1A1D24] dark:text-[#E5E9F0]'
+                                            }`}
+                                          >
+                                            <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
+                                              #{idx + 1}.{cIdx + 1}
+                                            </span>
+                                            {ch.title}
+                                          </span>
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+
+                      {onSaveDailyLogNote && (
+                        <div className="space-y-1.5 pt-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <label
+                              htmlFor={`daily-note-${rowKey}`}
+                              className="font-medium text-[#0E7A58] dark:text-[#5EEAD4]"
+                            >
+                              Progress log ({targetDayKey})
+                            </label>
+                            <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6]">
+                              {draftNote.length}/{CADENCE_LIMITS.DAILY_LOG_NOTE_MAX}
+                            </span>
+                          </div>
+                          <textarea
+                            id={`daily-note-${rowKey}`}
+                            rows={2}
+                            autoCapitalize="sentences"
+                            maxLength={CADENCE_LIMITS.DAILY_LOG_NOTE_MAX}
+                            value={draftNote}
+                            onChange={(e) =>
+                              setDailyNoteDrafts((prev) => ({
+                                ...prev,
+                                [draftKey]: capitalizeLeadingLetter(e.target.value),
+                              }))
+                            }
+                            placeholder="Log today's work, sets/reps, notes, or progress..."
+                            className="w-full text-xs bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg p-2.5 text-[#1A1D24] dark:text-[#F2F4F8] placeholder:text-[#5E6678]/70 dark:placeholder:text-[#8E97A6]/70 focus:border-[#149E73] focus:outline-none"
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            {isNoteDirty && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDailyNoteDrafts((prev) => {
+                                    const copy = { ...prev };
+                                    delete copy[draftKey];
+                                    return copy;
+                                  })
+                                }
+                                className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] cursor-pointer"
+                              >
+                                Reset
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={!isNoteDirty || isSavingNote}
+                              onClick={() => void handleSaveDailyProgress(task, targetDayKey)}
+                              className="px-3 py-1 rounded-lg bg-[#149E73] hover:bg-[#118661] disabled:opacity-40 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              {isSavingNote ? 'Saving...' : 'Save Progress'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    );
+  }
+
   function formatFullPageDate(dayKey: string): string {
     const parsed = parseDayKey(dayKey);
     if (!parsed) return dayKey;
@@ -361,7 +876,7 @@ export function JournalView({
   return (
     <div className="max-w-5xl mx-auto space-y-6">
       {/* Top Section Switcher */}
-      <div className="inline-flex items-center gap-1 p-1 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029]">
+      <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029]">
         <button
           type="button"
           onClick={() => setSection('reflections')}
@@ -372,6 +887,17 @@ export function JournalView({
           }`}
         >
           Reflections ({entries.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('weekly')}
+          className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+            section === 'weekly'
+              ? 'bg-[#4772FA] text-white'
+              : 'text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
+          }`}
+        >
+          Weekly Progress ({weeklySnapshots.length})
         </button>
         <button
           type="button"
@@ -386,7 +912,16 @@ export function JournalView({
         </button>
       </div>
 
-      {section === 'ledger' ? (
+      {section === 'weekly' ? (
+        <WeeklyProgressSection
+          snapshots={weeklySnapshots}
+          tasks={tasks}
+          blocks={blocks}
+          journalEntries={entries}
+          onRestoreTask={onRestoreArchivedTask}
+          onDeleteSnapshot={onDeleteWeeklySnapshot}
+        />
+      ) : section === 'ledger' ? (
         <LendingRentalsSection
           entries={ledgerEntries}
           defaultCurrencySymbol={defaultCurrencySymbol}
@@ -484,6 +1019,9 @@ export function JournalView({
           </button>
         </div>
       </div>
+
+      {/* Standalone Today's Daily Tasks Card when today has no reflection yet */}
+      {showStandaloneTodayDailyCard && renderDailyTasksSection(todayKey, true)}
 
       {/* Journal Page View */}
       {filteredEntries.length === 0 ? (
@@ -725,6 +1263,9 @@ export function JournalView({
                   </p>
                 </section>
               )}
+
+              {/* Daily Tasks Embedded Inside Reflection Card */}
+              {renderDailyTasksSection(activeEntry.dayKey, false)}
 
               {/* Tags + Bottom Page Flipper */}
               <footer className="pt-4 border-t border-[#E7ECF3] dark:border-[#272C38] flex flex-wrap items-center justify-between gap-3">

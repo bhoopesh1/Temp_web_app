@@ -129,9 +129,12 @@ export function TaskEditorModal({
   );
   const [formCategory, setFormCategory] = useState(
     mode === 'edit' && editingTask
-      ? editingTask.category
+      ? editingTask.taskType === 'GENERAL' &&
+        editingTask.category.trim().toLowerCase() === 'general'
+        ? 'Daily'
+        : editingTask.category
       : initialTaskType === 'GENERAL'
-        ? 'General'
+        ? 'Daily'
         : initialMatchedAim?.category || 'Work',
   );
   const [categoryTouched, setCategoryTouched] = useState(false);
@@ -421,7 +424,7 @@ export function TaskEditorModal({
                   setFormTaskType('GENERAL');
                   setFormPriorityBySubtasks(true);
                   if (!categoryTouched) {
-                    setFormCategory('General');
+                    setFormCategory('Daily');
                   }
                 }}
                 className={`px-3 py-2 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
@@ -431,12 +434,12 @@ export function TaskEditorModal({
                 }`}
               >
                 <Repeat className="w-3.5 h-3.5" />
-                <span>General · Daily Repeat</span>
+                <span>Daily Task</span>
               </button>
             </div>
             {formTaskType === 'GENERAL' && (
               <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
-                Repeats automatically every day with a fresh check-off and daily work progress log.
+                Repeats automatically every day in your Journal page with a fresh check-off and daily work progress log.
               </p>
             )}
           </div>

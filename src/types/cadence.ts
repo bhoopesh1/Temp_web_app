@@ -218,6 +218,72 @@ export interface TombstoneMapSnapshot {
   deletedLedgerIds?: Record<string, number>;
 }
 
+export interface WeeklyArchivedTask {
+  id: string;
+  title: string;
+  notes: string;
+  priority: TaskPriority;
+  category: string;
+  aimId?: string | null;
+  dueAtMillis?: number | null;
+  completedAtMillis?: number | null;
+  subtaskDone: number;
+  subtaskTotal: number;
+  subtasks?: SubtaskItem[];
+}
+
+export interface WeeklyDailySummary {
+  taskId: string;
+  title: string;
+  category: string;
+  daysCompleted: number;
+  streak: number;
+  completedDayKeys: string[];
+  notes: Array<{ dayKey: string; note: string }>;
+}
+
+export interface WeeklyTimeBlockSummary {
+  id: string;
+  title: string;
+  dayKey: string;
+  startMinuteOfDay: number;
+  durationMinutes: number;
+  category: string;
+  completed: boolean;
+}
+
+export interface WeeklyReflectionSummary {
+  id: string;
+  dayKey: string;
+  title: string;
+  mood: JournalMood;
+  energyLevel: number;
+}
+
+export interface WeeklyProgressSnapshot {
+  id: string;
+  userId: string;
+  weekStartKey: string; // Sunday YYYY-MM-DD
+  weekEndKey: string;   // Saturday YYYY-MM-DD
+  createdAtMillis: number;
+  completionRate: number;
+  stats: {
+    completedTasksCount: number;
+    overdueTasksCount: number;
+    dailyTasksCount: number;
+    dailyCheckInsCount: number;
+    blocksTotalCount: number;
+    blocksCompletedCount: number;
+    focusedMinutes: number;
+    reflectionsCount: number;
+  };
+  completedTasks: WeeklyArchivedTask[];
+  overdueTasks: WeeklyArchivedTask[];
+  dailySummary: WeeklyDailySummary[];
+  timeBlocks: WeeklyTimeBlockSummary[];
+  reflections: WeeklyReflectionSummary[];
+}
+
 export interface CadencePreferences {
   darkMode: boolean;
   storageMode: DesktopStorageMode;
@@ -239,6 +305,7 @@ export interface CadencePreferences {
   wifiPhoneUrl: string;
   wifiAutoSync: boolean;
   defaultCurrencySymbol: string;
+  lastRefreshedWeekEndKey?: string;
 }
 
 export const DEFAULT_CADENCE_PREFERENCES: CadencePreferences = {
@@ -262,9 +329,10 @@ export const DEFAULT_CADENCE_PREFERENCES: CadencePreferences = {
   wifiPhoneUrl: '',
   wifiAutoSync: true,
   defaultCurrencySymbol: '',
+  lastRefreshedWeekEndKey: '',
 };
 
-export const PRESET_CATEGORIES = ['General', 'Work', 'Personal', 'Health', 'Errands', 'Focus'] as const;
+export const PRESET_CATEGORIES = ['Daily', 'Work', 'Personal', 'Health', 'Errands', 'Focus'] as const;
 
 export const AIM_HORIZONS: { id: AimHorizon; label: string; shortLabel: string }[] = [
   { id: '1M', label: '1 Month', shortLabel: '1M' },

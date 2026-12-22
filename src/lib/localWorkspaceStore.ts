@@ -6,6 +6,7 @@ import type {
   TaskItem,
   TimeBlockItem,
   TombstoneMapSnapshot,
+  WeeklyProgressSnapshot,
 } from '../types/cadence';
 import {
   normalizeSyncPayload,
@@ -21,6 +22,7 @@ import {
 const LOCAL_DATA_KEY = 'cadence_local_workspace_v1';
 const CLOUD_CACHE_KEY_PREFIX = 'cadence_cloud_cache_v1_';
 const TOMBSTONE_STORAGE_KEY = 'cadence_sync_tombstones_v1';
+const WEEKLY_SNAPSHOTS_STORAGE_KEY = 'cadence_weekly_snapshots_v1';
 const STORAGE_MODE_KEY = 'cadence_storage_mode_v1';
 const LAST_USER_META_KEY = 'cadence_last_user_v1';
 
@@ -191,6 +193,37 @@ export function loadTombstones(scopeKey: string): TombstoneMapSnapshot {
 export function saveTombstones(scopeKey: string, snapshot: TombstoneMapSnapshot) {
   try {
     localStorage.setItem(`${TOMBSTONE_STORAGE_KEY}_${scopeKey}`, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadWeeklySnapshots(scopeKey: string): WeeklyProgressSnapshot[] {
+  try {
+    const raw = localStorage.getItem(`${WEEKLY_SNAPSHOTS_STORAGE_KEY}_${scopeKey}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (s): s is WeeklyProgressSnapshot =>
+          Boolean(s) &&
+          typeof s.id === 'string' &&
+          typeof s.weekStartKey === 'string' &&
+          typeof s.weekEndKey === 'string',
+      )
+      .sort((a, b) => b.weekEndKey.localeCompare(a.weekEndKey));
+  } catch {
+    return [];
+  }
+}
+
+export function saveWeeklySnapshots(scopeKey: string, snapshots: WeeklyProgressSnapshot[]) {
+  try {
+    const sorted = [...snapshots]
+      .sort((a, b) => b.weekEndKey.localeCompare(a.weekEndKey))
+      .slice(0, 104);
+    localStorage.setItem(`${WEEKLY_SNAPSHOTS_STORAGE_KEY}_${scopeKey}`, JSON.stringify(sorted));
   } catch {
     // Ignore storage quota errors
   }

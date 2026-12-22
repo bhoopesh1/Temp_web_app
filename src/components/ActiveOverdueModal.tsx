@@ -17,6 +17,7 @@ import {
   combineDateTimeDefaultEndOfDay,
   countTaskSubtaskSteps,
   formatDueAtMillis,
+  formatTaskCategoryDisplay,
   getSubtaskChildProgress,
   getSubtaskProgressForDay,
   getTodayDayKey,
@@ -251,13 +252,13 @@ export function ActiveOverdueModal({
                   </span>
                 )}
                 <span aria-hidden="true">·</span>
-                <span>{task.category}</span>
+                <span>{formatTaskCategoryDisplay(task.category, task.taskType)}</span>
                 {isGeneral && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="inline-flex items-center gap-1 text-[#4772FA] dark:text-[#6C92FF] font-medium">
                       <Repeat className="w-3 h-3" />
-                      <span>Daily repeat</span>
+                      <span>Daily</span>
                     </span>
                   </>
                 )}

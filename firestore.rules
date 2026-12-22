@@ -709,5 +709,107 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId) && isValidId(entryId);
     }
+
+    function isValidWeeklySnapshot(data, userId) {
+      return data.keys().hasAll([
+               'userId',
+               'weekStartKey',
+               'weekEndKey',
+               'createdAtMillis',
+               'completionRate',
+               'stats',
+               'completedTasks',
+               'overdueTasks',
+               'dailySummary',
+               'timeBlocks',
+               'reflections',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId',
+               'weekStartKey',
+               'weekEndKey',
+               'createdAtMillis',
+               'completionRate',
+               'stats',
+               'completedTasks',
+               'overdueTasks',
+               'dailySummary',
+               'timeBlocks',
+               'reflections',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.userId is string &&
+             data.userId == userId &&
+             data.weekStartKey is string &&
+             data.weekStartKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.weekEndKey is string &&
+             data.weekEndKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.createdAtMillis is int &&
+             data.createdAtMillis >= 0 &&
+             data.completionRate is int &&
+             data.completionRate >= 0 &&
+             data.completionRate <= 100 &&
+             data.stats is map &&
+             data.stats.keys().hasAll([
+               'completedTasksCount',
+               'overdueTasksCount',
+               'dailyTasksCount',
+               'dailyCheckInsCount',
+               'blocksTotalCount',
+               'blocksCompletedCount',
+               'focusedMinutes',
+               'reflectionsCount'
+             ]) &&
+             data.stats.completedTasksCount is int &&
+             data.stats.completedTasksCount >= 0 &&
+             data.stats.overdueTasksCount is int &&
+             data.stats.overdueTasksCount >= 0 &&
+             data.stats.dailyTasksCount is int &&
+             data.stats.dailyTasksCount >= 0 &&
+             data.stats.dailyCheckInsCount is int &&
+             data.stats.dailyCheckInsCount >= 0 &&
+             data.stats.blocksTotalCount is int &&
+             data.stats.blocksTotalCount >= 0 &&
+             data.stats.blocksCompletedCount is int &&
+             data.stats.blocksCompletedCount >= 0 &&
+             data.stats.focusedMinutes is int &&
+             data.stats.focusedMinutes >= 0 &&
+             data.stats.reflectionsCount is int &&
+             data.stats.reflectionsCount >= 0 &&
+             data.completedTasks is list &&
+             data.completedTasks.size() <= 200 &&
+             data.overdueTasks is list &&
+             data.overdueTasks.size() <= 200 &&
+             data.dailySummary is list &&
+             data.dailySummary.size() <= 100 &&
+             data.timeBlocks is list &&
+             data.timeBlocks.size() <= 200 &&
+             data.reflections is list &&
+             data.reflections.size() <= 50 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/weeklySnapshots/{snapshotId} {
+      allow get: if isOwner(userId) && isValidId(snapshotId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(snapshotId) &&
+                       isValidWeeklySnapshot(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(snapshotId) &&
+                       isValidWeeklySnapshot(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt;
+
+      allow delete: if isOwner(userId) && isValidId(snapshotId);
+    }
   }
 }

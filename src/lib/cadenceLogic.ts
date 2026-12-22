@@ -14,6 +14,11 @@ import type {
   TaskItem,
   TaskPriority,
   TimeBlockItem,
+  WeeklyArchivedTask,
+  WeeklyDailySummary,
+  WeeklyProgressSnapshot,
+  WeeklyReflectionSummary,
+  WeeklyTimeBlockSummary,
 } from '../types/cadence';
 import { CADENCE_LIMITS } from '../types/cadence';
 
@@ -375,9 +380,10 @@ export function computeDashboardMetrics(
   let todayCompleted = 0;
 
   const todayKey = formatDayKey(new Date(nowMillis));
+  const currentWeekStart = getWeekStartSundayKey(todayKey);
   const weekKeys: string[] = [];
-  for (let i = 6; i >= 0; i--) {
-    weekKeys.push(shiftDayKey(todayKey, -i));
+  for (let i = 0; i < 7; i++) {
+    weekKeys.push(shiftDayKey(currentWeekStart, i));
   }
   const countsByDay: Record<string, number> = {};
   for (const k of weekKeys) countsByDay[k] = 0;
@@ -395,23 +401,12 @@ export function computeDashboardMetrics(
       }
       todayPoolIds.add(t.id);
       if (doneToday) {
-        completedTotal += 1;
         todayCompleted += 1;
       } else {
-        activeTotal += 1;
         activeTodayCount += 1;
-        if (effPrio === 'HIGH') {
-          highPriorityToday += 1;
-          highPriorityActive += 1;
-        }
-        if (effPrio === 'MEDIUM') {
-          mediumPriorityToday += 1;
-          mediumPriorityActive += 1;
-        }
-        if (effPrio === 'LOW') {
-          lowPriorityToday += 1;
-          lowPriorityActive += 1;
-        }
+        if (effPrio === 'HIGH') highPriorityToday += 1;
+        if (effPrio === 'MEDIUM') mediumPriorityToday += 1;
+        if (effPrio === 'LOW') lowPriorityToday += 1;
       }
       continue;
     }
@@ -455,11 +450,7 @@ export function computeDashboardMetrics(
 
   const todayTotal = todayPoolIds.size;
   const todayPercentage =
-    todayTotal === 0
-      ? completedTotal > 0 && activeTodayCount === 0 && overdueCount === 0
-        ? 100
-        : 0
-      : Math.round((todayCompleted / todayTotal) * 100);
+    todayTotal === 0 ? 0 : Math.min(100, Math.round((todayCompleted / todayTotal) * 100));
 
   const weeklySeries: WeeklyBarPoint[] = weekKeys.map((dayKey) => {
     const d = parseDayKey(dayKey);
@@ -532,13 +523,14 @@ export function computeJournalMetrics(
     prevDay = dk;
   }
 
-  const weekStartKey = shiftDayKey(todayKey, -6);
+  const weekStartKey = getWeekStartSundayKey(todayKey);
+  const weekEndKey = getWeekEndSaturdayKey(todayKey);
   let entriesThisWeek = 0;
   let pinnedCount = 0;
   const moodCounts: Partial<Record<JournalMood, number>> = {};
 
   for (const e of entries) {
-    if (e.dayKey >= weekStartKey && e.dayKey <= todayKey) {
+    if (e.dayKey >= weekStartKey && e.dayKey <= weekEndKey) {
       entriesThisWeek += 1;
     }
     if (e.pinned) pinnedCount += 1;
@@ -588,10 +580,14 @@ export interface MonthGridCell {
   inCurrentMonth: boolean;
 }
 
-export function buildMonthGrid(year: number, monthIndex: number): MonthGridCell[] {
+export function buildMonthGrid(
+  year: number,
+  monthIndex: number,
+  weekStartsOnSunday = true,
+): MonthGridCell[] {
   const firstOfMonth = new Date(year, monthIndex, 1);
-  const mondayFirstOffset = (firstOfMonth.getDay() + 6) % 7;
-  const gridStart = new Date(year, monthIndex, 1 - mondayFirstOffset);
+  const offset = weekStartsOnSunday ? firstOfMonth.getDay() : (firstOfMonth.getDay() + 6) % 7;
+  const gridStart = new Date(year, monthIndex, 1 - offset);
 
   const cells: MonthGridCell[] = [];
   for (let i = 0; i < 42; i++) {
@@ -609,37 +605,60 @@ export function buildMonthGrid(year: number, monthIndex: number): MonthGridCell[
 export function buildCalendarTasksByDay(
   tasks: TaskItem[],
   todayKey = getTodayDayKey(),
+  options?: { includeDailyFuture?: boolean },
 ): Record<string, TaskItem[]> {
   const grouped: Record<string, TaskItem[]> = {};
+  const includeDailyFuture = Boolean(options?.includeDailyFuture);
   const horizonKey = shiftDayKey(todayKey, 60);
+  const reminderHorizonKey = shiftDayKey(todayKey, 14);
+
+  const addTask = (dk: string, task: TaskItem) => {
+    if (!grouped[dk]) grouped[dk] = [];
+    if (!grouped[dk].some((t) => t.id === task.id)) {
+      grouped[dk].push(task);
+    }
+  };
 
   for (const task of tasks) {
+    if (isGeneralTask(task)) {
+      // Show Daily tasks on Today and on past dates with recorded activity
+      addTask(todayKey, task);
+      for (const lg of task.dailyLogs ?? []) {
+        if (lg.completed || (lg.note && lg.note.trim().length > 0)) {
+          addTask(lg.dayKey, task);
+        }
+      }
+      if (includeDailyFuture) {
+        let cursor = shiftDayKey(todayKey, 1);
+        let guard = 0;
+        while (guard < 60) {
+          addTask(cursor, task);
+          if (cursor === horizonKey) break;
+          cursor = shiftDayKey(cursor, 1);
+          guard += 1;
+        }
+      }
+      continue;
+    }
+
     const deadlineKey = task.dueAtMillis != null ? formatDayKey(new Date(task.dueAtMillis)) : null;
     if (deadlineKey) {
-      if (!grouped[deadlineKey]) grouped[deadlineKey] = [];
-      if (!grouped[deadlineKey].some((t) => t.id === task.id)) {
-        grouped[deadlineKey].push(task);
-      }
+      addTask(deadlineKey, task);
     }
-    const repeatsDaily =
-      isGeneralTask(task) ||
-      ((task.dailyReminderEnabled || task.dailyReminderRandomEnabled) && !task.completed);
-    if (repeatsDaily) {
-      const endKey = isGeneralTask(task)
-        ? horizonKey
-        : deadlineKey && deadlineKey < todayKey
+    const repeatsDailyReminder =
+      (task.dailyReminderEnabled || task.dailyReminderRandomEnabled) && !task.completed;
+    if (repeatsDailyReminder) {
+      const endKey =
+        deadlineKey && deadlineKey < todayKey
           ? null
-          : deadlineKey && deadlineKey < horizonKey
+          : deadlineKey && deadlineKey < reminderHorizonKey
             ? deadlineKey
-            : horizonKey;
+            : reminderHorizonKey;
       if (endKey) {
         let cursor = todayKey;
         let guard = 0;
-        while (guard <= 60) {
-          if (!grouped[cursor]) grouped[cursor] = [];
-          if (!grouped[cursor].some((t) => t.id === task.id)) {
-            grouped[cursor].push(task);
-          }
+        while (guard <= 14) {
+          addTask(cursor, task);
           if (cursor === endKey) break;
           cursor = shiftDayKey(cursor, 1);
           guard += 1;
@@ -741,10 +760,16 @@ export function findFirstAvailableSlot(
   excludeBlockId?: string | null,
 ): { startMinute: number; durationMinutes: number } | null {
   const dur = Math.max(CADENCE_LIMITS.DURATION_MIN, desiredDurationMinutes);
+  const clampedStart = Math.max(
+    windowStart,
+    Math.min(Math.max(windowStart, windowEnd - dur), preferredStartMinute),
+  );
   if (
-    !findOverlappingTimeBlock(dayKey, preferredStartMinute, dur, blocks, excludeBlockId)
+    clampedStart >= windowStart &&
+    clampedStart + dur <= Math.min(1440, windowEnd) &&
+    !findOverlappingTimeBlock(dayKey, clampedStart, dur, blocks, excludeBlockId)
   ) {
-    return { startMinute: preferredStartMinute, durationMinutes: dur };
+    return { startMinute: clampedStart, durationMinutes: dur };
   }
 
   const entries = buildDayTimelineEntries(dayKey, blocks, windowStart, windowEnd, dur);
@@ -941,14 +966,16 @@ export function computeAimProgress(
   let doneSubtasks = 0;
   let totalSubtasks = 0;
 
+  const todayKey = formatDayKey(new Date(nowMillis));
   for (const t of linkedTasks) {
-    if (t.completed) {
+    const isDone = isTaskCompletedForDay(t, todayKey);
+    if (isDone) {
       completedTasks += 1;
     } else {
       activeTasks += 1;
       if (isTaskOverdue(t, nowMillis)) overdueTasks += 1;
     }
-    const subProg = getSubtaskProgress(t);
+    const subProg = isGeneralTask(t) ? getSubtaskProgressForDay(t, todayKey) : getSubtaskProgress(t);
     doneSubtasks += subProg.done;
     totalSubtasks += subProg.total;
   }
@@ -2059,9 +2086,11 @@ export type TaskOrSubtaskEntry =
 export function computeScopeCountsWithSubtasks(
   tasks: TaskItem[],
   nowMillis = Date.now(),
+  options?: { excludeGeneral?: boolean },
 ): Record<TaskFilterScope, number> {
-  const base = computeScopeCounts(tasks, nowMillis);
-  const scheduledSubs = projectSubtaskEntries(tasks, { includeRecurringWithoutDue: true });
+  const scopedTasks = options?.excludeGeneral ? tasks.filter((t) => !isGeneralTask(t)) : tasks;
+  const base = computeScopeCounts(scopedTasks, nowMillis);
+  const scheduledSubs = projectSubtaskEntries(scopedTasks, { includeRecurringWithoutDue: true });
 
   let today = base.TODAY;
   let upcoming = base.UPCOMING;
@@ -2100,6 +2129,7 @@ export function filterAndSortTaskEntries(
   searchQuery: string,
   nowMillis = Date.now(),
   selectedAimId: string | null = null,
+  options?: { excludeGeneral?: boolean },
 ): TaskOrSubtaskEntry[] {
   const q = searchQuery.trim().toLowerCase();
   const todayKey = formatDayKey(new Date(nowMillis));
@@ -2108,8 +2138,9 @@ export function filterAndSortTaskEntries(
     MEDIUM: 1,
     LOW: 2,
   };
+  const scopedTasks = options?.excludeGeneral ? tasks.filter((t) => !isGeneralTask(t)) : tasks;
 
-  const taskEntries: TaskOrSubtaskEntry[] = tasks
+  const taskEntries: TaskOrSubtaskEntry[] = scopedTasks
     .filter((t) => {
       const doneForToday = isTaskCompletedForDay(t, todayKey);
       if (scope === 'TODAY' && !isTaskToday(t, nowMillis)) return false;
@@ -2153,7 +2184,7 @@ export function filterAndSortTaskEntries(
   const subtaskEntries: TaskOrSubtaskEntry[] =
     scope === 'GENERAL'
       ? []
-      : projectSubtaskEntries(tasks, {
+      : projectSubtaskEntries(scopedTasks, {
           includeRecurringWithoutDue: true,
         }).filter((entry) => {
           if (scope === 'TODAY' && !isProjectedSubtaskToday(entry, nowMillis)) return false;
@@ -2224,11 +2255,22 @@ export function filterAndSortTaskEntries(
 }
 
 // ==========================================
-// GENERAL (DAILY REPEAT), SUBTASK-PRIORITY & NESTED SUB-SUBTASK HELPERS
+// DAILY (PERSISTED AS 'GENERAL'), SUBTASK-PRIORITY & NESTED SUB-SUBTASK HELPERS
 // ==========================================
 
 export function isGeneralTask(task: Pick<TaskItem, 'taskType'>): boolean {
   return task.taskType === 'GENERAL';
+}
+
+export function formatTaskCategoryDisplay(
+  category: string,
+  taskType?: TaskItem['taskType'],
+): string {
+  const trimmed = (category ?? '').trim();
+  if (taskType === 'GENERAL' && (!trimmed || trimmed.toLowerCase() === 'general')) {
+    return 'Daily';
+  }
+  return trimmed || (taskType === 'GENERAL' ? 'Daily' : 'Personal');
 }
 
 export function usesPriorityBySubtasks(
@@ -2373,5 +2415,284 @@ export function computeGeneralTaskStreak(
     cursor = shiftDayKey(cursor, -1);
   }
   return streak;
+}
+
+// ==========================================
+// SUNDAY–SATURDAY WEEKLY REFRESH & SNAPSHOT HELPERS
+// ==========================================
+
+export function getWeekStartSundayKey(dayKey = getTodayDayKey()): string {
+  const d = parseDayKey(dayKey) ?? new Date();
+  const offset = d.getDay(); // Sunday = 0, Saturday = 6
+  const sun = new Date(d.getFullYear(), d.getMonth(), d.getDate() - offset);
+  return formatDayKey(sun);
+}
+
+export function getWeekEndSaturdayKey(dayKey = getTodayDayKey()): string {
+  return shiftDayKey(getWeekStartSundayKey(dayKey), 6);
+}
+
+export function getLastCompletedWeekRange(nowMillis = Date.now()): {
+  weekStartKey: string;
+  weekEndKey: string;
+  weekStartMillis: number;
+  weekEndMillis: number;
+} {
+  const todayKey = formatDayKey(new Date(nowMillis));
+  const currentSunday = getWeekStartSundayKey(todayKey);
+  const lastSaturdayKey = shiftDayKey(currentSunday, -1);
+  const lastSundayKey = shiftDayKey(lastSaturdayKey, -6);
+  const startDate = parseDayKey(lastSundayKey) ?? new Date(nowMillis);
+  const endDate = parseDayKey(lastSaturdayKey) ?? new Date(nowMillis);
+  startDate.setHours(0, 0, 0, 0);
+  endDate.setHours(23, 59, 59, 999);
+  return {
+    weekStartKey: lastSundayKey,
+    weekEndKey: lastSaturdayKey,
+    weekStartMillis: startDate.getTime(),
+    weekEndMillis: endDate.getTime(),
+  };
+}
+
+export function formatWeekRangeLabel(weekStartKey: string, weekEndKey: string): string {
+  const s = parseDayKey(weekStartKey);
+  const e = parseDayKey(weekEndKey);
+  if (!s || !e) return `${weekStartKey} – ${weekEndKey}`;
+  const sameYear = s.getFullYear() === e.getFullYear();
+  const sText = s.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  });
+  const eText = e.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  return `${sText} – ${eText}`;
+}
+
+function toWeeklyArchivedTask(task: TaskItem): WeeklyArchivedTask {
+  const { done, total } = getSubtaskProgress(task);
+  return {
+    id: task.id,
+    title: task.title,
+    notes: task.notes ?? '',
+    priority: resolveEffectiveTaskPriority(task),
+    category: formatTaskCategoryDisplay(task.category, task.taskType),
+    aimId: task.aimId ?? null,
+    dueAtMillis: task.dueAtMillis ?? null,
+    completedAtMillis: task.completedAtMillis ?? null,
+    subtaskDone: done,
+    subtaskTotal: total,
+    subtasks: (task.subtasks ?? []).map((s) => ({ ...s })),
+  };
+}
+
+export interface BuildWeeklySnapshotResult {
+  snapshot: WeeklyProgressSnapshot;
+  archivedTaskIds: string[];
+  hasMeaningfulData: boolean;
+}
+
+export function buildWeeklyProgressSnapshot(params: {
+  tasks: TaskItem[];
+  blocks: TimeBlockItem[];
+  journalEntries: JournalEntryItem[];
+  weekStartKey: string;
+  weekEndKey: string;
+  userId: string;
+  nowMillis?: number;
+}): BuildWeeklySnapshotResult {
+  const { tasks, blocks, journalEntries, weekStartKey, weekEndKey, userId } = params;
+  const nowMillis = params.nowMillis ?? Date.now();
+  const endDate = parseDayKey(weekEndKey) ?? new Date(nowMillis);
+  endDate.setHours(23, 59, 59, 999);
+  const weekEndMillis = endDate.getTime();
+
+  const completedTasks: WeeklyArchivedTask[] = [];
+  const overdueTasks: WeeklyArchivedTask[] = [];
+  const archivedTaskIds: string[] = [];
+  const dailySummary: WeeklyDailySummary[] = [];
+  let dailyCheckInsCount = 0;
+
+  for (const t of tasks) {
+    if (isGeneralTask(t)) {
+      const weekLogs = (t.dailyLogs ?? []).filter(
+        (lg) => lg.dayKey >= weekStartKey && lg.dayKey <= weekEndKey,
+      );
+      const completedDayKeys = weekLogs
+        .filter((lg) => lg.completed)
+        .map((lg) => lg.dayKey)
+        .sort();
+      const notes = weekLogs
+        .filter((lg) => lg.note.trim().length > 0)
+        .map((lg) => ({ dayKey: lg.dayKey, note: lg.note.trim() }))
+        .sort((a, b) => a.dayKey.localeCompare(b.dayKey));
+      dailyCheckInsCount += completedDayKeys.length;
+      dailySummary.push({
+        taskId: t.id,
+        title: t.title,
+        category: formatTaskCategoryDisplay(t.category, t.taskType),
+        daysCompleted: completedDayKeys.length,
+        streak: computeGeneralTaskStreak(t, weekEndKey),
+        completedDayKeys,
+        notes,
+      });
+      continue;
+    }
+
+    if (t.completed) {
+      const doneAt =
+        t.completedAtMillis ??
+        t.updatedAt?.toDate().getTime() ??
+        t.localUpdatedAtMillis ??
+        weekEndMillis;
+      if (doneAt <= weekEndMillis) {
+        completedTasks.push(toWeeklyArchivedTask(t));
+        archivedTaskIds.push(t.id);
+      }
+      continue;
+    }
+
+    if (t.dueAtMillis != null && t.dueAtMillis <= weekEndMillis) {
+      overdueTasks.push(toWeeklyArchivedTask(t));
+      archivedTaskIds.push(t.id);
+    }
+  }
+
+  const weekBlocks: WeeklyTimeBlockSummary[] = blocks
+    .filter((b) => b.dayKey >= weekStartKey && b.dayKey <= weekEndKey)
+    .sort((a, b) => {
+      if (a.dayKey !== b.dayKey) return a.dayKey.localeCompare(b.dayKey);
+      return a.startMinuteOfDay - b.startMinuteOfDay;
+    })
+    .map((b) => ({
+      id: b.id,
+      title: b.title,
+      dayKey: b.dayKey,
+      startMinuteOfDay: b.startMinuteOfDay,
+      durationMinutes: b.durationMinutes,
+      category: b.category,
+      completed: Boolean(b.completed),
+    }));
+
+  const blocksCompletedCount = weekBlocks.filter((b) => b.completed).length;
+  const focusedMinutes = weekBlocks.reduce((sum, b) => sum + Math.max(0, b.durationMinutes), 0);
+
+  const weekReflections: WeeklyReflectionSummary[] = journalEntries
+    .filter((e) => e.dayKey >= weekStartKey && e.dayKey <= weekEndKey)
+    .sort((a, b) => b.dayKey.localeCompare(a.dayKey))
+    .map((e) => ({
+      id: e.id,
+      dayKey: e.dayKey,
+      title: e.title,
+      mood: e.mood,
+      energyLevel: e.energyLevel,
+    }));
+
+  const taskDenom = completedTasks.length + overdueTasks.length;
+  const dailyPossible = dailySummary.length * 7;
+  const completionRate =
+    taskDenom > 0
+      ? Math.round((completedTasks.length / taskDenom) * 100)
+      : dailyPossible > 0
+        ? Math.round((dailyCheckInsCount / dailyPossible) * 100)
+        : 0;
+
+  const hasMeaningfulData =
+    completedTasks.length > 0 ||
+    overdueTasks.length > 0 ||
+    dailyCheckInsCount > 0 ||
+    dailySummary.some((d) => d.notes.length > 0) ||
+    weekBlocks.length > 0 ||
+    weekReflections.length > 0;
+
+  const snapshot: WeeklyProgressSnapshot = {
+    id: `week_${weekStartKey}_${weekEndKey}`,
+    userId,
+    weekStartKey,
+    weekEndKey,
+    createdAtMillis: nowMillis,
+    completionRate,
+    stats: {
+      completedTasksCount: completedTasks.length,
+      overdueTasksCount: overdueTasks.length,
+      dailyTasksCount: dailySummary.length,
+      dailyCheckInsCount,
+      blocksTotalCount: weekBlocks.length,
+      blocksCompletedCount,
+      focusedMinutes,
+      reflectionsCount: weekReflections.length,
+    },
+    completedTasks,
+    overdueTasks,
+    dailySummary,
+    timeBlocks: weekBlocks,
+    reflections: weekReflections,
+  };
+
+  return { snapshot, archivedTaskIds, hasMeaningfulData };
+}
+
+export function formatWeeklySnapshotMarkdown(snapshot: WeeklyProgressSnapshot): string {
+  const lines: string[] = [
+    `# Weekly Progress (${formatWeekRangeLabel(snapshot.weekStartKey, snapshot.weekEndKey)})`,
+    '',
+    `- Completion Rate: ${snapshot.completionRate}%`,
+    `- Completed Tasks: ${snapshot.stats.completedTasksCount}`,
+    `- Overdue Tasks Archived: ${snapshot.stats.overdueTasksCount}`,
+    `- Daily Check-ins: ${snapshot.stats.dailyCheckInsCount} (${snapshot.stats.dailyTasksCount} routines)`,
+    `- Time Blocks: ${snapshot.stats.blocksCompletedCount}/${snapshot.stats.blocksTotalCount} (${formatDurationShort(snapshot.stats.focusedMinutes || 0)})`,
+    `- Reflections: ${snapshot.stats.reflectionsCount}`,
+    '',
+  ];
+
+  if (snapshot.completedTasks.length > 0) {
+    lines.push('## Completed Tasks');
+    for (const t of snapshot.completedTasks) {
+      lines.push(`- [x] ${t.title} (${t.priority} · ${t.category})`);
+    }
+    lines.push('');
+  }
+
+  if (snapshot.overdueTasks.length > 0) {
+    lines.push('## Overdue Tasks');
+    for (const t of snapshot.overdueTasks) {
+      lines.push(`- [ ] ${t.title} (${t.priority} · ${t.category})`);
+    }
+    lines.push('');
+  }
+
+  if (snapshot.dailySummary.length > 0) {
+    lines.push('## Daily Habits');
+    for (const d of snapshot.dailySummary) {
+      lines.push(`- ${d.title}: ${d.daysCompleted}/7 days (streak: ${d.streak}d)`);
+      for (const n of d.notes) {
+        lines.push(`  - ${n.dayKey}: ${n.note}`);
+      }
+    }
+    lines.push('');
+  }
+
+  if (snapshot.timeBlocks.length > 0) {
+    lines.push('## Time Blocks');
+    for (const b of snapshot.timeBlocks) {
+      lines.push(
+        `- ${b.completed ? '[x]' : '[ ]'} ${b.dayKey} ${formatRange(b.startMinuteOfDay, b.durationMinutes)} — ${b.title}`,
+      );
+    }
+    lines.push('');
+  }
+
+  if (snapshot.reflections.length > 0) {
+    lines.push('## Reflections');
+    for (const r of snapshot.reflections) {
+      lines.push(`- ${r.dayKey}: ${r.title} (${r.mood}, Energy ${r.energyLevel}/5)`);
+    }
+    lines.push('');
+  }
+
+  return lines.join('\n').trim();
 }
 

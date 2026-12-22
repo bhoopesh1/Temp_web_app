@@ -29,6 +29,7 @@ import {
   formatAimHorizonShort,
   formatDueAtMillis,
   formatRange,
+  formatTaskCategoryDisplay,
   getSubtaskChildProgress,
   getSubtaskProgressForDay,
   getTodayDayKey,
@@ -304,7 +305,7 @@ export function DashboardView({
           <section className="bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2C3240] rounded-2xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                7-Day Completion Momentum
+                This Week (Sun–Sat)
               </h2>
               <span className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6]">
                 {metrics.weeklySeries.reduce((acc, pt) => acc + pt.completedCount, 0)} done
@@ -658,13 +659,13 @@ export function DashboardView({
                                 </span>
                               )}
                               <span aria-hidden="true">·</span>
-                              <span>{task.category}</span>
+                              <span>{formatTaskCategoryDisplay(task.category, task.taskType)}</span>
                               {isGeneral && (
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span className="inline-flex items-center gap-1 text-[#4772FA] dark:text-[#6C92FF] font-medium">
                                     <Repeat className="w-3 h-3" />
-                                    <span>Daily repeat</span>
+                                    <span>Daily</span>
                                   </span>
                                   {streak > 0 && (
                                     <>

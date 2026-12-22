@@ -215,7 +215,7 @@ export function TasksView({
   }, [externalAimFilterId, onConsumeExternalAimFilter]);
 
   const scopeCounts = useMemo(
-    () => computeScopeCountsWithSubtasks(tasks, nowMillis),
+    () => computeScopeCountsWithSubtasks(tasks, nowMillis, { excludeGeneral: true }),
     [tasks, nowMillis],
   );
 
@@ -226,8 +226,9 @@ export function TasksView({
   }, [aims]);
 
   const categories = useMemo(() => {
-    const set = new Set<string>(PRESET_CATEGORIES);
+    const set = new Set<string>(PRESET_CATEGORIES.filter((c) => c !== 'Daily'));
     for (const t of tasks) {
+      if (isGeneralTask(t)) continue;
       if (t.category) set.add(t.category);
       for (const s of t.subtasks ?? []) {
         if (s.category) set.add(s.category);
@@ -249,12 +250,13 @@ export function TasksView({
         searchQuery,
         nowMillis,
         selectedAimId,
+        { excludeGeneral: true },
       ),
     [tasks, scope, selectedPriority, selectedCategory, searchQuery, nowMillis, selectedAimId],
   );
 
   const inspectedTask = useMemo(
-    () => tasks.find((t) => t.id === inspectedTaskId) ?? null,
+    () => tasks.find((t) => t.id === inspectedTaskId && !isGeneralTask(t)) ?? null,
     [tasks, inspectedTaskId],
   );
 
@@ -287,19 +289,18 @@ export function TasksView({
     const trimmed = capitalizeLeadingLetter(quickTitle.trim());
     if (!trimmed || isQuickSaving) return;
     setIsQuickSaving(true);
-    const creatingGeneral = scope === 'GENERAL';
     try {
       await onCreateTask({
         title: trimmed,
         notes: '',
         priority: quickPriority,
-        category: creatingGeneral && quickCategory === 'Personal' ? 'General' : quickCategory,
-        dueAtMillis: !creatingGeneral && scope === 'TODAY' ? Date.now() + 3600000 : null,
+        category: quickCategory,
+        dueAtMillis: scope === 'TODAY' ? Date.now() + 3600000 : null,
         reminderEnabled: false,
         subtasks: [],
         aimId: quickAimId || null,
-        taskType: creatingGeneral ? 'GENERAL' : 'STANDARD',
-        priorityBySubtasks: creatingGeneral,
+        taskType: 'STANDARD',
+        priorityBySubtasks: false,
         dailyLogs: [],
       });
       setQuickTitle('');
@@ -326,7 +327,6 @@ export function TasksView({
 
   const scopes: { id: TaskFilterScope; label: string }[] = [
     { id: 'TODAY', label: 'Today' },
-    { id: 'GENERAL', label: 'General' },
     { id: 'UPCOMING', label: 'Upcoming' },
     { id: 'OVERDUE', label: 'Overdue' },
     { id: 'ALL', label: 'All' },
@@ -389,7 +389,7 @@ export function TasksView({
             className="inline-flex items-center gap-1.5 min-h-[36px] px-4 py-1.5 rounded-xl bg-[#4772FA] hover:bg-[#3860DF] dark:bg-[#6C92FF] dark:hover:bg-[#80A2FF] dark:text-[#0B2066] text-white text-xs font-semibold whitespace-nowrap shrink-0 shadow-xs transition-colors duration-150 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-            <span>{scope === 'GENERAL' ? 'New General Task' : 'New Task'}</span>
+            <span>New Task</span>
           </button>
         </div>
       </div>
@@ -498,11 +498,7 @@ export function TasksView({
           value={quickTitle}
           maxLength={CADENCE_LIMITS.TITLE_MAX}
           onChange={(e) => setQuickTitle(capitalizeLeadingLetter(e.target.value))}
-          placeholder={
-            scope === 'GENERAL'
-              ? 'Quick add a daily general task (e.g., Daily workout)...'
-              : 'Quick add a task...'
-          }
+          placeholder="Quick add a task..."
           className="flex-1 min-w-[200px] bg-transparent text-sm text-[#1A1D24] dark:text-[#F2F4F8] placeholder:text-[#5E6678]/70 dark:placeholder:text-[#A2ABB9]/60 focus:outline-none py-1"
         />
         <select
@@ -592,7 +588,7 @@ export function TasksView({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4772FA] hover:bg-[#3860DF] dark:bg-[#6C92FF] dark:text-[#0B2066] text-white text-xs font-semibold transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{scope === 'GENERAL' ? 'New General Task' : 'New Task'}</span>
+                  <span>New Task</span>
                 </button>
               </div>
             </div>
@@ -1759,7 +1755,7 @@ export function TasksView({
           mode="create"
           initialDueDate={createInitialDueDate}
           initialAimId={createInitialAimId}
-          initialTaskType={scope === 'GENERAL' ? 'GENERAL' : 'STANDARD'}
+          initialTaskType="STANDARD"
           aims={aims}
           categories={categories}
           onClose={() => setCreateModalOpen(false)}

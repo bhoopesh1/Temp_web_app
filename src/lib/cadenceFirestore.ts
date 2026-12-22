@@ -29,6 +29,7 @@ import {
   type TaskPriority,
   type TaskType,
   type TimeBlockItem,
+  type WeeklyProgressSnapshot,
 } from '../types/cadence';
 import type { SyncPayloadDto } from './lanSyncProtocol';
 
@@ -989,6 +990,124 @@ export async function restoreLedgerEntry(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// ============================================================================
+// WEEKLY PROGRESS SNAPSHOTS (/users/{userId}/weeklySnapshots/{snapshotId})
+// ============================================================================
+
+export async function upsertWeeklySnapshot(
+  userId: string,
+  snapshot: WeeklyProgressSnapshot,
+): Promise<void> {
+  const path = `users/${userId}/weeklySnapshots/${snapshot.id}`;
+  const docData: Record<string, unknown> = {
+    userId,
+    weekStartKey: cleanStr(snapshot.weekStartKey, 16),
+    weekEndKey: cleanStr(snapshot.weekEndKey, 16),
+    createdAtMillis: Math.max(0, Math.round(snapshot.createdAtMillis)),
+    completionRate: Math.max(0, Math.min(100, Math.round(snapshot.completionRate))),
+    stats: {
+      completedTasksCount: Math.max(0, Math.round(snapshot.stats.completedTasksCount)),
+      overdueTasksCount: Math.max(0, Math.round(snapshot.stats.overdueTasksCount)),
+      dailyTasksCount: Math.max(0, Math.round(snapshot.stats.dailyTasksCount)),
+      dailyCheckInsCount: Math.max(0, Math.round(snapshot.stats.dailyCheckInsCount)),
+      blocksTotalCount: Math.max(0, Math.round(snapshot.stats.blocksTotalCount)),
+      blocksCompletedCount: Math.max(0, Math.round(snapshot.stats.blocksCompletedCount)),
+      focusedMinutes: Math.max(0, Math.round(snapshot.stats.focusedMinutes)),
+      reflectionsCount: Math.max(0, Math.round(snapshot.stats.reflectionsCount)),
+    },
+    completedTasks: (snapshot.completedTasks ?? []).slice(0, 200).map((t) => ({
+      id: cleanStr(t.id, 128),
+      title: cleanStr(t.title, CADENCE_LIMITS.TITLE_MAX),
+      notes: cleanStr(t.notes ?? '', CADENCE_LIMITS.NOTES_MAX),
+      priority: t.priority,
+      category: cleanCategory(t.category),
+      aimId: t.aimId ?? null,
+      dueAtMillis: typeof t.dueAtMillis === 'number' ? Math.round(t.dueAtMillis) : null,
+      completedAtMillis:
+        typeof t.completedAtMillis === 'number' ? Math.round(t.completedAtMillis) : null,
+      subtaskDone: Math.max(0, Math.round(t.subtaskDone)),
+      subtaskTotal: Math.max(0, Math.round(t.subtaskTotal)),
+      subtasks: cleanSubtasks(t.subtasks ?? []),
+    })),
+    overdueTasks: (snapshot.overdueTasks ?? []).slice(0, 200).map((t) => ({
+      id: cleanStr(t.id, 128),
+      title: cleanStr(t.title, CADENCE_LIMITS.TITLE_MAX),
+      notes: cleanStr(t.notes ?? '', CADENCE_LIMITS.NOTES_MAX),
+      priority: t.priority,
+      category: cleanCategory(t.category),
+      aimId: t.aimId ?? null,
+      dueAtMillis: typeof t.dueAtMillis === 'number' ? Math.round(t.dueAtMillis) : null,
+      completedAtMillis:
+        typeof t.completedAtMillis === 'number' ? Math.round(t.completedAtMillis) : null,
+      subtaskDone: Math.max(0, Math.round(t.subtaskDone)),
+      subtaskTotal: Math.max(0, Math.round(t.subtaskTotal)),
+      subtasks: cleanSubtasks(t.subtasks ?? []),
+    })),
+    dailySummary: (snapshot.dailySummary ?? []).slice(0, 100).map((d) => ({
+      taskId: cleanStr(d.taskId, 128),
+      title: cleanStr(d.title, CADENCE_LIMITS.TITLE_MAX),
+      category: cleanCategory(d.category),
+      daysCompleted: Math.max(0, Math.min(7, Math.round(d.daysCompleted))),
+      streak: Math.max(0, Math.round(d.streak)),
+      completedDayKeys: (d.completedDayKeys ?? []).slice(0, 7).map((k) => cleanStr(k, 16)),
+      notes: (d.notes ?? []).slice(0, 7).map((n) => ({
+        dayKey: cleanStr(n.dayKey, 16),
+        note: cleanStr(n.note ?? '', CADENCE_LIMITS.DAILY_LOG_NOTE_MAX),
+      })),
+    })),
+    timeBlocks: (snapshot.timeBlocks ?? []).slice(0, 200).map((b) => ({
+      id: cleanStr(b.id, 128),
+      title: cleanStr(b.title, CADENCE_LIMITS.TITLE_MAX),
+      dayKey: cleanStr(b.dayKey, 16),
+      startMinuteOfDay: Math.max(0, Math.min(1439, Math.round(b.startMinuteOfDay))),
+      durationMinutes: Math.max(5, Math.min(1440, Math.round(b.durationMinutes))),
+      category: cleanCategory(b.category),
+      completed: Boolean(b.completed),
+    })),
+    reflections: (snapshot.reflections ?? []).slice(0, 50).map((r) => ({
+      id: cleanStr(r.id, 128),
+      dayKey: cleanStr(r.dayKey, 16),
+      title: cleanStr(r.title, CADENCE_LIMITS.TITLE_MAX),
+      mood: r.mood,
+      energyLevel: Math.max(1, Math.min(5, Math.round(r.energyLevel))),
+    })),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'users', userId, 'weeklySnapshots', snapshot.id), docData);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteWeeklySnapshot(userId: string, snapshotId: string): Promise<void> {
+  const path = `users/${userId}/weeklySnapshots/${snapshotId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'weeklySnapshots', snapshotId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteCadenceTasksBatch(userId: string, taskIds: string[]): Promise<void> {
+  if (taskIds.length === 0) return;
+  const path = `users/${userId}/tasks`;
+  try {
+    const chunkSize = 400;
+    for (let i = 0; i < taskIds.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      for (const taskId of taskIds.slice(i, i + chunkSize)) {
+        batch.delete(doc(db, 'users', userId, 'tasks', taskId));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

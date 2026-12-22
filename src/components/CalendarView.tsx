@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Bell,
   ChevronLeft,
@@ -66,12 +66,24 @@ interface CalendarViewProps {
   onOpenTaskEditor: (task: TaskItem) => void;
   onOpenSubtaskEditor?: (task: TaskItem, subtask: SubtaskItem) => void;
   onCreateTaskForDay: (dayKey: string) => void;
+  onQuickCreateTaskForDay?: (title: string, dayKey: string) => Promise<void> | void;
   onOpenBlocksForDay: (dayKey: string) => void;
   onOpenJournalForDay: (dayKey: string) => void;
   onOpenLedgerEntry?: (entryId: string) => void;
 }
 
-const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+type CalendarLayer = 'tasks' | 'subtasks' | 'daily' | 'blocks' | 'journal' | 'ledger';
+
+const CALENDAR_LAYER_META: Array<{ id: CalendarLayer; label: string; dotClass: string }> = [
+  { id: 'tasks', label: 'Tasks', dotClass: 'bg-[#4772FA]' },
+  { id: 'daily', label: 'Daily', dotClass: 'bg-[#0D9488]' },
+  { id: 'subtasks', label: 'Subtasks', dotClass: 'bg-[#64748B]' },
+  { id: 'blocks', label: 'Blocks', dotClass: 'bg-[#149E73]' },
+  { id: 'journal', label: 'Journal', dotClass: 'bg-[#6366F1]' },
+  { id: 'ledger', label: 'Lending', dotClass: 'bg-[#D97706]' },
+];
 
 export function CalendarView({
   tasks,
@@ -84,6 +96,7 @@ export function CalendarView({
   onOpenTaskEditor,
   onOpenSubtaskEditor,
   onCreateTaskForDay,
+  onQuickCreateTaskForDay,
   onOpenBlocksForDay,
   onOpenJournalForDay,
   onOpenLedgerEntry,
@@ -93,19 +106,47 @@ export function CalendarView({
   const [range, setRange] = useState<CalendarRange>('1M');
   const [selectedDayKey, setSelectedDayKey] = useState(todayKey);
   const [cursorDayKey, setCursorDayKey] = useState(todayKey);
+  const [showDailyFuture, setShowDailyFuture] = useState(false);
+  const [activeLayers, setActiveLayers] = useState<Record<CalendarLayer, boolean>>({
+    tasks: true,
+    daily: true,
+    subtasks: true,
+    blocks: true,
+    journal: true,
+    ledger: true,
+  });
+  const [quickTitle, setQuickTitle] = useState('');
+  const [isQuickSaving, setIsQuickSaving] = useState(false);
 
   const cursorDate = useMemo(() => parseDayKey(cursorDayKey) ?? new Date(), [cursorDayKey]);
   const cursorYear = cursorDate.getFullYear();
   const cursorMonthIndex = cursorDate.getMonth();
 
-  const tasksByDay = useMemo(
-    () => buildCalendarTasksByDay(tasks, todayKey),
+  const rawTasksByDay = useMemo(
+    () => buildCalendarTasksByDay(tasks, todayKey, { includeDailyFuture: showDailyFuture }),
+    [tasks, todayKey, showDailyFuture],
+  );
+
+  const tasksByDay = useMemo(() => {
+    const out: Record<string, TaskItem[]> = {};
+    for (const [dk, list] of Object.entries(rawTasksByDay)) {
+      const filtered = list.filter((t) => {
+        if (isGeneralTask(t)) return activeLayers.daily;
+        return activeLayers.tasks;
+      });
+      if (filtered.length > 0) out[dk] = filtered;
+    }
+    return out;
+  }, [rawTasksByDay, activeLayers.tasks, activeLayers.daily]);
+
+  const rawSubtasksByDay = useMemo(
+    () => buildCalendarSubtasksByDay(tasks, todayKey),
     [tasks, todayKey],
   );
 
   const subtasksByDay = useMemo(
-    () => buildCalendarSubtasksByDay(tasks, todayKey),
-    [tasks, todayKey],
+    () => (activeLayers.subtasks ? rawSubtasksByDay : {}),
+    [rawSubtasksByDay, activeLayers.subtasks],
   );
 
   const unscheduledTasks = useMemo(
@@ -122,24 +163,27 @@ export function CalendarView({
   );
 
   const blocksByDay = useMemo(() => {
+    if (!activeLayers.blocks) return {};
     const map: Record<string, TimeBlockItem[]> = {};
     for (const b of blocks) {
       if (!map[b.dayKey]) map[b.dayKey] = [];
       map[b.dayKey].push(b);
     }
     return map;
-  }, [blocks]);
+  }, [blocks, activeLayers.blocks]);
 
   const journalByDay = useMemo(() => {
+    if (!activeLayers.journal) return {};
     const map: Record<string, JournalEntryItem[]> = {};
     for (const j of journalEntries) {
       if (!map[j.dayKey]) map[j.dayKey] = [];
       map[j.dayKey].push(j);
     }
     return map;
-  }, [journalEntries]);
+  }, [journalEntries, activeLayers.journal]);
 
   const ledgerEventsByDay = useMemo(() => {
+    if (!activeLayers.ledger) return {};
     const startCandidates = [
       shiftDayKey(cursorDayKey, -45),
       shiftDayKey(selectedDayKey, -7),
@@ -151,7 +195,7 @@ export function CalendarView({
     const rangeStart = startCandidates[0];
     const rangeEnd = endCandidates[endCandidates.length - 1];
     return buildLedgerCalendarEventsByDay(ledgerEntries, rangeStart, rangeEnd);
-  }, [ledgerEntries, cursorDayKey, selectedDayKey]);
+  }, [ledgerEntries, cursorDayKey, selectedDayKey, activeLayers.ledger]);
 
   function stepRange(direction: -1 | 1) {
     switch (range) {
@@ -190,12 +234,62 @@ export function CalendarView({
     setCursorDayKey(todayKey);
   }
 
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        stepRange(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepRange(1);
+      } else if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        jumpToday();
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  });
+
+  async function handleQuickAddSubmit(e: FormEvent) {
+    e.preventDefault();
+    const title = quickTitle.trim();
+    if (!title || !onQuickCreateTaskForDay || isQuickSaving) return;
+    setIsQuickSaving(true);
+    try {
+      await onQuickCreateTaskForDay(title, selectedDayKey);
+      setQuickTitle('');
+    } finally {
+      setIsQuickSaving(false);
+    }
+  }
+
   const headerTitle = useMemo(() => {
     if (range === '1D') return formatDayChipLabel(selectedDayKey);
     if (range === '3D' || range === '1W' || range === '2W') {
+      const startKey =
+        range === '3D'
+          ? cursorDayKey
+          : (() => {
+              const base = parseDayKey(cursorDayKey) ?? new Date();
+              return formatDayKey(
+                new Date(base.getFullYear(), base.getMonth(), base.getDate() - base.getDay()),
+              );
+            })();
       const span = range === '3D' ? 2 : range === '1W' ? 6 : 13;
-      const startDate = parseDayKey(cursorDayKey) ?? new Date();
-      const endDate = parseDayKey(shiftDayKey(cursorDayKey, span)) ?? startDate;
+      const startDate = parseDayKey(startKey) ?? new Date();
+      const endDate = parseDayKey(shiftDayKey(startKey, span)) ?? startDate;
       const s = startDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
       const e = endDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
       return `${s} – ${e}`;
@@ -218,21 +312,23 @@ export function CalendarView({
     if (range === '3D') return [0, 1, 2].map((d) => shiftDayKey(cursorDayKey, d));
     if (range === '1W') {
       const base = parseDayKey(cursorDayKey) ?? new Date();
-      const monOffset = (base.getDay() + 6) % 7;
-      const mondayKey = formatDayKey(new Date(base.getFullYear(), base.getMonth(), base.getDate() - monOffset));
-      return Array.from({ length: 7 }, (_, i) => shiftDayKey(mondayKey, i));
+      const sundayKey = formatDayKey(
+        new Date(base.getFullYear(), base.getMonth(), base.getDate() - base.getDay()),
+      );
+      return Array.from({ length: 7 }, (_, i) => shiftDayKey(sundayKey, i));
     }
     if (range === '2W') {
       const base = parseDayKey(cursorDayKey) ?? new Date();
-      const monOffset = (base.getDay() + 6) % 7;
-      const mondayKey = formatDayKey(new Date(base.getFullYear(), base.getMonth(), base.getDate() - monOffset));
-      return Array.from({ length: 14 }, (_, i) => shiftDayKey(mondayKey, i));
+      const sundayKey = formatDayKey(
+        new Date(base.getFullYear(), base.getMonth(), base.getDate() - base.getDay()),
+      );
+      return Array.from({ length: 14 }, (_, i) => shiftDayKey(sundayKey, i));
     }
     return [];
   }, [range, selectedDayKey, cursorDayKey]);
 
   const monthCells = useMemo(
-    () => buildMonthGrid(cursorYear, cursorMonthIndex),
+    () => buildMonthGrid(cursorYear, cursorMonthIndex, true),
     [cursorYear, cursorMonthIndex],
   );
 
@@ -246,7 +342,7 @@ export function CalendarView({
       return {
         key: `${d.getFullYear()}-${d.getMonth()}`,
         title: d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
-        cells: buildMonthGrid(d.getFullYear(), d.getMonth()),
+        cells: buildMonthGrid(d.getFullYear(), d.getMonth(), true),
       };
     });
   }, [range, cursorYear, cursorMonthIndex]);
@@ -318,9 +414,56 @@ export function CalendarView({
           </div>
         </div>
 
-        <h2 className="font-display text-lg font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-          {headerTitle}
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-baseline gap-2.5">
+            <h2 className="font-display text-lg font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+              {headerTitle}
+            </h2>
+            <span className="hidden sm:inline text-[11px] font-mono text-[#5E6678] dark:text-[#8E97A6]">
+              Sun–Sat · ←/→/T
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {CALENDAR_LAYER_META.map((layer) => {
+              const active = activeLayers[layer.id];
+              return (
+                <button
+                  key={layer.id}
+                  type="button"
+                  onClick={() =>
+                    setActiveLayers((prev) => ({ ...prev, [layer.id]: !prev[layer.id] }))
+                  }
+                  aria-pressed={active}
+                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#232732] text-[#1A1D24] dark:text-[#F2F4F8]'
+                      : 'border-transparent bg-[#F1F4F9] dark:bg-[#171A22] text-[#5E6678]/60 dark:text-[#8E97A6]/60 line-through'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${layer.dotClass} ${active ? '' : 'opacity-35'}`}
+                    aria-hidden="true"
+                  />
+                  <span>{layer.label}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setShowDailyFuture((v) => !v)}
+              aria-pressed={showDailyFuture}
+              title="Toggle repeating Daily tasks on upcoming dates"
+              className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                showDailyFuture
+                  ? 'border-[#0D9488]/60 bg-[#CCFBF1]/60 dark:bg-[#0F3D39] text-[#0F766E] dark:text-[#5EEAD4]'
+                  : 'border-[#D5DCE6] dark:border-[#343A48] bg-transparent text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
+              }`}
+            >
+              Future Daily
+            </button>
+          </div>
+        </div>
 
         {/* 1D View */}
         {range === '1D' && (
@@ -443,7 +586,7 @@ export function CalendarView({
                             {isGeneral && <Repeat className="w-3 h-3 text-[#4772FA] dark:text-[#6C92FF]" />}
                             <span>
                               {isGeneral
-                                ? 'Daily repeat'
+                                ? 'Daily'
                                 : t.dailyReminderEnabled && t.dailyReminderRandomEnabled
                                   ? 'Daily + Random'
                                   : t.dailyReminderEnabled
@@ -559,7 +702,7 @@ export function CalendarView({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          void onToggleSubtask(entry.parentTask, entry.subtask.id);
+                          void onToggleSubtask(entry.parentTask, entry.subtask.id, selectedDayKey);
                         }}
                         onDoubleClick={(e) => e.stopPropagation()}
                         aria-label={`Toggle subtask "${entry.title}"`}
@@ -733,10 +876,10 @@ export function CalendarView({
           </div>
         )}
 
-        {/* 1M Standard Month Grid */}
+        {/* 1M Standard Month Grid — Event Title Chips + Hover Quick Add */}
         {range === '1M' && (
-          <>
-            <div className="grid grid-cols-7 gap-2 text-center text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+          <div className="space-y-2">
+            <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-semibold uppercase tracking-wide text-[#5E6678] dark:text-[#A2ABB9]">
               {WEEKDAY_LABELS.map((wd) => (
                 <div key={wd} className="py-1">
                   {wd}
@@ -744,82 +887,144 @@ export function CalendarView({
               ))}
             </div>
 
-            <div className="grid grid-cols-7 gap-2">
+            <div className="grid grid-cols-7 border-t border-l border-[#E3E8F0] dark:border-[#282E3B] rounded-xl overflow-hidden bg-white dark:bg-[#181B22]">
               {monthCells.map((cell) => {
                 const isSelected = cell.dayKey === selectedDayKey;
                 const isToday = cell.dayKey === todayKey;
-                const tCount = tasksByDay[cell.dayKey]?.length ?? 0;
-                const sCount = subtasksByDay[cell.dayKey]?.length ?? 0;
-                const bCount = blocksByDay[cell.dayKey]?.length ?? 0;
-                const jCount = journalByDay[cell.dayKey]?.length ?? 0;
-                const lCount = ledgerEventsByDay[cell.dayKey]?.length ?? 0;
+                const cTasks = tasksByDay[cell.dayKey] ?? [];
+                const cSubs = subtasksByDay[cell.dayKey] ?? [];
+                const cBlocks = blocksByDay[cell.dayKey] ?? [];
+                const cJournal = journalByDay[cell.dayKey] ?? [];
+                const cLedger = ledgerEventsByDay[cell.dayKey] ?? [];
 
-                const totalDots = [
-                  tCount > 0 ? 'bg-[#1A1D24] dark:bg-[#E5E9F0]' : null,
-                  sCount > 0 ? 'bg-[#4772FA] dark:bg-[#6C92FF]' : null,
-                  bCount > 0 ? 'bg-[#149E73] dark:bg-[#34D399]' : null,
-                  jCount > 0 ? 'bg-[#6366F1] dark:bg-[#818CF8]' : null,
-                  lCount > 0 ? 'bg-[#D97706] dark:bg-[#FBBF24]' : null,
-                ].filter(Boolean) as string[];
+                const chips: Array<{
+                  key: string;
+                  label: string;
+                  chipClass: string;
+                  completed?: boolean;
+                }> = [];
+
+                for (const t of cTasks) {
+                  const isDaily = isGeneralTask(t);
+                  const done = isTaskCompletedForDay(t, cell.dayKey);
+                  chips.push({
+                    key: `t_${t.id}`,
+                    label: t.title,
+                    completed: done,
+                    chipClass: isDaily
+                      ? 'bg-[#CCFBF1]/80 dark:bg-[#0F3D39] text-[#0F766E] dark:text-[#5EEAD4]'
+                      : 'bg-[#E7EEFF] dark:bg-[#1E326E]/80 text-[#1D4ED8] dark:text-[#C7D7FE]',
+                  });
+                }
+                for (const b of cBlocks) {
+                  chips.push({
+                    key: `b_${b.id}`,
+                    label: b.title,
+                    completed: b.completed,
+                    chipClass:
+                      'bg-[#DDF5EC] dark:bg-[#0D4D3A]/80 text-[#0E7A58] dark:text-[#6EE7B7]',
+                  });
+                }
+                for (const s of cSubs) {
+                  chips.push({
+                    key: `s_${s.key}`,
+                    label: s.title,
+                    completed: s.completed,
+                    chipClass:
+                      'bg-[#EDF0F7] dark:bg-[#252B37] text-[#475569] dark:text-[#CBD5E1]',
+                  });
+                }
+                for (const j of cJournal) {
+                  chips.push({
+                    key: `j_${j.id}`,
+                    label: j.title || 'Journal',
+                    chipClass:
+                      'bg-[#E0E7FF] dark:bg-[#262B59] text-[#4338CA] dark:text-[#C7D2FE]',
+                  });
+                }
+                for (const l of cLedger) {
+                  chips.push({
+                    key: `l_${l.key}`,
+                    label: l.entry.title,
+                    chipClass:
+                      'bg-[#FEF3C7] dark:bg-[#423215] text-[#B45309] dark:text-[#FCD34D]',
+                  });
+                }
+
+                const visibleChips = chips.slice(0, 3);
+                const overflowCount = chips.length - visibleChips.length;
 
                 return (
-                  <button
+                  <div
                     key={cell.dayKey}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedDayKey(cell.dayKey)}
-                    className={`min-h-[84px] p-2.5 rounded-xl border text-left flex flex-col justify-between transition-colors duration-150 cursor-pointer ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedDayKey(cell.dayKey);
+                      }
+                    }}
+                    className={`group relative min-h-[104px] p-1.5 border-r border-b border-[#E3E8F0] dark:border-[#282E3B] text-left flex flex-col gap-1 transition-colors duration-150 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#4772FA] ${
                       isSelected
-                        ? 'border-[#4772FA] bg-[#EDF2FF] dark:bg-[#1E2F63]/70 shadow-xs'
+                        ? 'bg-[#F0F4FF] dark:bg-[#1E2A4A]/70'
                         : isToday
-                          ? 'border-[#149E73] bg-[#E8F7F2]/75 dark:bg-[#103D2F]/60'
-                          : 'border-[#E3E8F0] dark:border-[#282E3B] bg-[#F8F9FC] dark:bg-[#181B22] hover:bg-white dark:hover:bg-[#222732] hover:border-[#C5CEDD] dark:hover:border-[#3A4254]'
-                    } ${!cell.inCurrentMonth ? 'opacity-40' : ''}`}
+                          ? 'bg-[#F0FAF6] dark:bg-[#103028]/55'
+                          : 'bg-white dark:bg-[#181B22] hover:bg-[#F8F9FC] dark:hover:bg-[#1F242E]'
+                    } ${!cell.inCurrentMonth ? 'opacity-45 bg-[#F8F9FC] dark:bg-[#14171D]' : ''}`}
                   >
-                    <div className="flex items-center justify-between gap-1 w-full">
+                    <div className="flex items-center justify-between gap-1 px-0.5">
                       <span
-                        className={`text-xs font-mono tabular-nums font-semibold ${
+                        className={`inline-flex items-center justify-center min-w-[22px] h-[22px] px-1 rounded-full text-[11px] font-mono tabular-nums font-semibold transition-transform duration-150 ${
                           isToday
-                            ? 'text-[#0E7A58] dark:text-[#34D399]'
+                            ? 'bg-[#149E73] text-white'
                             : isSelected
-                              ? 'text-[#153494] dark:text-[#DCE6FF]'
+                              ? 'bg-[#4772FA] text-white'
                               : 'text-[#1A1D24] dark:text-[#F2F4F8]'
                         }`}
                       >
                         {cell.dayNumber}
                       </span>
-                      {totalDots.length > 0 && (
-                        <span className="flex items-center gap-0.5 shrink-0" aria-hidden="true">
-                          {totalDots.map((cls, dotIdx) => (
-                            <span key={dotIdx} className={`w-1.5 h-1.5 rounded-full ${cls}`} />
-                          ))}
-                        </span>
-                      )}
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedDayKey(cell.dayKey);
+                          onCreateTaskForDay(cell.dayKey);
+                        }}
+                        aria-label={`Add task on ${cell.dayKey}`}
+                        title={`Add task on ${cell.dayKey}`}
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-5 h-5 rounded-md flex items-center justify-center text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E7EEFF] dark:hover:bg-[#232F55] hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-opacity duration-150 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
                     </div>
 
-                    <div className="space-y-0.5 text-[10px] font-mono tabular-nums text-[#5E6678] dark:text-[#9CA5B4] leading-tight">
-                      {tCount > 0 && <div>{tCount} {tCount === 1 ? 'task' : 'tasks'}</div>}
-                      {sCount > 0 && (
-                        <div className="text-[#4772FA] dark:text-[#6C92FF]">
-                          {sCount} sub
+                    <div className="space-y-0.5 min-w-0 flex-1">
+                      {visibleChips.map((chip) => (
+                        <div
+                          key={chip.key}
+                          title={chip.label}
+                          className={`px-1.5 py-0.5 rounded-[5px] text-[10px] font-medium leading-tight truncate ${chip.chipClass} ${
+                            chip.completed ? 'line-through opacity-55' : ''
+                          }`}
+                        >
+                          {chip.label}
                         </div>
-                      )}
-                      {bCount > 0 && (
-                        <div className="text-[#0E7A58] dark:text-[#34D399]">
-                          {bCount} {bCount === 1 ? 'blk' : 'blks'}
+                      ))}
+                      {overflowCount > 0 && (
+                        <div className="px-1 text-[10px] font-mono tabular-nums font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                          +{overflowCount} more
                         </div>
-                      )}
-                      {jCount > 0 && (
-                        <div className="text-[#6366F1] dark:text-[#818CF8]">Journal</div>
-                      )}
-                      {lCount > 0 && (
-                        <div className="text-[#D97706] dark:text-[#FBBF24]">{lCount} ledger</div>
                       )}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
-          </>
+          </div>
         )}
 
         {/* 3M / 6M / 1Y Multi-Month Overview */}
@@ -908,6 +1113,25 @@ export function CalendarView({
               </button>
             </div>
           </div>
+
+          {onQuickCreateTaskForDay && (
+            <form onSubmit={(e) => void handleQuickAddSubmit(e)} className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={quickTitle}
+                onChange={(e) => setQuickTitle(e.target.value)}
+                placeholder={`Quick add task for ${formatDayChipLabel(selectedDayKey)}...`}
+                className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-[#F8F9FC] dark:bg-[#171A22] text-xs text-[#1A1D24] dark:text-[#F2F4F8] placeholder:text-[#5E6678]/75 focus:border-[#4772FA] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!quickTitle.trim() || isQuickSaving}
+                className="px-3 py-1.5 rounded-lg bg-[#4772FA] hover:bg-[#3860DF] disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer"
+              >
+                Add
+              </button>
+            </form>
+          )}
 
           {/* Tasks Due */}
           <div className="space-y-2">
@@ -1084,7 +1308,9 @@ export function CalendarView({
                         checked={entry.completed}
                         onClick={(e) => e.stopPropagation()}
                         onDoubleClick={(e) => e.stopPropagation()}
-                        onChange={() => void onToggleSubtask(entry.parentTask, entry.subtask.id)}
+                        onChange={() =>
+                          void onToggleSubtask(entry.parentTask, entry.subtask.id, selectedDayKey)
+                        }
                         className="mt-0.5 accent-[#149E73] w-3.5 h-3.5 cursor-pointer shrink-0"
                       />
                       <div className="min-w-0 flex-1">

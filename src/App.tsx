@@ -20,9 +20,11 @@ import {
   createTimeBlock,
   deleteCadenceAim,
   deleteCadenceTask,
+  deleteCadenceTasksBatch,
   deleteJournalEntry,
   deleteLedgerEntry,
   deleteTimeBlock,
+  deleteWeeklySnapshot,
   importCadenceTasksBatch,
   markLedgerEntryReturned,
   restoreCadenceTask,
@@ -39,6 +41,7 @@ import {
   updateJournalEntry,
   updateLedgerEntry,
   updateTimeBlock,
+  upsertWeeklySnapshot,
   type AimPayloadInput,
   type JournalEntryInput,
   type LedgerEntryInput,
@@ -46,6 +49,8 @@ import {
   type TimeBlockInput,
 } from './lib/cadenceFirestore';
 import {
+  buildWeeklyProgressSnapshot,
+  combineDateTimeDefaultEndOfDay,
   computeDailyRandomReminderSlots,
   computeJournalMetrics,
   computeLedgerReminderCheckpoints,
@@ -55,7 +60,9 @@ import {
   formatLedgerAmount,
   formatNotesForTimeBlock,
   formatRange,
+  formatWeekRangeLabel,
   getDailyLogForDay,
+  getLastCompletedWeekRange,
   getSubtaskProgress,
   getSubtaskProgressForDay,
   getTodayDayKey,
@@ -86,6 +93,7 @@ import {
   loadLocalWorkspaceData,
   loadStorageMode,
   loadTombstones,
+  loadWeeklySnapshots,
   pickDesktopOpenFile,
   pickDesktopSaveFile,
   readPayloadFromDesktopFile,
@@ -94,6 +102,7 @@ import {
   saveLocalWorkspaceData,
   saveStorageMode,
   saveTombstones,
+  saveWeeklySnapshots,
   toSyncPayload,
   writePayloadToDesktopFile,
   type DesktopLinkedFileHandle,
@@ -115,6 +124,8 @@ import {
   type TaskPriority,
   type TimeBlockItem,
   type TombstoneMapSnapshot,
+  type WeeklyArchivedTask,
+  type WeeklyProgressSnapshot,
 } from './types/cadence';
 import type { JournalSection } from './components/JournalView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -202,7 +213,7 @@ const TAB_TITLES: Record<CadenceTab, { title: string; subtitle: string }> = {
   },
   journal: {
     title: 'Journal',
-    subtitle: 'Daily reflections alongside lending, borrowing, leasing, and rentals',
+    subtitle: 'Daily tasks, progress logs, reflections, and lending records',
   },
   settings: {
     title: 'Settings',
@@ -229,6 +240,7 @@ interface InitialBootSnapshot {
   journalEntries: JournalEntryItem[];
   aims: AimItem[];
   ledgerEntries: LedgerEntryItem[];
+  weeklySnapshots: WeeklyProgressSnapshot[];
   tombstones: TombstoneMapSnapshot;
   preferences: CadencePreferences;
   instantReady: boolean;
@@ -248,6 +260,7 @@ function buildInitialBoot(): InitialBootSnapshot {
       journalEntries: local.journalEntries,
       aims: local.aims,
       ledgerEntries: local.ledgerEntries,
+      weeklySnapshots: loadWeeklySnapshots('guest'),
       tombstones: loadTombstones('guest'),
       preferences: { ...loadPreferences('guest'), storageMode: 'local' },
       instantReady: true,
@@ -264,6 +277,7 @@ function buildInitialBoot(): InitialBootSnapshot {
       journalEntries: cached?.journalEntries ?? [],
       aims: cached?.aims ?? [],
       ledgerEntries: cached?.ledgerEntries ?? [],
+      weeklySnapshots: loadWeeklySnapshots(lastUser.uid),
       tombstones: loadTombstones(lastUser.uid),
       preferences: { ...loadPreferences(lastUser.uid), storageMode: 'cloud' },
       instantReady: true,
@@ -278,6 +292,7 @@ function buildInitialBoot(): InitialBootSnapshot {
     journalEntries: [],
     aims: [],
     ledgerEntries: [],
+    weeklySnapshots: [],
     tombstones: {
       deletedTasks: {},
       deletedBlocks: {},
@@ -308,6 +323,10 @@ function CadenceWorkspace() {
   );
   const [aims, setAims] = useState<AimItem[]>(initialBoot.aims);
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntryItem[]>(initialBoot.ledgerEntries);
+  const [weeklySnapshots, setWeeklySnapshots] = useState<WeeklyProgressSnapshot[]>(
+    initialBoot.weeklySnapshots,
+  );
+  const [cloudWeeklySnapshotsLoaded, setCloudWeeklySnapshotsLoaded] = useState<boolean>(false);
   const [tombstones, setTombstones] = useState<TombstoneMapSnapshot>(initialBoot.tombstones);
   const [isDataLoading, setIsDataLoading] = useState<boolean>(!initialBoot.instantReady);
 
@@ -328,6 +347,7 @@ function CadenceWorkspace() {
   const [prefillCreateDueDate, setPrefillCreateDueDate] = useState<string | null>(null);
   const [prefillCreateAimId, setPrefillCreateAimId] = useState<string | null>(null);
   const [externalTasksAimFilterId, setExternalTasksAimFilterId] = useState<string | null>(null);
+  const [creatingDailyTaskOpen, setCreatingDailyTaskOpen] = useState(false);
   const [editingTaskModalTarget, setEditingTaskModalTarget] = useState<TaskItem | null>(null);
   const [editingSubtaskTarget, setEditingSubtaskTarget] = useState<{
     task: TaskItem;
@@ -355,6 +375,8 @@ function CadenceWorkspace() {
     message: string;
     undoTask?: TaskItem;
     undoLedgerEntry?: LedgerEntryItem;
+    actionLabel?: string;
+    onAction?: () => void;
   } | null>(null);
 
   const alertedTaskKeysRef = useRef<Set<string>>(new Set());
@@ -362,6 +384,7 @@ function CadenceWorkspace() {
   const digestSentDayRef = useRef<string | null>(null);
   const isApplyingRemoteSyncRef = useRef(false);
   const hasSyncedHostInitRef = useRef(false);
+  const weeklyRefreshAttemptedKeyRef = useRef<string | null>(null);
 
   const latestDataRef = useRef({ tasks, blocks, journalEntries, aims, ledgerEntries, tombstones });
   latestDataRef.current = { tasks, blocks, journalEntries, aims, ledgerEntries, tombstones };
@@ -428,6 +451,8 @@ function CadenceWorkspace() {
       setJournalEntries(local.journalEntries);
       setAims(local.aims);
       setLedgerEntries(local.ledgerEntries);
+      setWeeklySnapshots(loadWeeklySnapshots('guest'));
+      setCloudWeeklySnapshotsLoaded(true);
       setTombstones(loadTombstones('guest'));
       setIsDataLoading(false);
       return;
@@ -588,12 +613,38 @@ function CadenceWorkspace() {
       },
     );
 
+    const weeklyPath = `users/${activeUid}/weeklySnapshots`;
+    const unsubWeekly = onSnapshot(
+      query(
+        collection(db, 'users', activeUid, 'weeklySnapshots'),
+        orderBy('weekEndKey', 'desc'),
+        limit(52),
+      ),
+      (snap) => {
+        setWeeklySnapshots(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<WeeklyProgressSnapshot, 'id'>),
+          })),
+        );
+        setCloudWeeklySnapshotsLoaded(true);
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, weeklyPath);
+        } catch (structuredErr) {
+          setFatalError(structuredErr as Error);
+        }
+      },
+    );
+
     return () => {
       unsubTasks();
       unsubBlocks();
       unsubJournal();
       unsubAims();
       unsubLedger();
+      unsubWeekly();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceScopeKey, isLocalMode, user?.uid]);
@@ -623,6 +674,115 @@ function CadenceWorkspace() {
     aims,
     ledgerEntries,
     tombstones,
+  ]);
+
+  // Persist weekly progress snapshots locally in both local and cloud modes for instant startup
+  useEffect(() => {
+    if (isDataLoading || !workspaceScopeKey) return;
+    saveWeeklySnapshots(workspaceScopeKey, weeklySnapshots);
+  }, [isDataLoading, workspaceScopeKey, weeklySnapshots]);
+
+  // Silent Sunday-morning Weekly Refresh: archives completed & overdue tasks into Journal → Weekly Progress
+  // (Recurring Daily tasks are summarized only and never removed.)
+  useEffect(() => {
+    if (isDataLoading || !workspaceScopeKey || !uid) return;
+    if (!isLocalMode && (!user || !cloudWeeklySnapshotsLoaded)) return;
+
+    const lastCompleted = getLastCompletedWeekRange(Date.now());
+    const lastRefreshedKey = preferences.lastRefreshedWeekEndKey ?? '';
+    if (lastRefreshedKey >= lastCompleted.weekEndKey) return;
+    if (weeklyRefreshAttemptedKeyRef.current === `${workspaceScopeKey}_${lastCompleted.weekEndKey}`) {
+      return;
+    }
+
+    const alreadyArchived = weeklySnapshots.some((s) => s.weekEndKey === lastCompleted.weekEndKey);
+    if (alreadyArchived) {
+      weeklyRefreshAttemptedKeyRef.current = `${workspaceScopeKey}_${lastCompleted.weekEndKey}`;
+      handleUpdatePreferences({ lastRefreshedWeekEndKey: lastCompleted.weekEndKey });
+      return;
+    }
+
+    const { snapshot, archivedTaskIds, hasMeaningfulData } = buildWeeklyProgressSnapshot({
+      tasks,
+      blocks,
+      journalEntries,
+      weekStartKey: lastCompleted.weekStartKey,
+      weekEndKey: lastCompleted.weekEndKey,
+      userId: uid,
+    });
+
+    weeklyRefreshAttemptedKeyRef.current = `${workspaceScopeKey}_${lastCompleted.weekEndKey}`;
+
+    if (!hasMeaningfulData) {
+      handleUpdatePreferences({ lastRefreshedWeekEndKey: lastCompleted.weekEndKey });
+      return;
+    }
+
+    const runRefresh = async () => {
+      try {
+        // Archive-then-clear atomicity: save the snapshot FIRST before removing any tasks
+        if (!isLocalMode && user) {
+          await upsertWeeklySnapshot(user.uid, snapshot);
+        } else {
+          setWeeklySnapshots((prev) => {
+            const next = [snapshot, ...prev.filter((s) => s.id !== snapshot.id)].sort((a, b) =>
+              b.weekEndKey.localeCompare(a.weekEndKey),
+            );
+            saveWeeklySnapshots(workspaceScopeKey, next);
+            return next;
+          });
+        }
+
+        if (archivedTaskIds.length > 0) {
+          const archivedSet = new Set(archivedTaskIds);
+          const now = Date.now();
+          setTombstones((prev) => {
+            const deletedTasks = { ...prev.deletedTasks };
+            for (const id of archivedTaskIds) {
+              deletedTasks[id] = now;
+            }
+            const next = { ...prev, deletedTasks };
+            saveTombstones(workspaceScopeKey, next);
+            return next;
+          });
+
+          if (!isLocalMode && user) {
+            await deleteCadenceTasksBatch(user.uid, archivedTaskIds);
+          } else {
+            setTasks((prev) => prev.filter((t) => !archivedSet.has(t.id)));
+          }
+        }
+
+        handleUpdatePreferences({ lastRefreshedWeekEndKey: lastCompleted.weekEndKey });
+        const label = formatWeekRangeLabel(lastCompleted.weekStartKey, lastCompleted.weekEndKey);
+        setToast({
+          message:
+            archivedTaskIds.length > 0
+              ? `Saved ${label} to Journal · cleared ${archivedTaskIds.length} tasks`
+              : `Saved weekly summary (${label}) to Journal`,
+          actionLabel: 'View report',
+          onAction: () => {
+            setJournalExternalSection('weekly');
+            setActiveTab('journal');
+          },
+        });
+      } catch (err) {
+        // Allow retry on next mount if the archive write failed
+        weeklyRefreshAttemptedKeyRef.current = null;
+        console.error('Weekly refresh failed:', err);
+      }
+    };
+
+    void runRefresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isDataLoading,
+    workspaceScopeKey,
+    uid,
+    isLocalMode,
+    user,
+    cloudWeeklySnapshotsLoaded,
+    preferences.lastRefreshedWeekEndKey,
   ]);
 
   // Auto-write to user's linked local desktop .json file when File System Access handle is active
@@ -1179,7 +1339,7 @@ function CadenceWorkspace() {
 
   const todayKey = getTodayDayKey();
   const activeTasksCount = useMemo(
-    () => tasks.filter((t) => !t.completed).length,
+    () => tasks.filter((t) => !isGeneralTask(t) && !t.completed).length,
     [tasks],
   );
   const todayBlocksCount = useMemo(
@@ -1633,6 +1793,8 @@ function CadenceWorkspace() {
         } else {
           setToast({ message: 'Task saved, but today has no open non-overlapping slot' });
         }
+      } else if (nextTask.taskType === 'GENERAL' && activeTab !== 'journal') {
+        setToast({ message: 'Saved Daily task to Journal' });
       }
       return;
     }
@@ -1668,10 +1830,63 @@ function CadenceWorkspace() {
         } else {
           setToast({ message: 'Task saved, but today has no open non-overlapping slot' });
         }
+      } else if (input.taskType === 'GENERAL' && activeTab !== 'journal') {
+        setToast({ message: 'Saved Daily task to Journal' });
       }
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
+  }
+
+  async function handleQuickCreateTaskForDay(title: string, dayKey: string) {
+    const cleanTitle = title.trim();
+    if (!cleanTitle) return;
+    const dueAtMillis = combineDateTimeDefaultEndOfDay(dayKey, '') ?? Date.now();
+    await handleCreateTask({
+      title: cleanTitle,
+      notes: '',
+      priority: 'MEDIUM',
+      category: 'Personal',
+      dueAtMillis,
+      reminderEnabled: false,
+      dailyReminderEnabled: false,
+      taskType: 'STANDARD',
+      subtasks: [],
+    });
+    setToast({ message: `Added "${cleanTitle}" for ${dayKey}` });
+  }
+
+  async function handleRestoreArchivedTask(archived: WeeklyArchivedTask) {
+    await handleCreateTask({
+      title: archived.title,
+      notes: archived.notes ?? '',
+      priority: archived.priority,
+      category: archived.category || 'Personal',
+      aimId: archived.aimId ?? null,
+      dueAtMillis: null,
+      reminderEnabled: false,
+      dailyReminderEnabled: false,
+      taskType: 'STANDARD',
+      subtasks: archived.subtasks ?? [],
+    });
+    setToast({ message: `Restored "${archived.title}" to Tasks` });
+  }
+
+  async function handleDeleteWeeklySnapshot(snapshotId: string) {
+    if (!workspaceScopeKey) return;
+    setWeeklySnapshots((prev) => {
+      const next = prev.filter((s) => s.id !== snapshotId);
+      saveWeeklySnapshots(workspaceScopeKey, next);
+      return next;
+    });
+    if (!isLocalMode && user) {
+      try {
+        await deleteWeeklySnapshot(user.uid, snapshotId);
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+    setToast({ message: 'Removed archived week' });
   }
 
   async function handleToggleTask(task: TaskItem, dayKey?: string) {
@@ -3163,6 +3378,7 @@ function CadenceWorkspace() {
                     setOpenTaskCreateNonce((n) => n + 1);
                     setActiveTab('tasks');
                   }}
+                  onQuickCreateTaskForDay={handleQuickCreateTaskForDay}
                   onOpenBlocksForDay={(dayKey) => {
                     setSelectedDayKey(dayKey);
                     setActiveTab('blocks');
@@ -3221,6 +3437,9 @@ function CadenceWorkspace() {
                 <JournalView
                   entries={journalEntries}
                   ledgerEntries={ledgerEntries}
+                  tasks={tasks}
+                  blocks={blocks}
+                  weeklySnapshots={weeklySnapshots}
                   defaultCurrencySymbol={preferences.defaultCurrencySymbol}
                   prefillDayKey={prefillJournalDayKey}
                   onClearPrefillDayKey={handleClearPrefillJournalDayKey}
@@ -3236,6 +3455,17 @@ function CadenceWorkspace() {
                   onUpdateLedgerEntry={handleUpdateLedgerEntry}
                   onMarkLedgerReturned={handleMarkLedgerReturned}
                   onDeleteLedgerEntry={handleDeleteLedgerEntry}
+                  onRestoreArchivedTask={handleRestoreArchivedTask}
+                  onDeleteWeeklySnapshot={handleDeleteWeeklySnapshot}
+                  onToggleTask={handleToggleTask}
+                  onToggleSubtask={handleToggleSubtask}
+                  onToggleSubtaskChild={handleToggleSubtaskChild}
+                  onSaveDailyLogNote={handleSaveDailyLogNote}
+                  onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
+                  onOpenSubtaskEditor={(task, subtask) =>
+                    setEditingSubtaskTarget({ task, subtask })
+                  }
+                  onCreateDailyTask={() => setCreatingDailyTaskOpen(true)}
                 />
               )}
 
@@ -3333,6 +3563,23 @@ function CadenceWorkspace() {
         </Suspense>
       )}
 
+      {/* Create Daily Task Modal (opened from Journal) */}
+      {creatingDailyTaskOpen && (
+        <TaskEditorModal
+          mode="create"
+          initialTaskType="GENERAL"
+          aims={aims}
+          categories={allTaskCategories}
+          onClose={() => setCreatingDailyTaskOpen(false)}
+          onCreateTask={handleCreateTask}
+          onUpdateTask={handleUpdateTask}
+          onScheduleSubtaskAsBlock={(parentTask, subtask) => {
+            setCreatingDailyTaskOpen(false);
+            handleScheduleSubtaskAsBlock(parentTask, subtask);
+          }}
+        />
+      )}
+
       {/* Global Task Editor Modal (opened by double-tapping tasks or linked time blocks anywhere) */}
       {editingTaskModalTarget && (
         <TaskEditorModal
@@ -3386,7 +3633,7 @@ function CadenceWorkspace() {
           aria-live="polite"
           className="cadence-toast fixed bottom-5 right-5 z-50 bg-[#181B22] dark:bg-[#232834] text-white border border-[#2E3442] dark:border-[#3A4254] px-4 py-2.5 rounded-xl flex items-center gap-3.5 text-xs font-medium shadow-lg"
         >
-          <span className="max-w-[300px] truncate">{toast.message}</span>
+          <span className="max-w-[320px] truncate">{toast.message}</span>
           {(toast.undoTask || toast.undoLedgerEntry) && (
             <button
               type="button"
@@ -3395,6 +3642,19 @@ function CadenceWorkspace() {
             >
               <Undo2 className="w-3.5 h-3.5" />
               <span>Undo</span>
+            </button>
+          )}
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              onClick={() => {
+                const fn = toast.onAction;
+                setToast(null);
+                fn?.();
+              }}
+              className="pl-3 border-l border-white/15 text-[#6C92FF] hover:text-white font-semibold whitespace-nowrap transition-colors cursor-pointer"
+            >
+              {toast.actionLabel}
             </button>
           )}
         </div>
