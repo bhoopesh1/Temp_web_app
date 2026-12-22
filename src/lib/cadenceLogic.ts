@@ -947,11 +947,185 @@ export interface AimProgressMetrics {
   overallPercent: number;
 }
 
+export interface MilestoneProgressMetrics {
+  milestoneId: string;
+  totalTasks: number;
+  completedTasks: number;
+  activeTasks: number;
+  overdueTasks: number;
+  doneSubtasks: number;
+  totalSubtasks: number;
+  scheduledMinutes: number;
+  completedMinutes: number;
+  logCount: number;
+  latestProgressPercent: number | null;
+  progressPercent: number;
+}
+
+export function computeMilestoneProgress(
+  milestone: SubtaskItem,
+  tasks: TaskItem[],
+  blocks: TimeBlockItem[],
+  journalEntries: JournalEntryItem[],
+  nowMillis = Date.now(),
+): MilestoneProgressMetrics {
+  const linkedTasks = tasks.filter((t) => t.milestoneId === milestone.id);
+  const linkedTaskIdSet = new Set(linkedTasks.map((t) => t.id));
+  const todayKey = formatDayKey(new Date(nowMillis));
+
+  let completedTasks = 0;
+  let activeTasks = 0;
+  let overdueTasks = 0;
+  let doneSubtasks = 0;
+  let totalSubtasks = 0;
+  let taskFractionSum = 0;
+
+  for (const t of linkedTasks) {
+    const isDone = isTaskCompletedForDay(t, todayKey);
+    const subProg = isGeneralTask(t) ? getSubtaskProgressForDay(t, todayKey) : getSubtaskProgress(t);
+    doneSubtasks += subProg.done;
+    totalSubtasks += subProg.total;
+
+    if (isDone) {
+      completedTasks += 1;
+      taskFractionSum += 1;
+    } else {
+      activeTasks += 1;
+      if (isTaskOverdue(t, nowMillis)) overdueTasks += 1;
+      if (subProg.total > 0) {
+        taskFractionSum += subProg.done / subProg.total;
+      }
+    }
+  }
+
+  const linkedBlocks = blocks.filter(
+    (b) => b.linkedTaskId != null && linkedTaskIdSet.has(b.linkedTaskId),
+  );
+  let scheduledMinutes = 0;
+  let completedMinutes = 0;
+  for (const b of linkedBlocks) {
+    const dur = Math.max(CADENCE_LIMITS.DURATION_MIN, b.durationMinutes);
+    scheduledMinutes += dur;
+    if (b.completed) completedMinutes += dur;
+  }
+
+  const logs = journalEntries
+    .filter((j) => j.milestoneId === milestone.id)
+    .sort((a, b) => {
+      if (a.dayKey !== b.dayKey) return b.dayKey.localeCompare(a.dayKey);
+      const aTs = a.createdAt?.toDate().getTime() ?? a.localCreatedAtMillis ?? 0;
+      const bTs = b.createdAt?.toDate().getTime() ?? b.localCreatedAtMillis ?? 0;
+      return bTs - aTs;
+    });
+
+  const latestLoggedPct =
+    logs.find((l) => typeof l.progressPercent === 'number')?.progressPercent ?? null;
+
+  let progressPercent = 0;
+  if (milestone.completed) {
+    progressPercent = 100;
+  } else if (linkedTasks.length > 0) {
+    progressPercent = Math.round((taskFractionSum / linkedTasks.length) * 100);
+  } else if (latestLoggedPct != null) {
+    progressPercent = Math.max(0, Math.min(100, Math.round(latestLoggedPct)));
+  }
+
+  return {
+    milestoneId: milestone.id,
+    totalTasks: linkedTasks.length,
+    completedTasks,
+    activeTasks,
+    overdueTasks,
+    doneSubtasks,
+    totalSubtasks,
+    scheduledMinutes,
+    completedMinutes,
+    logCount: logs.length,
+    latestProgressPercent: latestLoggedPct,
+    progressPercent,
+  };
+}
+
+export interface MilestoneTimelineEvent {
+  id: string;
+  kind: 'journal' | 'task_done' | 'milestone_done';
+  dayKey: string;
+  timestampMillis: number;
+  title: string;
+  subtitle?: string;
+  progressPercent?: number | null;
+  journalEntry?: JournalEntryItem;
+  task?: TaskItem;
+}
+
+export function buildMilestoneTimeline(
+  milestone: SubtaskItem,
+  tasks: TaskItem[],
+  journalEntries: JournalEntryItem[],
+): MilestoneTimelineEvent[] {
+  const events: MilestoneTimelineEvent[] = [];
+
+  for (const j of journalEntries) {
+    if (j.milestoneId !== milestone.id) continue;
+    const ts =
+      j.createdAt?.toDate().getTime() ??
+      j.localCreatedAtMillis ??
+      parseDayKey(j.dayKey)?.getTime() ??
+      0;
+    events.push({
+      id: `j_${j.id}`,
+      kind: 'journal',
+      dayKey: j.dayKey,
+      timestampMillis: ts,
+      title: j.title,
+      subtitle: j.content.trim() || undefined,
+      progressPercent: typeof j.progressPercent === 'number' ? j.progressPercent : null,
+      journalEntry: j,
+    });
+  }
+
+  for (const t of tasks) {
+    if (t.milestoneId !== milestone.id || !t.completed) continue;
+    const doneMs =
+      t.completedAtMillis ??
+      t.updatedAt?.toDate().getTime() ??
+      t.localUpdatedAtMillis ??
+      0;
+    const dk = doneMs > 0 ? formatDayKey(new Date(doneMs)) : getTodayDayKey();
+    events.push({
+      id: `t_${t.id}`,
+      kind: 'task_done',
+      dayKey: dk,
+      timestampMillis: doneMs,
+      title: t.title,
+      subtitle: t.category,
+      task: t,
+    });
+  }
+
+  if (milestone.completed && milestone.completedAtMillis) {
+    events.push({
+      id: `ms_done_${milestone.id}`,
+      kind: 'milestone_done',
+      dayKey: formatDayKey(new Date(milestone.completedAtMillis)),
+      timestampMillis: milestone.completedAtMillis,
+      title: `Completed milestone: ${milestone.title}`,
+      progressPercent: 100,
+    });
+  }
+
+  return events.sort((a, b) => {
+    if (a.dayKey !== b.dayKey) return b.dayKey.localeCompare(a.dayKey);
+    return b.timestampMillis - a.timestampMillis;
+  });
+}
+
 export function computeAimProgress(
   aim: AimItem,
   tasks: TaskItem[],
   blocks: TimeBlockItem[],
   nowMillis = Date.now(),
+  journalEntries: JournalEntryItem[] = [],
 ): AimProgressMetrics {
   const milestones = aim.milestones ?? [];
   const doneMilestones = milestones.filter((m) => m.completed).length;
@@ -959,25 +1133,44 @@ export function computeAimProgress(
 
   const linkedTasks = tasks.filter((t) => t.aimId === aim.id);
   const linkedTaskIdSet = new Set(linkedTasks.map((t) => t.id));
+  const milestoneIdSet = new Set(milestones.map((m) => m.id));
 
   let completedTasks = 0;
   let activeTasks = 0;
   let overdueTasks = 0;
   let doneSubtasks = 0;
   let totalSubtasks = 0;
+  let unmilestonedTasksCount = 0;
+  let unmilestonedTasksFractionSum = 0;
 
   const todayKey = formatDayKey(new Date(nowMillis));
   for (const t of linkedTasks) {
     const isDone = isTaskCompletedForDay(t, todayKey);
+    const subProg = isGeneralTask(t) ? getSubtaskProgressForDay(t, todayKey) : getSubtaskProgress(t);
+    doneSubtasks += subProg.done;
+    totalSubtasks += subProg.total;
+
     if (isDone) {
       completedTasks += 1;
     } else {
       activeTasks += 1;
       if (isTaskOverdue(t, nowMillis)) overdueTasks += 1;
     }
-    const subProg = isGeneralTask(t) ? getSubtaskProgressForDay(t, todayKey) : getSubtaskProgress(t);
-    doneSubtasks += subProg.done;
-    totalSubtasks += subProg.total;
+
+    if (!t.milestoneId || !milestoneIdSet.has(t.milestoneId)) {
+      unmilestonedTasksCount += 1;
+      if (isDone) {
+        unmilestonedTasksFractionSum += 1;
+      } else if (subProg.total > 0) {
+        unmilestonedTasksFractionSum += subProg.done / subProg.total;
+      }
+    }
+  }
+
+  let milestoneFractionSum = 0;
+  for (const ms of milestones) {
+    const mp = computeMilestoneProgress(ms, linkedTasks, blocks, journalEntries, nowMillis);
+    milestoneFractionSum += mp.progressPercent / 100;
   }
 
   const linkedBlocks = blocks.filter(
@@ -995,8 +1188,8 @@ export function computeAimProgress(
   if (aim.status === 'ACHIEVED') {
     overallPercent = 100;
   } else {
-    const totalUnits = totalMilestones + linkedTasks.length;
-    const doneUnits = doneMilestones + completedTasks;
+    const totalUnits = totalMilestones + unmilestonedTasksCount;
+    const doneUnits = milestoneFractionSum + unmilestonedTasksFractionSum;
     if (totalUnits > 0) {
       overallPercent = Math.round((doneUnits / totalUnits) * 100);
     } else if (scheduledMinutes > 0) {

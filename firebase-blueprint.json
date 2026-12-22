@@ -91,6 +91,10 @@
           "type": "string",
           "description": "Optional ID of a long-term Aim this task contributes to."
         },
+        "milestoneId": {
+          "type": "string",
+          "description": "Optional ID of a parent Milestone inside the linked Aim (max 128 chars)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -243,6 +247,18 @@
           "type": "boolean",
           "description": "Whether the entry is pinned for quick revisit."
         },
+        "aimId": {
+          "type": "string",
+          "description": "Optional linked parent Aim ID for milestone progress logs (max 128 characters)."
+        },
+        "milestoneId": {
+          "type": "string",
+          "description": "Optional linked Milestone ID for milestone progress logs (max 128 characters)."
+        },
+        "progressPercent": {
+          "type": "integer",
+          "description": "Optional milestone progress snapshot percentage (0-100) recorded when the entry was logged."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -320,7 +336,7 @@
         },
         "milestones": {
           "type": "array",
-          "description": "Ordered list of up to 30 milestones ({id, title, completed})."
+          "description": "Ordered list of up to 30 milestones ({id, title, completed, notes?, targetDateKey?, completedAtMillis?})."
         },
         "createdAt": {
           "type": "string",

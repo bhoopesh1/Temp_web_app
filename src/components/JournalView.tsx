@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  ArrowUpRight,
   BookOpen,
   Check,
   CheckSquare,
@@ -42,6 +43,7 @@ import {
   CADENCE_LIMITS,
   GUIDED_PROMPTS,
   JOURNAL_MOOD_META,
+  type AimItem,
   type JournalEntryItem,
   type JournalMood,
   type LedgerEntryItem,
@@ -68,6 +70,7 @@ const DAILY_PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
 interface JournalViewProps {
   entries: JournalEntryItem[];
   ledgerEntries: LedgerEntryItem[];
+  aims?: AimItem[];
   tasks?: TaskItem[];
   blocks?: TimeBlockItem[];
   weeklySnapshots?: WeeklyProgressSnapshot[];
@@ -78,6 +81,9 @@ interface JournalViewProps {
   onClearExternalSection: () => void;
   externalOpenLedgerEntryId: string | null;
   onClearExternalOpenLedgerEntryId: () => void;
+  externalSelectEntryId?: string | null;
+  onClearExternalSelectEntryId?: () => void;
+  onOpenMilestone?: (aimId: string, milestoneId: string) => void;
   onCreateEntry: (input: JournalEntryInput) => Promise<void>;
   onUpdateEntry: (entryId: string, input: JournalEntryInput) => Promise<void>;
   onTogglePin: (entry: JournalEntryItem) => void;
@@ -114,6 +120,7 @@ const ALL_MOODS: JournalMood[] = [
 export function JournalView({
   entries,
   ledgerEntries,
+  aims = [],
   tasks = [],
   blocks = [],
   weeklySnapshots = [],
@@ -124,6 +131,9 @@ export function JournalView({
   onClearExternalSection,
   externalOpenLedgerEntryId,
   onClearExternalOpenLedgerEntryId,
+  externalSelectEntryId = null,
+  onClearExternalSelectEntryId,
+  onOpenMilestone,
   onCreateEntry,
   onUpdateEntry,
   onTogglePin,
@@ -145,6 +155,7 @@ export function JournalView({
   const todayKey = getTodayDayKey();
   const [section, setSection] = useState<JournalSection>('reflections');
   const [selectedMood, setSelectedMood] = useState<JournalMood | null>(null);
+  const [entryScope, setEntryScope] = useState<'ALL' | 'DAILY' | 'MILESTONES'>('ALL');
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
@@ -260,12 +271,49 @@ export function JournalView({
     onClearExternalSection();
   }, [externalSection, onClearExternalSection]);
 
+  useEffect(() => {
+    if (!externalSelectEntryId) return;
+    setSection('reflections');
+    setSelectedMood(null);
+    setEntryScope('ALL');
+    setPinnedOnly(false);
+    setSearchQuery('');
+    setSelectedEntryId(externalSelectEntryId);
+    onClearExternalSelectEntryId?.();
+  }, [externalSelectEntryId, onClearExternalSelectEntryId]);
+
+  const milestoneLookup = useMemo(() => {
+    const map = new Map<string, { aimTitle: string; milestoneTitle: string; aimId: string; milestoneId: string }>();
+    for (const aim of aims) {
+      for (const ms of aim.milestones ?? []) {
+        map.set(`${aim.id}::${ms.id}`, {
+          aimTitle: aim.title,
+          milestoneTitle: ms.title,
+          aimId: aim.id,
+          milestoneId: ms.id,
+        });
+      }
+    }
+    return map;
+  }, [aims]);
+
+  const milestoneEntryCount = useMemo(
+    () => entries.filter((e) => Boolean(e.milestoneId)).length,
+    [entries],
+  );
+
   const metrics = useMemo(() => computeJournalMetrics(entries, todayKey), [entries, todayKey]);
 
   const filteredEntries = useMemo(() => {
     const base = filterAndSortJournalEntries(entries, selectedMood, searchQuery);
-    return pinnedOnly ? base.filter((e) => e.pinned) : base;
-  }, [entries, selectedMood, searchQuery, pinnedOnly]);
+    const scoped =
+      entryScope === 'MILESTONES'
+        ? base.filter((e) => Boolean(e.milestoneId))
+        : entryScope === 'DAILY'
+          ? base.filter((e) => !e.milestoneId)
+          : base;
+    return pinnedOnly ? scoped.filter((e) => e.pinned) : scoped;
+  }, [entries, selectedMood, searchQuery, entryScope, pinnedOnly]);
 
   useEffect(() => {
     const pending = pendingSelectMatchRef.current;
@@ -858,6 +906,11 @@ export function JournalView({
       promptAnswer: formPromptA,
       tags: formTags,
       pinned: formPinned,
+      ...(editingEntry?.aimId ? { aimId: editingEntry.aimId } : {}),
+      ...(editingEntry?.milestoneId ? { milestoneId: editingEntry.milestoneId } : {}),
+      ...(editingEntry?.progressPercent !== undefined && editingEntry?.progressPercent !== null
+        ? { progressPercent: editingEntry.progressPercent }
+        : {}),
     };
     try {
       if (editingEntry) {
@@ -966,6 +1019,31 @@ export function JournalView({
       {/* Filters & New Entry */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex items-center p-0.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] mr-1">
+            {(
+              [
+                { id: 'ALL', label: `All (${entries.length})` },
+                { id: 'DAILY', label: `Daily (${entries.length - milestoneEntryCount})` },
+                { id: 'MILESTONES', label: `Milestones (${milestoneEntryCount})` },
+              ] as const
+            ).map((opt) => {
+              const active = entryScope === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setEntryScope(opt.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#4772FA] text-white'
+                      : 'text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
           {ALL_MOODS.map((m) => {
             const active = selectedMood === m;
             return (
@@ -1112,6 +1190,19 @@ export function JournalView({
                     >
                       {entry.title}
                     </p>
+                    {entry.milestoneId && (() => {
+                      const info = entry.aimId
+                        ? milestoneLookup.get(`${entry.aimId}::${entry.milestoneId}`)
+                        : undefined;
+                      return (
+                        <p className="text-[11px] text-[#4772FA] dark:text-[#6C92FF] truncate tabular-nums">
+                          {info ? `${info.aimTitle} · ${info.milestoneTitle}` : 'Milestone Log'}
+                          {typeof entry.progressPercent === 'number'
+                            ? ` · ${entry.progressPercent}%`
+                            : ''}
+                        </p>
+                      );
+                    })()}
                     {snippet && (
                       <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] truncate">
                         {snippet}
@@ -1225,6 +1316,55 @@ export function JournalView({
                 <h2 className="font-display text-2xl font-bold text-[#1A1D24] dark:text-[#F2F4F8] break-words">
                   {activeEntry.title}
                 </h2>
+
+                {activeEntry.milestoneId && (() => {
+                  const info = activeEntry.aimId
+                    ? milestoneLookup.get(`${activeEntry.aimId}::${activeEntry.milestoneId}`)
+                    : undefined;
+                  const canJump = Boolean(
+                    onOpenMilestone && activeEntry.aimId && activeEntry.milestoneId && info,
+                  );
+                  return (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
+                      <span className="font-medium text-[#4772FA] dark:text-[#6C92FF]">
+                        Milestone Log
+                      </span>
+                      {info && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{info.aimTitle}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#1A1D24] dark:text-[#F2F4F8] font-medium">
+                            {info.milestoneTitle}
+                          </span>
+                        </>
+                      )}
+                      {typeof activeEntry.progressPercent === 'number' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono font-semibold text-[#149E73] dark:text-[#34D399]">
+                            {activeEntry.progressPercent}% snapshot
+                          </span>
+                        </>
+                      )}
+                      {canJump && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenMilestone?.(activeEntry.aimId!, activeEntry.milestoneId!)
+                            }
+                            className="inline-flex items-center gap-0.5 text-[#4772FA] dark:text-[#6C92FF] hover:underline font-medium cursor-pointer"
+                          >
+                            <span>Open Milestone</span>
+                            <ArrowUpRight className="w-3 h-3" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
               </header>
 
               {/* Full Reflection Narrative */}

@@ -61,6 +61,7 @@ export interface SubtaskItem {
   dailyReminderRandomStartHour?: number;
   dailyReminderRandomEndHour?: number;
   completedAtMillis?: number | null;
+  targetDateKey?: string | null;
   children?: SubtaskChildItem[];
 }
 
@@ -114,6 +115,7 @@ export interface TaskItem {
   priority: TaskPriority;
   category: string;
   aimId?: string | null;
+  milestoneId?: string | null;
   dueAtMillis?: number | null;
   reminderEnabled: boolean;
   dailyReminderEnabled?: boolean;
@@ -168,6 +170,9 @@ export interface JournalEntryItem {
   promptAnswer: string;
   tags: string[];
   pinned: boolean;
+  aimId?: string | null;
+  milestoneId?: string | null;
+  progressPercent?: number | null;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
   localCreatedAtMillis?: number;
@@ -412,6 +417,7 @@ export const CADENCE_LIMITS = {
   DAILY_LOG_NOTE_MAX: 600,
   AIM_DESC_MAX: 1500,
   AIM_MILESTONES_MAX: 30,
+  MILESTONE_NOTES_MAX: 600,
   AIM_YEARS_MIN: 2,
   AIM_YEARS_MAX: 200,
   JOURNAL_CONTENT_MAX: 5000,

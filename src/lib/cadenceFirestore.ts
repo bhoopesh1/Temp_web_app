@@ -224,11 +224,22 @@ export function cleanMilestones(milestones?: SubtaskItem[]): SubtaskItem[] {
     const id = rawId || `ms_${i + 1}_${Date.now()}`;
     if (seen.has(id)) continue;
     seen.add(id);
-    out.push({
+    const entry: SubtaskItem = {
       id,
       title,
       completed: Boolean(m?.completed),
-    });
+    };
+    const notes = cleanStr(m?.notes ?? '', CADENCE_LIMITS.MILESTONE_NOTES_MAX);
+    if (notes) {
+      entry.notes = notes;
+    }
+    if (m?.targetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(m.targetDateKey)) {
+      entry.targetDateKey = m.targetDateKey;
+    }
+    if (typeof m?.completedAtMillis === 'number' && m.completedAtMillis >= 0) {
+      entry.completedAtMillis = Math.round(m.completedAtMillis);
+    }
+    out.push(entry);
   }
   return out;
 }
@@ -256,6 +267,7 @@ export interface TaskPayloadInput {
   dailyLogs?: DailyTaskLogEntry[];
   subtasks?: SubtaskItem[];
   aimId?: string | null;
+  milestoneId?: string | null;
 }
 
 export async function createCadenceTask(
@@ -289,6 +301,9 @@ export async function createCadenceTask(
   }
   if (input.aimId) {
     payload.aimId = input.aimId.slice(0, 128);
+  }
+  if (input.milestoneId) {
+    payload.milestoneId = input.milestoneId.slice(0, 128);
   }
   if (input.dailyReminderEnabled !== undefined) {
     payload.dailyReminderEnabled = Boolean(input.dailyReminderEnabled);
@@ -411,6 +426,7 @@ export async function updateCadenceTask(
     dailyLogs: cleanDailyLogs(input.dailyLogs),
     subtasks: cleanSubtasks(input.subtasks),
     aimId: input.aimId ? input.aimId.slice(0, 128) : null,
+    milestoneId: input.milestoneId ? input.milestoneId.slice(0, 128) : null,
     updatedAt: serverTimestamp(),
   };
 
@@ -450,6 +466,7 @@ export async function restoreCadenceTask(userId: string, task: TaskItem): Promis
   if (task.dueAtMillis != null) payload.dueAtMillis = task.dueAtMillis;
   if (task.completedAtMillis != null) payload.completedAtMillis = task.completedAtMillis;
   if (task.aimId) payload.aimId = task.aimId.slice(0, 128);
+  if (task.milestoneId) payload.milestoneId = task.milestoneId.slice(0, 128);
   if (task.dailyReminderEnabled !== undefined) {
     payload.dailyReminderEnabled = task.dailyReminderEnabled;
     payload.dailyReminderHour = task.dailyReminderHour ?? 9;
@@ -608,6 +625,9 @@ export interface JournalEntryInput {
   promptAnswer: string;
   tags: string[];
   pinned: boolean;
+  aimId?: string | null;
+  milestoneId?: string | null;
+  progressPercent?: number | null;
 }
 
 export async function createJournalEntry(
@@ -620,22 +640,33 @@ export async function createJournalEntry(
   const entryRef = doc(collection(db, 'users', userId, 'journalEntries'));
   const path = `users/${userId}/journalEntries/${entryRef.id}`;
 
+  const payload: Record<string, unknown> = {
+    userId,
+    dayKey: input.dayKey,
+    title,
+    content: cleanStr(input.content, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
+    mood: input.mood,
+    energyLevel: Math.max(1, Math.min(5, Math.round(input.energyLevel))),
+    gratitude: cleanStr(input.gratitude, CADENCE_LIMITS.GRATITUDE_MAX),
+    promptQuestion: cleanStr(input.promptQuestion, CADENCE_LIMITS.PROMPT_Q_MAX),
+    promptAnswer: cleanStr(input.promptAnswer, CADENCE_LIMITS.PROMPT_A_MAX),
+    tags: cleanTags(input.tags),
+    pinned: Boolean(input.pinned),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.aimId) {
+    payload.aimId = input.aimId.slice(0, 128);
+  }
+  if (input.milestoneId) {
+    payload.milestoneId = input.milestoneId.slice(0, 128);
+  }
+  if (typeof input.progressPercent === 'number' && Number.isFinite(input.progressPercent)) {
+    payload.progressPercent = Math.max(0, Math.min(100, Math.round(input.progressPercent)));
+  }
+
   try {
-    await setDoc(entryRef, {
-      userId,
-      dayKey: input.dayKey,
-      title,
-      content: cleanStr(input.content, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
-      mood: input.mood,
-      energyLevel: Math.max(1, Math.min(5, Math.round(input.energyLevel))),
-      gratitude: cleanStr(input.gratitude, CADENCE_LIMITS.GRATITUDE_MAX),
-      promptQuestion: cleanStr(input.promptQuestion, CADENCE_LIMITS.PROMPT_Q_MAX),
-      promptAnswer: cleanStr(input.promptAnswer, CADENCE_LIMITS.PROMPT_A_MAX),
-      tags: cleanTags(input.tags),
-      pinned: Boolean(input.pinned),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(entryRef, payload);
     return entryRef.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -651,20 +682,33 @@ export async function updateJournalEntry(
   if (!title) return;
 
   const path = `users/${userId}/journalEntries/${entryId}`;
+  const patch: Record<string, unknown> = {
+    dayKey: input.dayKey,
+    title,
+    content: cleanStr(input.content, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
+    mood: input.mood,
+    energyLevel: Math.max(1, Math.min(5, Math.round(input.energyLevel))),
+    gratitude: cleanStr(input.gratitude, CADENCE_LIMITS.GRATITUDE_MAX),
+    promptQuestion: cleanStr(input.promptQuestion, CADENCE_LIMITS.PROMPT_Q_MAX),
+    promptAnswer: cleanStr(input.promptAnswer, CADENCE_LIMITS.PROMPT_A_MAX),
+    tags: cleanTags(input.tags),
+    pinned: Boolean(input.pinned),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.aimId !== undefined) {
+    patch.aimId = input.aimId ? input.aimId.slice(0, 128) : null;
+  }
+  if (input.milestoneId !== undefined) {
+    patch.milestoneId = input.milestoneId ? input.milestoneId.slice(0, 128) : null;
+  }
+  if (input.progressPercent !== undefined) {
+    patch.progressPercent =
+      typeof input.progressPercent === 'number' && Number.isFinite(input.progressPercent)
+        ? Math.max(0, Math.min(100, Math.round(input.progressPercent)))
+        : null;
+  }
   try {
-    await updateDoc(doc(db, 'users', userId, 'journalEntries', entryId), {
-      dayKey: input.dayKey,
-      title,
-      content: cleanStr(input.content, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
-      mood: input.mood,
-      energyLevel: Math.max(1, Math.min(5, Math.round(input.energyLevel))),
-      gratitude: cleanStr(input.gratitude, CADENCE_LIMITS.GRATITUDE_MAX),
-      promptQuestion: cleanStr(input.promptQuestion, CADENCE_LIMITS.PROMPT_Q_MAX),
-      promptAnswer: cleanStr(input.promptAnswer, CADENCE_LIMITS.PROMPT_A_MAX),
-      tags: cleanTags(input.tags),
-      pinned: Boolean(input.pinned),
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'users', userId, 'journalEntries', entryId), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

@@ -21,6 +21,7 @@ import {
 import {
   capitalizeLeadingLetter,
   computeAimProgress,
+  computeMilestoneProgress,
   filterAndSortAims,
   formatAimHorizonLabel,
   formatDurationShort,
@@ -37,6 +38,7 @@ import {
   type AimHorizon,
   type AimItem,
   type AimStatus,
+  type JournalEntryItem,
   type SubtaskItem,
   type TaskItem,
   type TaskPriority,
@@ -48,6 +50,7 @@ interface AimsViewProps {
   aims: AimItem[];
   tasks: TaskItem[];
   blocks: TimeBlockItem[];
+  journalEntries?: JournalEntryItem[];
   onCreateAim: (input: AimPayloadInput) => Promise<void>;
   onUpdateAim: (aimId: string, input: AimPayloadInput) => Promise<void>;
   onSetAimStatus: (aim: AimItem, status: AimStatus) => Promise<void>;
@@ -60,6 +63,7 @@ interface AimsViewProps {
   onCreateTaskForAim: (aim: AimItem) => void;
   onScheduleTaskAsBlock: (task: TaskItem) => void;
   onFilterTasksByAim?: (aim: AimItem) => void;
+  onOpenMilestone?: (aim: AimItem, milestone: SubtaskItem) => void;
 }
 
 const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
@@ -99,6 +103,7 @@ export function AimsView({
   aims,
   tasks,
   blocks,
+  journalEntries = [],
   onCreateAim,
   onUpdateAim,
   onSetAimStatus,
@@ -111,6 +116,7 @@ export function AimsView({
   onCreateTaskForAim,
   onScheduleTaskAsBlock,
   onFilterTasksByAim,
+  onOpenMilestone,
 }: AimsViewProps) {
   const [statusFilter, setStatusFilter] = useState<AimStatus | 'ALL'>('ACTIVE');
   const [viewMode, setViewMode] = useState<'category' | 'list'>('category');
@@ -189,10 +195,10 @@ export function AimsView({
     const map: Record<string, AimProgressMetrics> = {};
     const now = Date.now();
     for (const aim of aims) {
-      map[aim.id] = computeAimProgress(aim, tasks, blocks, now);
+      map[aim.id] = computeAimProgress(aim, tasks, blocks, now, journalEntries);
     }
     return map;
-  }, [aims, tasks, blocks]);
+  }, [aims, tasks, blocks, journalEntries]);
 
   const statusCounts = useMemo(() => {
     let active = 0;
@@ -1023,43 +1029,138 @@ export function AimsView({
               </div>
 
               {(inspectedAim.milestones ?? []).length > 0 ? (
-                <ul className="space-y-1.5 max-h-48 overflow-y-auto">
-                  {(inspectedAim.milestones ?? []).map((ms) => (
-                    <li
-                      key={ms.id}
-                      className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38]"
-                    >
-                      <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={ms.completed}
-                          onChange={() => void onToggleMilestone(inspectedAim, ms.id)}
-                          className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer"
-                        />
-                        <span
-                          className={`break-words ${
-                            ms.completed
-                              ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                              : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                          }`}
-                        >
-                          {ms.title}
-                        </span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => void onDeleteMilestone(inspectedAim, ms.id)}
-                        aria-label={`Remove milestone "${ms.title}"`}
-                        className="text-[#5E6678] hover:text-[#E13B44] p-0.5 cursor-pointer"
+                <ul className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                  {(inspectedAim.milestones ?? []).map((ms) => {
+                    const msProgress = computeMilestoneProgress(
+                      ms,
+                      tasks,
+                      blocks,
+                      journalEntries,
+                    );
+                    const hasDetail =
+                      msProgress.totalTasks > 0 ||
+                      msProgress.logCount > 0 ||
+                      Boolean(ms.notes?.trim()) ||
+                      Boolean(ms.targetDateKey);
+                    return (
+                      <li
+                        key={ms.id}
+                        className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] hover:border-[#4772FA]/50 transition-colors p-2.5 space-y-2"
                       >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </li>
-                  ))}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            <input
+                              type="checkbox"
+                              checked={ms.completed}
+                              onChange={() => void onToggleMilestone(inspectedAim, ms.id)}
+                              aria-label={`Mark milestone "${ms.title}" ${ms.completed ? 'incomplete' : 'complete'}`}
+                              className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              {onOpenMilestone ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenMilestone(inspectedAim, ms)}
+                                  className={`text-left text-xs font-medium break-words hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-colors cursor-pointer ${
+                                    ms.completed
+                                      ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                      : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                  }`}
+                                >
+                                  {ms.title}
+                                </button>
+                              ) : (
+                                <span
+                                  className={`text-xs font-medium break-words ${
+                                    ms.completed
+                                      ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                      : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                  }`}
+                                >
+                                  {ms.title}
+                                </span>
+                              )}
+                              <p className="mt-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                                <span>
+                                  {msProgress.completedTasks}/{msProgress.totalTasks} tasks
+                                </span>
+                                {msProgress.totalSubtasks > 0 && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>
+                                      {msProgress.doneSubtasks}/{msProgress.totalSubtasks} subtasks
+                                    </span>
+                                  </>
+                                )}
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  {msProgress.logCount}{' '}
+                                  {msProgress.logCount === 1 ? 'log' : 'logs'}
+                                </span>
+                                {ms.targetDateKey && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono">{ms.targetDateKey}</span>
+                                  </>
+                                )}
+                                {!hasDetail && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="text-[#4772FA] dark:text-[#6C92FF]">
+                                      Open workspace
+                                    </span>
+                                  </>
+                                )}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {onOpenMilestone && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenMilestone(inspectedAim, ms)}
+                                aria-label={`Open milestone workspace "${ms.title}"`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA] text-[11px] font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap cursor-pointer"
+                              >
+                                <span>Open</span>
+                                <ArrowUpRight className="w-3 h-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteMilestone(inspectedAim, ms.id)}
+                              aria-label={`Remove milestone "${ms.title}"`}
+                              className="text-[#5E6678] hover:text-[#E13B44] p-1 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <div className="flex-1 h-1.5 rounded-full bg-[#E7ECF3] dark:bg-[#272C38] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${
+                                msProgress.progressPercent >= 100
+                                  ? 'bg-[#149E73] dark:bg-[#34D399]'
+                                  : 'bg-[#4772FA] dark:bg-[#6C92FF]'
+                              }`}
+                              style={{ width: `${msProgress.progressPercent}%` }}
+                            />
+                          </div>
+                          <span className="text-[11px] font-mono font-semibold tabular-nums text-[#5E6678] dark:text-[#A2ABB9] w-8 text-right">
+                            {msProgress.progressPercent}%
+                          </span>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               ) : (
                 <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                  Add key milestones to chart the path toward this goal.
+                  Add key milestones to chart the path toward this goal, then open any milestone to
+                  track nested tasks and progress logs.
                 </p>
               )}
 
