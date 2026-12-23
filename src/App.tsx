@@ -3281,7 +3281,7 @@ function CadenceWorkspace() {
       category: task.category,
       aimId,
       milestoneId: keepMilestone,
-      aimOnly: Boolean(task.aimOnly),
+      aimOnly: aimId ? Boolean(task.aimOnly) : false,
       manualActive: Boolean(task.manualActive),
       dueAtMillis: task.dueAtMillis,
       reminderEnabled: task.reminderEnabled,
@@ -3817,9 +3817,11 @@ function CadenceWorkspace() {
                     onCreateTaskForMilestone={handleCreateTaskForMilestone}
                     onLinkTaskToMilestone={handleLinkTaskToMilestone}
                     onToggleTask={handleToggleTask}
+                    onDeleteTask={confirmDeleteTask}
                     onToggleSubtask={handleToggleSubtask}
                     onToggleSubtaskChild={handleToggleSubtaskChild}
                     onAddSubtask={handleAddSubtask}
+                    onDeleteSubtask={confirmDeleteSubtask}
                     onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                     onOpenSubtaskEditor={(task, subtask) =>
                       setEditingSubtaskTarget({ task, subtask })
@@ -3867,6 +3869,7 @@ function CadenceWorkspace() {
                     onCreateTaskForAim={handleCreateTaskForAimInline}
                     onLinkTaskToAim={handleLinkTaskToAim}
                     onToggleTask={handleToggleTask}
+                    onDeleteTask={confirmDeleteTask}
                     onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                     onScheduleTaskBlock={(task) => {
                       setSelectedDayKey(todayKey);
@@ -3906,6 +3909,7 @@ function CadenceWorkspace() {
                     onDeleteMilestone={async (aim, msId) => confirmDeleteAimMilestone(aim, msId)}
                     onDeleteAim={async (aim) => confirmDeleteAim(aim)}
                     onToggleTask={handleToggleTask}
+                    onDeleteTask={confirmDeleteTask}
                     onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                     onCreateTaskForAim={(aim) => {
                       setPrefillCreateAimId(aim.id);

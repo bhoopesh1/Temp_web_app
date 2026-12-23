@@ -80,6 +80,7 @@ interface MilestoneDetailViewProps {
     milestoneId: string | null,
   ) => Promise<void> | void;
   onToggleTask: (task: TaskItem) => void;
+  onDeleteTask?: (task: TaskItem) => void;
   onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void> | void;
   onToggleSubtaskChild: (
     task: TaskItem,
@@ -87,6 +88,7 @@ interface MilestoneDetailViewProps {
     childId: string,
   ) => Promise<void> | void;
   onAddSubtask: (task: TaskItem, title: string) => Promise<void> | void;
+  onDeleteSubtask?: (task: TaskItem, subtaskId: string) => Promise<void>;
   onOpenTaskEditor: (task: TaskItem) => void;
   onOpenSubtaskEditor: (task: TaskItem, subtask: SubtaskItem) => void;
   onScheduleTaskBlock: (task: TaskItem) => void;
@@ -254,9 +256,11 @@ export function MilestoneDetailView({
   onCreateTaskForMilestone,
   onLinkTaskToMilestone,
   onToggleTask,
+  onDeleteTask,
   onToggleSubtask,
   onToggleSubtaskChild,
   onAddSubtask,
+  onDeleteSubtask,
   onOpenTaskEditor,
   onOpenSubtaskEditor,
   onScheduleTaskBlock,
@@ -998,15 +1002,28 @@ export function MilestoneDetailView({
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void onLinkTaskToMilestone(task, task.aimId ?? aim.id, null)}
-                          aria-label={`Unlink "${task.title}" from milestone`}
-                          title="Unlink from milestone"
-                          className="p-1.5 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#E13B44] dark:hover:text-[#FF6B72] transition-colors cursor-pointer"
-                        >
-                          <Unlink className="w-3.5 h-3.5" />
-                        </button>
+                        {!task.aimOnly && (
+                          <button
+                            type="button"
+                            onClick={() => void onLinkTaskToMilestone(task, task.aimId ?? aim.id, null)}
+                            aria-label={`Unlink "${task.title}" from milestone`}
+                            title="Unlink from milestone"
+                            className="p-1.5 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#D97706] dark:hover:text-[#FBBF24] transition-colors cursor-pointer"
+                          >
+                            <Unlink className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {onDeleteTask && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteTask(task)}
+                            aria-label={`Delete "${task.title}"`}
+                            title="Delete task"
+                            className="p-1.5 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#E13B44] dark:hover:text-[#FF6B72] transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -1105,6 +1122,17 @@ export function MilestoneDetailView({
                                       >
                                         <Pencil className="w-3 h-3" />
                                       </button>
+                                      {onDeleteSubtask && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void onDeleteSubtask(task, sub.id)}
+                                          aria-label={`Delete subtask "${sub.title}"`}
+                                          title="Delete subtask"
+                                          className="p-1 text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] cursor-pointer"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      )}
                                     </div>
                                   </div>
 

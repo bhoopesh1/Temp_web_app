@@ -59,6 +59,7 @@ interface AimsViewProps {
   onDeleteMilestone: (aim: AimItem, milestoneId: string) => Promise<void>;
   onDeleteAim: (aim: AimItem) => Promise<void>;
   onToggleTask: (task: TaskItem) => void;
+  onDeleteTask?: (task: TaskItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
   onCreateTaskForAim: (aim: AimItem) => void;
   onScheduleTaskAsBlock: (task: TaskItem) => void;
@@ -113,6 +114,7 @@ export function AimsView({
   onDeleteMilestone,
   onDeleteAim,
   onToggleTask,
+  onDeleteTask,
   onOpenTaskEditor,
   onCreateTaskForAim,
   onScheduleTaskAsBlock,
@@ -1274,16 +1276,29 @@ export function AimsView({
                           {task.title}
                         </button>
                       </div>
-                      {!task.completed && (
-                        <button
-                          type="button"
-                          onClick={() => onScheduleTaskAsBlock(task)}
-                          title="Block time for this task"
-                          className="p-1 rounded text-[#5E6678] hover:text-[#4772FA] cursor-pointer shrink-0"
-                        >
-                          <Clock className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {!task.completed && (
+                          <button
+                            type="button"
+                            onClick={() => onScheduleTaskAsBlock(task)}
+                            title="Block time for this task"
+                            className="p-1 rounded text-[#5E6678] hover:text-[#4772FA] cursor-pointer shrink-0"
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {onDeleteTask && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteTask(task)}
+                            title="Delete task"
+                            aria-label={`Delete "${task.title}"`}
+                            className="p-1 rounded text-[#5E6678] hover:text-[#E13B44] cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </li>
                   ))}
                 </ul>

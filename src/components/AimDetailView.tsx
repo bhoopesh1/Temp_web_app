@@ -73,6 +73,7 @@ interface AimDetailViewProps {
   onCreateTaskForAim: (aim: AimItem, title: string) => Promise<void>;
   onLinkTaskToAim: (task: TaskItem, aimId: string | null) => Promise<void>;
   onToggleTask: (task: TaskItem) => void;
+  onDeleteTask?: (task: TaskItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
   onScheduleTaskBlock: (task: TaskItem) => void;
   onOpenTaskJournal: (task: TaskItem, subtask?: SubtaskItem | null) => void;
@@ -284,6 +285,7 @@ export function AimDetailView({
   onCreateTaskForAim,
   onLinkTaskToAim,
   onToggleTask,
+  onDeleteTask,
   onOpenTaskEditor,
   onScheduleTaskBlock,
   onOpenTaskJournal,
@@ -425,9 +427,19 @@ export function AimDetailView({
     [aim, tasks, blocks, journalEntries],
   );
 
-  const linkedTasks = useMemo(
-    () => tasks.filter((t) => t.aimId === aim.id && !t.milestoneId),
+  const allAimTasks = useMemo(
+    () => tasks.filter((t) => t.aimId === aim.id),
     [tasks, aim.id],
+  );
+
+  const linkedTasks = useMemo(
+    () => allAimTasks.filter((t) => !t.milestoneId),
+    [allAimTasks],
+  );
+
+  const linkedTasksCompleted = useMemo(
+    () => linkedTasks.filter((t) => t.completed).length,
+    [linkedTasks],
   );
 
   const linkableTasks = useMemo(() => {
@@ -475,7 +487,7 @@ export function AimDetailView({
   }, [journalEntries, aim.id]);
 
   const calendarData = useMemo(() => {
-    const aimTaskIds = new Set(linkedTasks.map((t) => t.id));
+    const aimTaskIds = new Set(allAimTasks.map((t) => t.id));
     const logsByDay = new Map<string, number>();
     for (const j of journalEntries) {
       if (j.aimId === aim.id || (j.taskId && aimTaskIds.has(j.taskId))) {
@@ -504,10 +516,10 @@ export function AimDetailView({
       monthAnchorKey: calendarMonthKey,
       selectedDayKey,
     });
-  }, [aim, linkedTasks, journalEntries, blocks, todayKey, calendarMonthKey, selectedDayKey]);
+  }, [aim, allAimTasks, journalEntries, blocks, todayKey, calendarMonthKey, selectedDayKey]);
 
   const selectedDayBlockMinutes = useMemo(() => {
-    const aimTaskIds = new Set(linkedTasks.map((t) => t.id));
+    const aimTaskIds = new Set(allAimTasks.map((t) => t.id));
     let total = 0;
     for (const b of blocks) {
       if (b.dayKey !== selectedDayKey) continue;
@@ -516,7 +528,7 @@ export function AimDetailView({
       }
     }
     return total;
-  }, [blocks, aim.id, linkedTasks, selectedDayKey]);
+  }, [blocks, aim.id, allAimTasks, selectedDayKey]);
 
   const isViewingToday = selectedDayKey === todayKey;
   const selectedDayShort = formatDayChipLabel(selectedDayKey);
@@ -834,7 +846,7 @@ export function AimDetailView({
             ) : (
               <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
                 {milestones.map((ms) => {
-                  const mp = computeMilestoneProgress(ms, linkedTasks, blocks, journalEntries);
+                  const mp = computeMilestoneProgress(ms, allAimTasks, blocks, journalEntries);
                   return (
                     <li
                       key={ms.id}
@@ -949,7 +961,7 @@ export function AimDetailView({
                   Linked Tasks
                 </h2>
                 <span className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
-                  {progress.completedTasks}/{progress.totalTasks}
+                  {linkedTasksCompleted}/{linkedTasks.length}
                 </span>
               </div>
               <button
@@ -1089,18 +1101,33 @@ export function AimDetailView({
                           type="button"
                           onClick={() => onOpenTaskEditor(task)}
                           title="Edit task"
+                          aria-label={`Edit "${task.title}"`}
                           className="p-1 rounded-lg text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
                         >
                           <Pencil className="w-3 h-3" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void onLinkTaskToAim(task, null)}
-                          title="Unlink from aim"
-                          className="p-1 rounded-lg text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
-                        >
-                          <Unlink className="w-3 h-3" />
-                        </button>
+                        {!task.aimOnly && (
+                          <button
+                            type="button"
+                            onClick={() => void onLinkTaskToAim(task, null)}
+                            title="Unlink from aim"
+                            aria-label={`Unlink "${task.title}" from aim`}
+                            className="p-1 rounded-lg text-[#5E6678] hover:text-[#D97706] cursor-pointer"
+                          >
+                            <Unlink className="w-3 h-3" />
+                          </button>
+                        )}
+                        {onDeleteTask && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteTask(task)}
+                            title="Delete task"
+                            aria-label={`Delete "${task.title}"`}
+                            className="p-1 rounded-lg text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
                       </div>
                     </li>
                   );
