@@ -3558,6 +3558,7 @@ function CadenceWorkspace() {
                     setJournalExternalSection('reflections');
                     setActiveTab('journal');
                   }}
+                  onSaveDailyLogNote={handleSaveDailyLogNote}
                 />
               ) : (
                 <>
@@ -3580,6 +3581,9 @@ function CadenceWorkspace() {
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                   onOpenSubtaskEditor={(task, subtask) =>
                     setEditingSubtaskTarget({ task, subtask })
+                  }
+                  onOpenTaskJournal={(task, subtask) =>
+                    handleOpenTaskJournal(task, subtask ?? null, 'dashboard', 'Dashboard')
                   }
                   onOpenActiveOverdueModal={(mode) => setActiveOverdueModalMode(mode)}
                   onNavigate={setActiveTab}
@@ -3921,6 +3925,10 @@ function CadenceWorkspace() {
             onOpenSubtaskEditor={(task, subtask) => {
               setActiveOverdueModalMode(null);
               setEditingSubtaskTarget({ task, subtask });
+            }}
+            onOpenTaskJournal={(task, subtask) => {
+              setActiveOverdueModalMode(null);
+              handleOpenTaskJournal(task, subtask ?? null, activeTab, TAB_TITLES[activeTab].title);
             }}
           />
         </Suspense>

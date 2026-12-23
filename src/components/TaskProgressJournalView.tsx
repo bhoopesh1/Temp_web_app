@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -16,11 +16,14 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildTaskCalendarMonthData,
   buildTaskJournalTimeline,
   capitalizeLeadingLetter,
   computeTaskJournalProgress,
+  formatDayChipLabel,
   formatDueAtMillis,
   formatDurationShort,
+  getDailyLogForDay,
   getSubtaskChildProgress,
   getTaskJournalLogCount,
   getTodayDayKey,
@@ -33,6 +36,7 @@ import {
   resolveSubtaskCategory,
   resolveSubtaskPriority,
 } from '../lib/cadenceLogic';
+import { TaskProgressCalendar } from './TaskProgressCalendar';
 import {
   CADENCE_LIMITS,
   GUIDED_PROMPTS,
@@ -74,6 +78,7 @@ interface TaskProgressJournalViewProps {
   onTogglePinJournal: (entry: JournalEntryItem) => void;
   onDeleteJournalLog: (entry: JournalEntryItem) => void;
   onOpenJournalEntry: (entry: JournalEntryItem) => void;
+  onSaveDailyLogNote?: (task: TaskItem, dayKey: string, note: string) => Promise<void> | void;
 }
 
 const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
@@ -95,19 +100,26 @@ function ProgressTrendChart({
   points,
   livePercent,
   todayKey,
+  selectedDayKey,
 }: {
   points: Array<{ dayKey: string; percent: number; label: string }>;
   livePercent: number;
   todayKey: string;
+  selectedDayKey: string;
 }) {
   const series = useMemo(() => {
     const sorted = [...points].sort((a, b) => a.dayKey.localeCompare(b.dayKey));
-    const hasToday = sorted.some((p) => p.dayKey === todayKey && p.percent === livePercent);
-    if (!hasToday) {
-      sorted.push({ dayKey: todayKey, percent: livePercent, label: 'Current progress' });
+    const hasSelected = sorted.some((p) => p.dayKey === selectedDayKey && p.percent === livePercent);
+    if (!hasSelected) {
+      sorted.push({
+        dayKey: selectedDayKey,
+        percent: livePercent,
+        label: selectedDayKey === todayKey ? 'Current progress' : 'Selected day progress',
+      });
+      sorted.sort((a, b) => a.dayKey.localeCompare(b.dayKey));
     }
     return sorted;
-  }, [points, livePercent, todayKey]);
+  }, [points, livePercent, todayKey, selectedDayKey]);
 
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
@@ -197,27 +209,32 @@ function ProgressTrendChart({
           />
         )}
 
-        {coords.map((c, i) => (
-          <g
-            key={`${c.dayKey}-${i}`}
-            onMouseEnter={() => setHoveredIdx(i)}
-            onMouseLeave={() => setHoveredIdx(null)}
-            className="cursor-pointer"
-          >
-            <circle cx={c.x} cy={c.y} r={10} fill="transparent" />
-            <circle
-              cx={c.x}
-              cy={c.y}
-              r={hoveredIdx === i ? 5 : 3.5}
-              className={
-                i === coords.length - 1
-                  ? 'fill-[#4772FA] dark:fill-[#6C92FF] stroke-white dark:stroke-[#1C2029]'
-                  : 'fill-[#149E73] dark:fill-[#34D399] stroke-white dark:stroke-[#1C2029]'
-              }
-              strokeWidth={1.5}
-            />
-          </g>
-        ))}
+        {coords.map((c, i) => {
+          const isSelectedPoint = c.dayKey === selectedDayKey;
+          return (
+            <g
+              key={`${c.dayKey}-${i}`}
+              onMouseEnter={() => setHoveredIdx(i)}
+              onMouseLeave={() => setHoveredIdx(null)}
+              className="cursor-pointer"
+            >
+              <circle cx={c.x} cy={c.y} r={10} fill="transparent" />
+              <circle
+                cx={c.x}
+                cy={c.y}
+                r={hoveredIdx === i ? 5.5 : isSelectedPoint ? 5 : 3.5}
+                className={
+                  isSelectedPoint
+                    ? 'fill-[#149E73] dark:fill-[#10B981] stroke-white dark:stroke-[#1C2029]'
+                    : i === coords.length - 1
+                      ? 'fill-[#4772FA] dark:fill-[#6C92FF] stroke-white dark:stroke-[#1C2029]'
+                      : 'fill-[#4772FA]/75 dark:fill-[#6C92FF]/75 stroke-white dark:stroke-[#1C2029]'
+                }
+                strokeWidth={isSelectedPoint ? 2 : 1.5}
+              />
+            </g>
+          );
+        })}
 
         {coords.length > 0 && (
           <>
@@ -274,6 +291,7 @@ export function TaskProgressJournalView({
   onTogglePinJournal,
   onDeleteJournalLog,
   onOpenJournalEntry,
+  onSaveDailyLogNote,
 }: TaskProgressJournalViewProps) {
   const todayKey = getTodayDayKey();
   const daily = isGeneralTask(task);
@@ -290,13 +308,88 @@ export function TaskProgressJournalView({
     [linkedAim, task.milestoneId],
   );
 
-  const metrics = useMemo(
-    () => computeTaskJournalProgress(task, subtask, blocks, journalEntries),
-    [task, subtask, blocks, journalEntries],
+  // Active selected day & visible month for the per-task calendar
+  const [selectedDayKey, setSelectedDayKey] = useState(todayKey);
+  const [calendarMonthKey, setCalendarMonthKey] = useState(todayKey);
+  const [timelineScope, setTimelineScope] = useState<'all' | 'day'>('all');
+  const [dailyNoteDraft, setDailyNoteDraft] = useState('');
+  const [savingDailyNote, setSavingDailyNote] = useState(false);
+
+  // Reset selected day & edit state when switching between tasks/subtasks
+  useEffect(() => {
+    setSelectedDayKey(todayKey);
+    setCalendarMonthKey(todayKey);
+    setTimelineScope('all');
+    setEditingEntry(null);
+    setLogDayKey(todayKey);
+  }, [task.id, subtask?.id, todayKey]);
+
+  const activeDailyLog = useMemo(
+    () => (daily ? getDailyLogForDay(task, selectedDayKey) : null),
+    [daily, task, selectedDayKey],
   );
+
+  useEffect(() => {
+    if (daily) {
+      setDailyNoteDraft(activeDailyLog?.note ?? '');
+    } else {
+      setDailyNoteDraft('');
+    }
+  }, [daily, task.id, selectedDayKey, activeDailyLog?.note]);
+
+  const metrics = useMemo(
+    () =>
+      computeTaskJournalProgress(
+        task,
+        subtask,
+        blocks,
+        journalEntries,
+        Date.now(),
+        selectedDayKey,
+      ),
+    [task, subtask, blocks, journalEntries, selectedDayKey],
+  );
+
+  const calendarData = useMemo(
+    () =>
+      buildTaskCalendarMonthData({
+        task,
+        subtask,
+        blocks,
+        journalEntries,
+        monthAnchorKey: calendarMonthKey,
+        selectedDayKey,
+      }),
+    [task, subtask, blocks, journalEntries, calendarMonthKey, selectedDayKey],
+  );
+
+  const selectedDayBlockMinutes = useMemo(() => {
+    let total = 0;
+    for (const b of blocks) {
+      if (b.linkedTaskId !== task.id) continue;
+      if (subtask && b.linkedSubtaskId !== subtask.id) continue;
+      if (b.dayKey !== selectedDayKey) continue;
+      total += Math.max(CADENCE_LIMITS.DURATION_MIN, b.durationMinutes);
+    }
+    return total;
+  }, [blocks, task.id, subtask, selectedDayKey]);
+
   const timeline = useMemo(
     () => buildTaskJournalTimeline(task, subtask, journalEntries),
     [task, subtask, journalEntries],
+  );
+
+  const selectedDayEventsCount = useMemo(
+    () => timeline.filter((ev) => ev.dayKey === selectedDayKey).length,
+    [timeline, selectedDayKey],
+  );
+
+  const visibleTimeline = useMemo(
+    () =>
+      timelineScope === 'day'
+        ? timeline.filter((ev) => ev.dayKey === selectedDayKey)
+        : timeline,
+    [timeline, timelineScope, selectedDayKey],
   );
 
   const trendPoints = useMemo(() => {
@@ -344,17 +437,44 @@ export function TaskProgressJournalView({
     : task.category;
   const displayDueMillis = subtask ? subtask.dueAtMillis : task.dueAtMillis;
   const displayNotes = subtask ? (subtask.notes ?? '') : task.notes;
-  const parentLocked = !subtask && (daily ? hasIncompleteSubtasksForDay(task, todayKey) : hasIncompleteSubtasks(task));
+  const parentLocked =
+    !subtask && (daily ? hasIncompleteSubtasksForDay(task, selectedDayKey) : hasIncompleteSubtasks(task));
   const subtaskLocked =
     Boolean(subtask) &&
     (subtask?.children ?? []).some((ch) =>
-      daily ? !isChildCompletedForDay(task, subtask!.id, ch, todayKey) : !ch.completed,
+      daily ? !isChildCompletedForDay(task, subtask!.id, ch, selectedDayKey) : !ch.completed,
     );
   const toggleDisabled = subtask ? subtaskLocked : parentLocked;
+  const isViewingToday = selectedDayKey === todayKey;
+  const selectedDayShort = formatDayChipLabel(selectedDayKey);
+
+  function handleSelectDay(dayKey: string) {
+    setSelectedDayKey(dayKey);
+    if (dayKey.slice(0, 7) !== calendarMonthKey.slice(0, 7)) {
+      setCalendarMonthKey(`${dayKey.slice(0, 7)}-01`);
+    }
+    if (!editingEntry) {
+      setLogDayKey(dayKey);
+    }
+  }
+
+  function handleJumpToday() {
+    handleSelectDay(todayKey);
+  }
+
+  async function handleSaveDailyNote() {
+    if (!daily || !onSaveDailyLogNote || savingDailyNote) return;
+    setSavingDailyNote(true);
+    try {
+      await onSaveDailyLogNote(task, selectedDayKey, dailyNoteDraft);
+    } finally {
+      setSavingDailyNote(false);
+    }
+  }
 
   function resetComposer() {
     setEditingEntry(null);
-    setLogDayKey(todayKey);
+    setLogDayKey(selectedDayKey);
     setLogTitle('');
     setLogContent('');
     setLogGratitude('');
@@ -520,9 +640,9 @@ export function TaskProgressJournalView({
             disabled={toggleDisabled && !metrics.isCompleted}
             onClick={() => {
               if (subtask) {
-                void onToggleSubtask(task, subtask.id, daily ? todayKey : undefined);
+                void onToggleSubtask(task, subtask.id, daily ? selectedDayKey : undefined);
               } else {
-                onToggleTask(task, daily ? todayKey : undefined);
+                onToggleTask(task, daily ? selectedDayKey : undefined);
               }
             }}
             title={
@@ -544,7 +664,15 @@ export function TaskProgressJournalView({
               <CheckCircle2 className="w-3.5 h-3.5" />
             )}
             <span>
-              {metrics.isCompleted ? (daily ? 'Done Today' : 'Completed') : 'Mark Complete'}
+              {metrics.isCompleted
+                ? daily
+                  ? isViewingToday
+                    ? 'Done Today'
+                    : `Done · ${selectedDayKey.slice(5)}`
+                  : 'Completed'
+                : daily && !isViewingToday
+                  ? `Complete · ${selectedDayKey.slice(5)}`
+                  : 'Mark Complete'}
             </span>
           </button>
         </div>
@@ -640,9 +768,22 @@ export function TaskProgressJournalView({
             </p>
           </div>
           <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-3.5">
-            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">Focus Time</p>
+            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+              {daily && !isViewingToday ? `Focus (${selectedDayKey.slice(5)})` : 'Focus Time'}
+            </p>
             <p className="mt-1 font-display text-xl font-bold font-mono tabular-nums text-[#149E73] dark:text-[#34D399]">
-              {metrics.scheduledMinutes > 0 ? formatDurationShort(metrics.scheduledMinutes) : '0m'}
+              {selectedDayBlockMinutes > 0
+                ? formatDurationShort(selectedDayBlockMinutes)
+                : metrics.scheduledMinutes > 0
+                  ? isViewingToday
+                    ? formatDurationShort(metrics.scheduledMinutes)
+                    : '0m'
+                  : '0m'}
+              {metrics.scheduledMinutes > 0 && selectedDayBlockMinutes !== metrics.scheduledMinutes && (
+                <span className="text-xs font-normal text-[#5E6678] dark:text-[#A2ABB9] ml-1.5">
+                  ({formatDurationShort(metrics.scheduledMinutes)} total)
+                </span>
+              )}
             </p>
           </div>
         </div>
@@ -653,9 +794,20 @@ export function TaskProgressJournalView({
             points={trendPoints}
             livePercent={metrics.progressPercent}
             todayKey={todayKey}
+            selectedDayKey={selectedDayKey}
           />
         </div>
       </section>
+
+      {/* Per-Task Color-Coded Mini Progress Calendar (strictly inside each task) */}
+      <TaskProgressCalendar
+        data={calendarData}
+        selectedDayKey={selectedDayKey}
+        todayKey={todayKey}
+        onSelectDay={handleSelectDay}
+        onChangeMonth={setCalendarMonthKey}
+        onJumpToday={handleJumpToday}
+      />
 
       {/* Mobile Section Toggle */}
       <div className="lg:hidden inline-flex items-center p-1 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029]">
@@ -710,7 +862,7 @@ export function TaskProgressJournalView({
                 <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
                   {childrenList.map((ch, idx) => {
                     const chDone = daily
-                      ? isChildCompletedForDay(task, subtask.id, ch, todayKey)
+                      ? isChildCompletedForDay(task, subtask.id, ch, selectedDayKey)
                       : ch.completed;
                     return (
                       <li key={ch.id} className="py-2.5 flex items-start gap-2.5">
@@ -721,7 +873,7 @@ export function TaskProgressJournalView({
                               task,
                               subtask.id,
                               ch.id,
-                              daily ? todayKey : undefined,
+                              daily ? selectedDayKey : undefined,
                             )
                           }
                           aria-label={`Toggle sub-step "${ch.title}"`}
@@ -778,9 +930,9 @@ export function TaskProgressJournalView({
                 <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
                   {subtasksList.map((sub, idx) => {
                     const subDone = daily
-                      ? isSubtaskCompletedForDay(task, sub, todayKey)
+                      ? isSubtaskCompletedForDay(task, sub, selectedDayKey)
                       : sub.completed;
-                    const cp = getSubtaskChildProgress(sub, task, daily ? todayKey : undefined);
+                    const cp = getSubtaskChildProgress(sub, task, daily ? selectedDayKey : undefined);
                     const subLogs = getTaskJournalLogCount(journalEntries, task.id, sub.id);
                     const sPrio = resolveSubtaskPriority(sub, { priority: effectivePriority });
                     const sCat = resolveSubtaskCategory(sub, { category: task.category });
@@ -792,7 +944,7 @@ export function TaskProgressJournalView({
                             <button
                               type="button"
                               onClick={() =>
-                                void onToggleSubtask(task, sub.id, daily ? todayKey : undefined)
+                                void onToggleSubtask(task, sub.id, daily ? selectedDayKey : undefined)
                               }
                               aria-label={`Toggle subtask "${sub.title}"`}
                               className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
@@ -858,7 +1010,7 @@ export function TaskProgressJournalView({
                           <ul className="pl-6 space-y-1">
                             {chs.map((ch, cIdx) => {
                               const chDone = daily
-                                ? isChildCompletedForDay(task, sub.id, ch, todayKey)
+                                ? isChildCompletedForDay(task, sub.id, ch, selectedDayKey)
                                 : ch.completed;
                               return (
                                 <li key={ch.id} className="flex items-start gap-2">
@@ -869,7 +1021,7 @@ export function TaskProgressJournalView({
                                         task,
                                         sub.id,
                                         ch.id,
-                                        daily ? todayKey : undefined,
+                                        daily ? selectedDayKey : undefined,
                                       )
                                     }
                                     aria-label={`Toggle sub-step "${ch.title}"`}
@@ -927,6 +1079,40 @@ export function TaskProgressJournalView({
               )}
             </div>
           )}
+
+          {daily && onSaveDailyLogNote && (
+            <div className="pt-4 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                  Daily Note · {selectedDayShort}
+                </h3>
+                <span className="text-[11px] font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
+                  {dailyNoteDraft.length}/{CADENCE_LIMITS.DAILY_LOG_NOTE_MAX}
+                </span>
+              </div>
+              <textarea
+                rows={3}
+                value={dailyNoteDraft}
+                maxLength={CADENCE_LIMITS.DAILY_LOG_NOTE_MAX}
+                onChange={(e) => setDailyNoteDraft(e.target.value)}
+                placeholder={`Quick check-in note for ${selectedDayShort}...`}
+                className="w-full text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#149E73] focus:outline-none resize-y"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                  Saved for this date only
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveDailyNote()}
+                  disabled={savingDailyNote || dailyNoteDraft === (activeDailyLog?.note ?? '')}
+                  className="px-3 py-1.5 rounded-xl bg-[#149E73] hover:bg-[#108661] text-white text-xs font-medium disabled:opacity-45 whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  {savingDailyNote ? 'Saving...' : 'Save Note'}
+                </button>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Right Column: Full Default Journal Composer + Timeline */}
@@ -947,7 +1133,7 @@ export function TaskProgressJournalView({
                   <span>{editingEntry ? 'Edit Progress Entry' : 'New Progress Entry'}</span>
                 </h2>
                 <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
-                  Synced with main Journal · Snapshot {editingEntry?.progressPercent ?? metrics.progressPercent}%
+                  Synced with main Journal · {selectedDayShort} · Snapshot {editingEntry?.progressPercent ?? metrics.progressPercent}%
                 </p>
               </div>
               {editingEntry && (
@@ -1144,31 +1330,86 @@ export function TaskProgressJournalView({
 
           {/* Timeline */}
           <div className="bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                Progress Timeline
-              </h2>
-              <span className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
-                {timeline.length} {timeline.length === 1 ? 'event' : 'events'}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="font-display text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                  Progress Timeline
+                </h2>
+                <span className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
+                  {visibleTimeline.length}
+                </span>
+              </div>
+
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38]">
+                <button
+                  type="button"
+                  onClick={() => setTimelineScope('all')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    timelineScope === 'all'
+                      ? 'bg-white dark:bg-[#232732] text-[#1A1D24] dark:text-[#F2F4F8] shadow-xs'
+                      : 'text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
+                  }`}
+                >
+                  All Days ({timeline.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTimelineScope('day')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    timelineScope === 'day'
+                      ? 'bg-[#149E73] text-white'
+                      : 'text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
+                  }`}
+                >
+                  This Day ({selectedDayEventsCount})
+                </button>
+              </div>
             </div>
 
-            {timeline.length === 0 ? (
-              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] py-4">
-                No progress entries recorded yet. Write your first note above and it will appear
-                both here and in your main Journal under Tasks.
-              </p>
+            {visibleTimeline.length === 0 ? (
+              <div className="py-4 space-y-2">
+                <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                  {timelineScope === 'day'
+                    ? `No progress entries recorded on ${selectedDayShort}. Write a log above dated ${selectedDayKey} or switch back to All Days.`
+                    : 'No progress entries recorded yet. Write your first note above and it will appear both here and in your main Journal under Tasks.'}
+                </p>
+                {timelineScope === 'day' && timeline.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setTimelineScope('all')}
+                    className="text-xs font-medium text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
+                  >
+                    Show all {timeline.length} {timeline.length === 1 ? 'entry' : 'entries'}
+                  </button>
+                )}
+              </div>
             ) : (
               <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
-                {timeline.map((ev) => {
+                {visibleTimeline.map((ev) => {
                   const j = ev.journalEntry;
                   const confirmingDelete = j ? confirmDeleteId === j.id : false;
+                  const isSelectedDateEvent = ev.dayKey === selectedDayKey;
                   return (
-                    <li key={ev.id} className="py-4 first:pt-1 last:pb-1 space-y-2">
+                    <li
+                      key={ev.id}
+                      className={`py-4 first:pt-2 last:pb-2 space-y-2 ${
+                        timelineScope === 'all' && isSelectedDateEvent
+                          ? 'bg-[#ECFDF5]/60 dark:bg-[#0D3A2C]/25 -mx-3 px-3 rounded-xl'
+                          : ''
+                      }`}
+                    >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="space-y-1 min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
-                            <span className="font-mono">{ev.dayKey}</span>
+                            <span
+                              className={`font-mono ${
+                                isSelectedDateEvent
+                                  ? 'text-[#149E73] dark:text-[#34D399] font-semibold'
+                                  : ''
+                              }`}
+                            >
+                              {ev.dayKey}
+                            </span>
                             {j && (
                               <>
                                 <span aria-hidden="true">·</span>

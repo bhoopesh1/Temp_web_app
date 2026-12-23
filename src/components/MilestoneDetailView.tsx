@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
+import { useDoubleTapList } from '../lib/useDoubleTap';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -259,6 +260,7 @@ export function MilestoneDetailView({
   onOpenTaskJournal,
 }: MilestoneDetailViewProps) {
   const todayKey = getTodayDayKey();
+  const getDoubleTap = useDoubleTapList();
 
   const [editingMeta, setEditingMeta] = useState(false);
   const [titleDraft, setTitleDraft] = useState(milestone.title);
@@ -770,7 +772,17 @@ export function MilestoneDetailView({
                 const subtasks = task.subtasks ?? [];
 
                 return (
-                  <div key={task.id} className="py-3.5 space-y-2.5">
+                  <div
+                    key={task.id}
+                    {...getDoubleTap(
+                      `mtask_${task.id}`,
+                      onOpenTaskJournal
+                        ? () => onOpenTaskJournal(task, null)
+                        : () => onOpenTaskEditor(task),
+                    )}
+                    title="Double-tap to open Task Progress Journal"
+                    className="py-3.5 space-y-2.5 cursor-pointer"
+                  >
                     <div className="flex items-start justify-between gap-2.5">
                       <div className="flex items-start gap-2.5 min-w-0 flex-1">
                         <button
@@ -910,7 +922,14 @@ export function MilestoneDetailView({
                               return (
                                 <li
                                   key={sub.id}
-                                  className="rounded-lg bg-[#F6F7FB]/80 dark:bg-[#171A22] px-3 py-2 space-y-1.5"
+                                  {...getDoubleTap(
+                                    `msub_${task.id}_${sub.id}`,
+                                    onOpenTaskJournal
+                                      ? () => onOpenTaskJournal(task, sub)
+                                      : () => onOpenSubtaskEditor(task, sub),
+                                  )}
+                                  title="Double-tap to open Subtask Progress Journal"
+                                  className="rounded-lg bg-[#F6F7FB]/80 dark:bg-[#171A22] px-3 py-2 space-y-1.5 cursor-pointer"
                                 >
                                   <div className="flex items-start justify-between gap-2">
                                     <div className="flex items-start gap-2 min-w-0 flex-1">

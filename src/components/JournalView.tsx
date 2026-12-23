@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useDoubleTapList } from '../lib/useDoubleTap';
 import {
   ArrowUpRight,
   BookOpen,
@@ -158,6 +159,7 @@ export function JournalView({
   onCreateDailyTask,
 }: JournalViewProps) {
   const todayKey = getTodayDayKey();
+  const getDoubleTap = useDoubleTapList();
   const [section, setSection] = useState<JournalSection>('reflections');
   const [selectedMood, setSelectedMood] = useState<JournalMood | null>(null);
   const [entryScope, setEntryScope] = useState<'ALL' | 'DAILY' | 'TASKS' | 'MILESTONES'>('ALL');
@@ -505,7 +507,15 @@ export function JournalView({
                         [rowKey]: !prev[rowKey],
                       }))
                     }
-                    onDoubleClick={() => onOpenTaskEditor?.(task)}
+                    {...getDoubleTap(
+                      `jtask_${rowKey}`,
+                      onOpenTaskJournal
+                        ? () => onOpenTaskJournal(task, null)
+                        : onOpenTaskEditor
+                          ? () => onOpenTaskEditor(task)
+                          : undefined,
+                    )}
+                    title="Double-tap to open Task Progress Journal"
                     className="flex items-start justify-between gap-3 cursor-pointer select-none group"
                   >
                     <div className="flex items-start gap-2.5 min-w-0 flex-1">
@@ -678,7 +688,15 @@ export function JournalView({
                                       {subDone && <Check className="w-2.5 h-2.5" />}
                                     </button>
                                     <div
-                                      onDoubleClick={() => onOpenSubtaskEditor?.(task, sub)}
+                                      {...getDoubleTap(
+                                        `jsub_${rowKey}_${sub.id}`,
+                                        onOpenTaskJournal
+                                          ? () => onOpenTaskJournal(task, sub)
+                                          : onOpenSubtaskEditor
+                                            ? () => onOpenSubtaskEditor(task, sub)
+                                            : undefined,
+                                      )}
+                                      title="Double-tap to open Subtask Progress Journal"
                                       className="min-w-0 flex-1 cursor-pointer"
                                     >
                                       <p

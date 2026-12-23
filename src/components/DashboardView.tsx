@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
+import { useDoubleTapList } from '../lib/useDoubleTap';
 import {
   ArrowDown,
   ArrowRight,
@@ -76,6 +77,7 @@ interface DashboardViewProps {
   onDeleteBlock?: (block: TimeBlockItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
   onOpenSubtaskEditor?: (task: TaskItem, subtask: SubtaskItem) => void;
+  onOpenTaskJournal?: (task: TaskItem, subtask?: SubtaskItem | null) => void;
   onOpenActiveOverdueModal: (mode: 'active' | 'overdue') => void;
   onNavigate: (tab: CadenceTab) => void;
   onQuickNewTask: () => void;
@@ -105,11 +107,13 @@ export function DashboardView({
   onDeleteBlock,
   onOpenTaskEditor,
   onOpenSubtaskEditor,
+  onOpenTaskJournal,
   onOpenActiveOverdueModal,
   onNavigate,
   onQuickNewTask,
   onScheduleTaskAsBlock,
 }: DashboardViewProps) {
+  const getDoubleTap = useDoubleTapList();
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
   const [activePopover, setActivePopover] = useState<{
     blockId: string;
@@ -602,7 +606,13 @@ export function DashboardView({
                           [task.id]: !prev[task.id],
                         }))
                       }
-                      onDoubleClick={() => onOpenTaskEditor(task)}
+                      {...getDoubleTap(
+                        `dtask_${task.id}`,
+                        onOpenTaskJournal
+                          ? () => onOpenTaskJournal(task, null)
+                          : () => onOpenTaskEditor(task),
+                      )}
+                      title="Double-tap to open Task Progress Journal"
                       className="py-3.5 space-y-2.5 cursor-pointer select-none"
                     >
                       <div className="flex items-center justify-between gap-4">
@@ -754,8 +764,15 @@ export function DashboardView({
                                 return (
                                   <li
                                     key={sub.id}
-                                    onDoubleClick={() => onOpenSubtaskEditor?.(task, sub)}
-                                    title="Double-tap or click edit for full subtask details"
+                                    {...getDoubleTap(
+                                      `dsub_${task.id}_${sub.id}`,
+                                      onOpenTaskJournal
+                                        ? () => onOpenTaskJournal(task, sub)
+                                        : onOpenSubtaskEditor
+                                          ? () => onOpenSubtaskEditor(task, sub)
+                                          : undefined,
+                                    )}
+                                    title="Double-tap to open Subtask Progress Journal"
                                     className="group/sub flex items-start justify-between gap-2 text-xs px-3 py-2 hover:bg-[#EEF1F7] dark:hover:bg-[#1F242F] first:rounded-t-xl last:rounded-b-xl transition-colors cursor-pointer"
                                   >
                                     <div className="flex items-start gap-2.5 min-w-0 flex-1">

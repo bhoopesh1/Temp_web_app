@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useDoubleTapList } from '../lib/useDoubleTap';
 import {
   AlertTriangle,
   Bell,
@@ -55,6 +56,7 @@ interface ActiveOverdueModalProps {
   onMoveOverdueToActive: (task: TaskItem, newDueAtMillis: number) => Promise<void>;
   onOpenTaskEditor: (task: TaskItem) => void;
   onOpenSubtaskEditor?: (task: TaskItem, subtask: SubtaskItem) => void;
+  onOpenTaskJournal?: (task: TaskItem, subtask?: SubtaskItem | null) => void;
   onDeleteSubtask?: (task: TaskItem, subtaskId: string) => Promise<void>;
   onMoveOverdueSubtaskToActive?: (
     task: TaskItem,
@@ -79,11 +81,13 @@ export function ActiveOverdueModal({
   onMoveOverdueToActive,
   onOpenTaskEditor,
   onOpenSubtaskEditor,
+  onOpenTaskJournal,
   onDeleteSubtask,
   onMoveOverdueSubtaskToActive,
 }: ActiveOverdueModalProps) {
   const nowMillis = Date.now();
   const todayKey = getTodayDayKey();
+  const getDoubleTap = useDoubleTapList();
 
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
   const [rescheduleTaskId, setRescheduleTaskId] = useState<string | null>(null);
@@ -203,7 +207,13 @@ export function ActiveOverdueModal({
             [task.id]: !prev[task.id],
           }))
         }
-        onDoubleClick={() => onOpenTaskEditor(task)}
+        {...getDoubleTap(
+          `aotask_${task.id}`,
+          onOpenTaskJournal
+            ? () => onOpenTaskJournal(task, null)
+            : () => onOpenTaskEditor(task),
+        )}
+        title="Double-tap to open Task Progress Journal"
         className="py-3 px-1 space-y-2.5 cursor-pointer select-none"
       >
         <div className="flex items-start justify-between gap-3">
@@ -406,7 +416,15 @@ export function ActiveOverdueModal({
               return (
                 <li
                   key={sub.id}
-                  onDoubleClick={() => onOpenSubtaskEditor?.(task, sub)}
+                  {...getDoubleTap(
+                    `aosub_${task.id}_${sub.id}`,
+                    onOpenTaskJournal
+                      ? () => onOpenTaskJournal(task, sub)
+                      : onOpenSubtaskEditor
+                        ? () => onOpenSubtaskEditor(task, sub)
+                        : undefined,
+                  )}
+                  title="Double-tap to open Subtask Progress Journal"
                   className="text-xs flex items-start justify-between gap-2 py-2 px-3 first:rounded-t-xl last:rounded-b-xl hover:bg-[#EEF1F7] dark:hover:bg-[#1F2430] transition-colors cursor-pointer"
                 >
                   <div className="flex items-start gap-2 min-w-0 flex-1">
@@ -483,7 +501,15 @@ export function ActiveOverdueModal({
     return (
       <div
         key={entry.key}
-        onDoubleClick={() => onOpenSubtaskEditor?.(entry.parentTask, entry.subtask)}
+        {...getDoubleTap(
+          `aops_${entry.key}`,
+          onOpenTaskJournal
+            ? () => onOpenTaskJournal(entry.parentTask, entry.subtask)
+            : onOpenSubtaskEditor
+              ? () => onOpenSubtaskEditor(entry.parentTask, entry.subtask)
+              : undefined,
+        )}
+        title="Double-tap to open Subtask Progress Journal"
         className="py-3 px-1 space-y-2.5 cursor-pointer select-none"
       >
         <div className="flex items-start justify-between gap-3">

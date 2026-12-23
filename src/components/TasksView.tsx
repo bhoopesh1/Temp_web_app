@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useDoubleTapList } from '../lib/useDoubleTap';
 import {
   ArrowDown,
   ArrowUp,
@@ -147,6 +148,7 @@ export function TasksView({
   onOpenSubtaskEditor,
   onOpenTaskJournal,
 }: TasksViewProps) {
+  const getDoubleTap = useDoubleTapList();
   const [scope, setScope] = useState<TaskFilterScope>('ALL');
   const [selectedPriority, setSelectedPriority] = useState<TaskPriority | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
@@ -611,7 +613,15 @@ export function TasksView({
                   return (
                     <div
                       key={entry.key}
-                      onDoubleClick={() => onOpenSubtaskEditor?.(entry.parentTask, entry.subtask)}
+                      {...getDoubleTap(
+                        `tsub_flat_${entry.key}`,
+                        onOpenTaskJournal
+                          ? () => onOpenTaskJournal(entry.parentTask, entry.subtask)
+                          : onOpenSubtaskEditor
+                            ? () => onOpenSubtaskEditor(entry.parentTask, entry.subtask)
+                            : undefined,
+                      )}
+                      title="Double-tap to open Subtask Progress Journal"
                       className="transition-colors cursor-pointer select-none hover:bg-[#F6F7FB] dark:hover:bg-[#232732]"
                     >
                       <div className="px-5 py-3.5 flex items-start justify-between gap-4">
@@ -892,7 +902,13 @@ export function TasksView({
                   <div
                     key={task.id}
                     onClick={() => handleToggleTaskSubtasks(task)}
-                    onDoubleClick={() => onOpenTaskEditor(task)}
+                    {...getDoubleTap(
+                      `ttask_${task.id}`,
+                      onOpenTaskJournal
+                        ? () => onOpenTaskJournal(task, null)
+                        : () => onOpenTaskEditor(task),
+                    )}
+                    title="Double-tap to open Task Progress Journal"
                     className={`group/row transition-colors duration-150 cursor-pointer select-none ${
                       isInspected
                         ? 'bg-[#F0F3FA] dark:bg-[#20242F]'
@@ -1287,8 +1303,15 @@ export function TasksView({
                               return (
                                 <li
                                   key={sub.id}
-                                  onDoubleClick={() => onOpenSubtaskEditor?.(task, sub)}
-                                  title="Double-tap or click edit for full subtask details & nested sub-tasks"
+                                  {...getDoubleTap(
+                                    `tsub_${task.id}_${sub.id}`,
+                                    onOpenTaskJournal
+                                      ? () => onOpenTaskJournal(task, sub)
+                                      : onOpenSubtaskEditor
+                                        ? () => onOpenSubtaskEditor(task, sub)
+                                        : undefined,
+                                  )}
+                                  title="Double-tap to open Subtask Progress Journal"
                                   className="group/sub text-xs py-2.5 px-3 first:rounded-t-xl last:rounded-b-xl hover:bg-[#EEF1F7]/80 dark:hover:bg-[#1F2430] transition-colors space-y-1.5 cursor-pointer"
                                 >
                                   <div className="flex items-start justify-between gap-2">
@@ -1587,8 +1610,15 @@ export function TasksView({
                     return (
                       <li
                         key={sub.id}
-                        onDoubleClick={() => onOpenSubtaskEditor?.(inspectedTask, sub)}
-                        title="Double-tap or click edit for full subtask details"
+                        {...getDoubleTap(
+                          `tisub_${inspectedTask.id}_${sub.id}`,
+                          onOpenTaskJournal
+                            ? () => onOpenTaskJournal(inspectedTask, sub)
+                            : onOpenSubtaskEditor
+                              ? () => onOpenSubtaskEditor(inspectedTask, sub)
+                              : undefined,
+                        )}
+                        title="Double-tap to open Subtask Progress Journal"
                         className="group/isub flex items-start justify-between gap-2 text-xs px-3 py-2 first:rounded-t-xl last:rounded-b-xl hover:bg-[#EEF1F7] dark:hover:bg-[#1F2430] transition-colors cursor-pointer"
                       >
                         <div className="flex items-start gap-2 min-w-0 flex-1">

@@ -1157,8 +1157,9 @@ export function computeTaskJournalProgress(
   blocks: TimeBlockItem[],
   journalEntries: JournalEntryItem[],
   nowMillis = Date.now(),
+  targetDayKey?: string,
 ): TaskJournalProgressMetrics {
-  const todayKey = formatDayKey(new Date(nowMillis));
+  const todayKey = targetDayKey || formatDayKey(new Date(nowMillis));
   const daily = isGeneralTask(task);
 
   let isCompleted = false;
@@ -3091,4 +3092,282 @@ export function formatWeeklySnapshotMarkdown(snapshot: WeeklyProgressSnapshot): 
 
   return lines.join('\n').trim();
 }
+
+// ==========================================
+// PER-TASK PROGRESS CALENDAR HELPERS
+// ==========================================
+
+export type TaskCalendarColorState = 'overdue' | 'active' | 'upcoming' | 'daily' | 'neutral';
+
+export interface TaskCalendarCell {
+  dayKey: string;
+  dayNumber: number;
+  inCurrentMonth: boolean;
+  isToday: boolean;
+  isSelected: boolean;
+  colorState: TaskCalendarColorState;
+  isCompleted: boolean;
+  isCreationDay: boolean;
+  isDueDay: boolean;
+  logCount: number;
+  hasNote: boolean;
+  blockMinutes: number;
+  accessibilityLabel: string;
+}
+
+export interface TaskCalendarMonthData {
+  monthAnchorKey: string;
+  monthLabel: string;
+  year: number;
+  monthIndex: number;
+  isDaily: boolean;
+  isOverdue: boolean;
+  isCompleted: boolean;
+  creationDayKey: string;
+  dueDayKey: string | null;
+  completedDayKey: string | null;
+  streak: number;
+  monthCompletedCount: number;
+  monthDaysElapsed: number;
+  monthTotalDays: number;
+  monthLoggedDaysCount: number;
+  overdueDaysCount: number;
+  daysUntilDue: number | null;
+  daysSinceCreation: number;
+  cells: TaskCalendarCell[];
+}
+
+export function diffDaysBetweenKeys(fromDayKey: string, toDayKey: string): number {
+  const from = parseDayKey(fromDayKey);
+  const to = parseDayKey(toDayKey);
+  if (!from || !to) return 0;
+  const fromUtc = Date.UTC(from.getFullYear(), from.getMonth(), from.getDate());
+  const toUtc = Date.UTC(to.getFullYear(), to.getMonth(), to.getDate());
+  return Math.round((toUtc - fromUtc) / 86_400_000);
+}
+
+export function getTaskCreationDayKey(
+  task: Pick<TaskItem, 'createdAt' | 'localCreatedAtMillis'>,
+  fallbackDayKey = getTodayDayKey(),
+): string {
+  const millis = task.createdAt?.toDate().getTime() ?? task.localCreatedAtMillis ?? null;
+  if (millis != null && Number.isFinite(millis) && millis > 0) {
+    return formatDayKey(new Date(millis));
+  }
+  return fallbackDayKey;
+}
+
+export function buildTaskCalendarMonthData(params: {
+  task: TaskItem;
+  subtask: SubtaskItem | null;
+  blocks: TimeBlockItem[];
+  journalEntries: JournalEntryItem[];
+  monthAnchorKey: string;
+  selectedDayKey: string;
+  nowMillis?: number;
+}): TaskCalendarMonthData {
+  const { task, subtask, blocks, journalEntries, monthAnchorKey, selectedDayKey } = params;
+  const nowMillis = params.nowMillis ?? Date.now();
+  const todayKey = formatDayKey(new Date(nowMillis));
+  const isDaily = isGeneralTask(task);
+
+  const anchorDate = parseDayKey(monthAnchorKey) ?? parseDayKey(todayKey) ?? new Date(nowMillis);
+  const year = anchorDate.getFullYear();
+  const monthIndex = anchorDate.getMonth();
+  const firstOfMonth = new Date(year, monthIndex, 1);
+  const monthTotalDays = new Date(year, monthIndex + 1, 0).getDate();
+  const monthLabel = firstOfMonth.toLocaleDateString('en-US', {
+    month: 'long',
+    year: 'numeric',
+  });
+
+  // Collect log counts per day for this exact task (or subtask)
+  const logsByDay = new Map<string, number>();
+  for (const j of journalEntries) {
+    if (j.taskId !== task.id) continue;
+    if (subtask) {
+      if (j.subtaskId !== subtask.id) continue;
+    } else if (j.subtaskId) {
+      continue;
+    }
+    logsByDay.set(j.dayKey, (logsByDay.get(j.dayKey) ?? 0) + 1);
+  }
+
+  // Collect time-block minutes per day for this task (or subtask)
+  const blockMinsByDay = new Map<string, number>();
+  for (const b of blocks) {
+    if (b.linkedTaskId !== task.id) continue;
+    if (subtask && b.linkedSubtaskId !== subtask.id) continue;
+    const dur = Math.max(CADENCE_LIMITS.DURATION_MIN, b.durationMinutes);
+    blockMinsByDay.set(b.dayKey, (blockMinsByDay.get(b.dayKey) ?? 0) + dur);
+  }
+
+  // Map daily logs for fast lookup
+  const dailyLogByDay = new Map<string, DailyTaskLogEntry>();
+  for (const lg of task.dailyLogs ?? []) {
+    dailyLogByDay.set(lg.dayKey, lg);
+  }
+
+  const targetDueMillis = subtask ? (subtask.dueAtMillis ?? null) : (task.dueAtMillis ?? null);
+  const targetCompleted = subtask ? Boolean(subtask.completed) : Boolean(task.completed);
+  const targetCompletedMillis = subtask
+    ? (subtask.completedAtMillis ?? null)
+    : (task.completedAtMillis ?? null);
+
+  const creationDayKey = getTaskCreationDayKey(task, todayKey);
+  const dueDayKey = targetDueMillis != null ? formatDayKey(new Date(targetDueMillis)) : null;
+  const completedDayKey =
+    !isDaily && targetCompleted && targetCompletedMillis != null
+      ? formatDayKey(new Date(targetCompletedMillis))
+      : !isDaily && targetCompleted
+        ? dueDayKey ?? todayKey
+        : null;
+
+  const isOverdue = !isDaily && !targetCompleted && targetDueMillis != null && targetDueMillis < nowMillis;
+  const overdueDaysCount =
+    isOverdue && dueDayKey ? Math.max(1, diffDaysBetweenKeys(dueDayKey, todayKey) || 1) : 0;
+  const daysUntilDue =
+    !isDaily && dueDayKey && !targetCompleted ? diffDaysBetweenKeys(todayKey, dueDayKey) : null;
+  const daysSinceCreation = Math.max(1, diffDaysBetweenKeys(creationDayKey, todayKey) + 1);
+
+  const streak = isDaily ? computeGeneralTaskStreak(task, todayKey) : 0;
+
+  // Build 6-week (42 cells) or 5-week (35 cells) Sunday-start grid
+  const startDow = firstOfMonth.getDay(); // 0 = Sun
+  const totalGridCells = startDow + monthTotalDays > 35 ? 42 : 35;
+
+  const overdueRangeStart =
+    isOverdue && dueDayKey
+      ? creationDayKey <= dueDayKey
+        ? creationDayKey
+        : dueDayKey
+      : null;
+
+  let monthCompletedCount = 0;
+  let monthDaysElapsed = 0;
+  let monthLoggedDaysCount = 0;
+
+  const cells: TaskCalendarCell[] = [];
+  for (let i = 0; i < totalGridCells; i++) {
+    const cellDate = new Date(year, monthIndex, 1 - startDow + i);
+    const dayKey = formatDayKey(cellDate);
+    const inCurrentMonth = cellDate.getMonth() === monthIndex;
+    const isToday = dayKey === todayKey;
+    const isSelected = dayKey === selectedDayKey;
+    const dailyLog = dailyLogByDay.get(dayKey);
+    const logCount = logsByDay.get(dayKey) ?? 0;
+    const hasNote = isDaily && Boolean(dailyLog?.note?.trim());
+    const blockMinutes = blockMinsByDay.get(dayKey) ?? 0;
+
+    let isCompleted = false;
+    if (isDaily) {
+      isCompleted = subtask
+        ? isSubtaskCompletedForDay(task, subtask, dayKey)
+        : Boolean(dailyLog?.completed);
+    } else if (targetCompleted && completedDayKey === dayKey) {
+      isCompleted = true;
+    }
+
+    if (inCurrentMonth) {
+      if (isCompleted) monthCompletedCount += 1;
+      if (dayKey <= todayKey) monthDaysElapsed += 1;
+      if (logCount > 0 || hasNote) monthLoggedDaysCount += 1;
+    }
+
+    // Color state strictly honoring user's exact specification:
+    // - Daily task: all days Blue (selected day overrides visually to Green in UI)
+    // - Standard task:
+    //   - Overdue & not completed: creation day through deadline = Red
+    //   - Active task days = Blue
+    //   - Upcoming task days = Yellow
+    let colorState: TaskCalendarColorState = 'neutral';
+    if (isDaily) {
+      colorState = 'daily';
+    } else if (isOverdue && dueDayKey && overdueRangeStart) {
+      if (dayKey >= overdueRangeStart && dayKey <= dueDayKey) {
+        colorState = 'overdue';
+      }
+    } else if (!targetCompleted) {
+      if (dueDayKey) {
+        const rangeStart = creationDayKey <= dueDayKey ? creationDayKey : dueDayKey;
+        if (dayKey > todayKey && dayKey <= dueDayKey) {
+          colorState = 'upcoming';
+        } else if (creationDayKey > todayKey && dayKey >= rangeStart && dayKey <= dueDayKey) {
+          colorState = 'upcoming';
+        } else if (dayKey >= creationDayKey && dayKey <= todayKey) {
+          colorState = 'active';
+        }
+      } else {
+        // Active ongoing standard task without deadline
+        if (dayKey >= creationDayKey && dayKey <= todayKey) {
+          colorState = 'active';
+        } else if (creationDayKey > todayKey && dayKey === creationDayKey) {
+          colorState = 'upcoming';
+        }
+      }
+    } else if (completedDayKey) {
+      const doneStart = creationDayKey <= completedDayKey ? creationDayKey : completedDayKey;
+      if (dayKey >= doneStart && dayKey <= completedDayKey) {
+        colorState = 'active';
+      }
+    }
+
+    const readableDate = cellDate.toLocaleDateString('en-US', {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    const statusParts: string[] = [];
+    if (isSelected) statusParts.push('Selected day');
+    if (isToday) statusParts.push('Today');
+    if (colorState === 'overdue') statusParts.push('Overdue window');
+    else if (colorState === 'upcoming') statusParts.push('Upcoming');
+    else if (colorState === 'active') statusParts.push('Active');
+    else if (colorState === 'daily') statusParts.push('Daily');
+    if (isCompleted) statusParts.push('Completed');
+    if (logCount > 0) statusParts.push(`${logCount} journal ${logCount === 1 ? 'log' : 'logs'}`);
+    if (hasNote) statusParts.push('Has note');
+    if (blockMinutes > 0) statusParts.push(`${formatDurationShort(blockMinutes)} focused`);
+
+    cells.push({
+      dayKey,
+      dayNumber: cellDate.getDate(),
+      inCurrentMonth,
+      isToday,
+      isSelected,
+      colorState,
+      isCompleted,
+      isCreationDay: dayKey === creationDayKey,
+      isDueDay: dueDayKey === dayKey,
+      logCount,
+      hasNote,
+      blockMinutes,
+      accessibilityLabel: `${readableDate}${statusParts.length > 0 ? ` — ${statusParts.join(', ')}` : ''}`,
+    });
+  }
+
+  return {
+    monthAnchorKey: formatDayKey(firstOfMonth),
+    monthLabel,
+    year,
+    monthIndex,
+    isDaily,
+    isOverdue,
+    isCompleted: targetCompleted,
+    creationDayKey,
+    dueDayKey,
+    completedDayKey,
+    streak,
+    monthCompletedCount,
+    monthDaysElapsed,
+    monthTotalDays,
+    monthLoggedDaysCount,
+    overdueDaysCount,
+    daysUntilDue,
+    daysSinceCreation,
+    cells,
+  };
+}
+
 
