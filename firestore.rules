@@ -420,6 +420,8 @@ service cloud.firestore {
                'pinned',
                'aimId',
                'milestoneId',
+               'taskId',
+               'subtaskId',
                'progressPercent',
                'createdAt',
                'updatedAt'
@@ -451,6 +453,8 @@ service cloud.firestore {
              data.pinned is bool &&
              (!('aimId' in data) || data.aimId == null || (data.aimId is string && data.aimId.size() <= 128)) &&
              (!('milestoneId' in data) || data.milestoneId == null || (data.milestoneId is string && data.milestoneId.size() <= 128)) &&
+             (!('taskId' in data) || data.taskId == null || (data.taskId is string && data.taskId.size() <= 128)) &&
+             (!('subtaskId' in data) || data.subtaskId == null || (data.subtaskId is string && data.subtaskId.size() <= 64)) &&
              (!('progressPercent' in data) || data.progressPercent == null || (data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
@@ -488,6 +492,8 @@ service cloud.firestore {
                            'pinned',
                            'aimId',
                            'milestoneId',
+                           'taskId',
+                           'subtaskId',
                            'progressPercent',
                            'updatedAt'
                          ])

@@ -146,6 +146,11 @@ const MilestoneDetailView = lazy(() =>
     default: m.MilestoneDetailView,
   })),
 );
+const TaskProgressJournalView = lazy(() =>
+  import('./components/TaskProgressJournalView').then((m) => ({
+    default: m.TaskProgressJournalView,
+  })),
+);
 const CalendarView = lazy(() =>
   import('./components/CalendarView').then((m) => ({ default: m.CalendarView })),
 );
@@ -352,6 +357,13 @@ function CadenceWorkspace() {
   const [activeMilestoneTarget, setActiveMilestoneTarget] = useState<{
     aimId: string;
     milestoneId: string;
+  } | null>(null);
+  const [activeTaskJournalTarget, setActiveTaskJournalTarget] = useState<{
+    taskId: string;
+    subtaskId: string | null;
+    returnTab: CadenceTab;
+    returnLabel: string;
+    returnMilestone?: { aimId: string; milestoneId: string } | null;
   } | null>(null);
   const [activeOverdueModalMode, setActiveOverdueModalMode] = useState<
     'active' | 'overdue' | null
@@ -1626,6 +1638,54 @@ function CadenceWorkspace() {
     return { aim, milestone };
   }, [activeMilestoneTarget, aims]);
 
+  const resolvedActiveTaskJournal = useMemo(() => {
+    if (!activeTaskJournalTarget) return null;
+    const task = tasks.find((t) => t.id === activeTaskJournalTarget.taskId);
+    if (!task) return null;
+    const subtask = activeTaskJournalTarget.subtaskId
+      ? (task.subtasks ?? []).find((s) => s.id === activeTaskJournalTarget.subtaskId) ?? null
+      : null;
+    return {
+      task,
+      subtask,
+      returnTab: activeTaskJournalTarget.returnTab,
+      returnLabel: activeTaskJournalTarget.returnLabel,
+      returnMilestone: activeTaskJournalTarget.returnMilestone ?? null,
+    };
+  }, [activeTaskJournalTarget, tasks]);
+
+  const handleOpenTaskJournal = useCallback(
+    (
+      task: TaskItem,
+      subtask: SubtaskItem | null | undefined,
+      originTab: CadenceTab,
+      originLabel: string,
+      originMilestone?: { aimId: string; milestoneId: string } | null,
+    ) => {
+      setActiveTaskJournalTarget({
+        taskId: task.id,
+        subtaskId: subtask?.id ?? null,
+        returnTab: originTab,
+        returnLabel: originLabel,
+        returnMilestone: originMilestone ?? null,
+      });
+    },
+    [],
+  );
+
+  const handleOpenTaskJournalById = useCallback(
+    (taskId: string, subtaskId?: string | null) => {
+      setActiveTaskJournalTarget({
+        taskId,
+        subtaskId: subtaskId ?? null,
+        returnTab: 'journal',
+        returnLabel: 'Journal',
+        returnMilestone: null,
+      });
+    },
+    [],
+  );
+
   async function handleQuickSyncFromHeader() {
     if (activeReviewSession) {
       setReviewError(null);
@@ -2612,6 +2672,8 @@ function CadenceWorkspace() {
         pinned: Boolean(input.pinned),
         aimId: input.aimId ?? null,
         milestoneId: input.milestoneId ?? null,
+        taskId: input.taskId ?? null,
+        subtaskId: input.subtaskId ?? null,
         progressPercent:
           typeof input.progressPercent === 'number'
             ? Math.max(0, Math.min(100, Math.round(input.progressPercent)))
@@ -2656,6 +2718,8 @@ function CadenceWorkspace() {
                 aimId: input.aimId !== undefined ? input.aimId : (j.aimId ?? null),
                 milestoneId:
                   input.milestoneId !== undefined ? input.milestoneId : (j.milestoneId ?? null),
+                taskId: input.taskId !== undefined ? input.taskId : (j.taskId ?? null),
+                subtaskId: input.subtaskId !== undefined ? input.subtaskId : (j.subtaskId ?? null),
                 progressPercent:
                   input.progressPercent !== undefined
                     ? typeof input.progressPercent === 'number'
@@ -3306,6 +3370,7 @@ function CadenceWorkspace() {
         <CadenceSidebar
           activeTab={activeTab}
           onSelectTab={(tab) => {
+            setActiveTaskJournalTarget(null);
             if (tab === 'aims') {
               setActiveMilestoneTarget(null);
             }
@@ -3420,6 +3485,82 @@ function CadenceWorkspace() {
                 </div>
               }
             >
+              {resolvedActiveTaskJournal ? (
+                <TaskProgressJournalView
+                  task={resolvedActiveTaskJournal.task}
+                  subtask={resolvedActiveTaskJournal.subtask}
+                  aims={aims}
+                  blocks={blocks}
+                  journalEntries={journalEntries}
+                  backLabel={resolvedActiveTaskJournal.returnLabel}
+                  onBack={() => {
+                    const ret = resolvedActiveTaskJournal;
+                    setActiveTaskJournalTarget(null);
+                    if (ret.returnMilestone) {
+                      setActiveMilestoneTarget(ret.returnMilestone);
+                    }
+                    setActiveTab(ret.returnTab);
+                  }}
+                  onSwitchTarget={(nextTask, nextSubtask) => {
+                    setActiveTaskJournalTarget((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            taskId: nextTask.id,
+                            subtaskId: nextSubtask?.id ?? null,
+                          }
+                        : {
+                            taskId: nextTask.id,
+                            subtaskId: nextSubtask?.id ?? null,
+                            returnTab: activeTab,
+                            returnLabel: TAB_TITLES[activeTab].title,
+                          },
+                    );
+                  }}
+                  onToggleTask={handleToggleTask}
+                  onToggleSubtask={handleToggleSubtask}
+                  onToggleSubtaskChild={handleToggleSubtaskChild}
+                  onAddSubtask={handleAddSubtask}
+                  onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
+                  onOpenSubtaskEditor={(task, subtask) =>
+                    setEditingSubtaskTarget({ task, subtask })
+                  }
+                  onScheduleTaskBlock={(task) => {
+                    setActiveTaskJournalTarget(null);
+                    setSelectedDayKey(todayKey);
+                    setPrefillBlockTask(task);
+                    setActiveTab('blocks');
+                  }}
+                  onScheduleSubtaskBlock={(parentTask, subtask) => {
+                    setActiveTaskJournalTarget(null);
+                    handleScheduleSubtaskAsBlock(parentTask, subtask);
+                  }}
+                  onCreateJournalLog={async (input) => {
+                    await handleCreateJournalEntry(input);
+                    setToast({
+                      message: input.subtaskId
+                        ? 'Saved subtask progress log to Journal'
+                        : 'Saved task progress log to Journal',
+                      actionLabel: 'Open Journal',
+                      onAction: () => {
+                        setActiveTaskJournalTarget(null);
+                        setJournalExternalSection('reflections');
+                        setActiveTab('journal');
+                      },
+                    });
+                  }}
+                  onUpdateJournalLog={handleUpdateJournalEntry}
+                  onTogglePinJournal={handleToggleJournalPin}
+                  onDeleteJournalLog={handleDeleteJournalEntry}
+                  onOpenJournalEntry={(entry) => {
+                    setActiveTaskJournalTarget(null);
+                    setExternalSelectJournalEntryId(entry.id);
+                    setJournalExternalSection('reflections');
+                    setActiveTab('journal');
+                  }}
+                />
+              ) : (
+                <>
               {activeTab === 'dashboard' && (
                 <DashboardView
                   tasks={tasks}
@@ -3487,6 +3628,15 @@ function CadenceWorkspace() {
                       setJournalExternalSection('reflections');
                       setActiveTab('journal');
                     }}
+                    onOpenTaskJournal={(task, subtask) =>
+                      handleOpenTaskJournal(
+                        task,
+                        subtask,
+                        'aims',
+                        resolvedActiveMilestone.milestone.title,
+                        activeMilestoneTarget,
+                      )
+                    }
                   />
                 ) : (
                   <AimsView
@@ -3527,6 +3677,7 @@ function CadenceWorkspace() {
                 <TasksView
                   tasks={tasks}
                   aims={aims}
+                  journalEntries={journalEntries}
                   scheduledBlockTaskIds={scheduledBlockTaskIds}
                   openCreateNonce={openTaskCreateNonce}
                   prefillCreateDueDate={prefillCreateDueDate}
@@ -3556,6 +3707,9 @@ function CadenceWorkspace() {
                     setActiveTab('blocks');
                   }}
                   onScheduleSubtaskAsBlock={handleScheduleSubtaskAsBlock}
+                  onOpenTaskJournal={(task, subtask) =>
+                    handleOpenTaskJournal(task, subtask, 'tasks', 'Tasks')
+                  }
                 />
               )}
 
@@ -3650,6 +3804,10 @@ function CadenceWorkspace() {
                   externalSelectEntryId={externalSelectJournalEntryId}
                   onClearExternalSelectEntryId={handleClearExternalSelectJournalEntryId}
                   onOpenMilestone={handleOpenMilestoneFromJournal}
+                  onOpenTaskJournal={(task, subtask) =>
+                    handleOpenTaskJournal(task, subtask, 'journal', 'Journal')
+                  }
+                  onOpenTaskJournalById={handleOpenTaskJournalById}
                   onCreateEntry={handleCreateJournalEntry}
                   onUpdateEntry={handleUpdateJournalEntry}
                   onTogglePin={handleToggleJournalPin}
@@ -3699,6 +3857,8 @@ function CadenceWorkspace() {
                   onNotifyBanner={(message) => setToast({ message })}
                   onSignOut={handleSignOut}
                 />
+              )}
+                </>
               )}
             </Suspense>
           )}

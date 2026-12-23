@@ -172,6 +172,8 @@ export interface JournalEntryItem {
   pinned: boolean;
   aimId?: string | null;
   milestoneId?: string | null;
+  taskId?: string | null;
+  subtaskId?: string | null;
   progressPercent?: number | null;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;

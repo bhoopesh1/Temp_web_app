@@ -1,0 +1,1306 @@
+import { useMemo, useState, type FormEvent } from 'react';
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  Clock,
+  Lock,
+  Pencil,
+  Pin,
+  Plus,
+  RefreshCw,
+  Trash2,
+  TrendingUp,
+  X,
+} from 'lucide-react';
+import {
+  buildTaskJournalTimeline,
+  capitalizeLeadingLetter,
+  computeTaskJournalProgress,
+  formatDueAtMillis,
+  formatDurationShort,
+  getSubtaskChildProgress,
+  getTaskJournalLogCount,
+  getTodayDayKey,
+  hasIncompleteSubtasks,
+  hasIncompleteSubtasksForDay,
+  isChildCompletedForDay,
+  isGeneralTask,
+  isSubtaskCompletedForDay,
+  resolveEffectiveTaskPriority,
+  resolveSubtaskCategory,
+  resolveSubtaskPriority,
+} from '../lib/cadenceLogic';
+import {
+  CADENCE_LIMITS,
+  GUIDED_PROMPTS,
+  JOURNAL_MOOD_META,
+  type AimItem,
+  type JournalEntryItem,
+  type JournalMood,
+  type SubtaskItem,
+  type TaskItem,
+  type TaskPriority,
+  type TimeBlockItem,
+} from '../types/cadence';
+import type { JournalEntryInput } from '../lib/cadenceFirestore';
+
+interface TaskProgressJournalViewProps {
+  task: TaskItem;
+  subtask: SubtaskItem | null;
+  aims: AimItem[];
+  blocks: TimeBlockItem[];
+  journalEntries: JournalEntryItem[];
+  backLabel: string;
+  onBack: () => void;
+  onSwitchTarget: (task: TaskItem, subtask: SubtaskItem | null) => void;
+  onToggleTask: (task: TaskItem, dayKey?: string) => void;
+  onToggleSubtask: (task: TaskItem, subtaskId: string, dayKey?: string) => Promise<void> | void;
+  onToggleSubtaskChild: (
+    task: TaskItem,
+    subtaskId: string,
+    childId: string,
+    dayKey?: string,
+  ) => Promise<void> | void;
+  onAddSubtask: (task: TaskItem, title: string) => Promise<void> | void;
+  onOpenTaskEditor: (task: TaskItem) => void;
+  onOpenSubtaskEditor: (task: TaskItem, subtask: SubtaskItem) => void;
+  onScheduleTaskBlock: (task: TaskItem) => void;
+  onScheduleSubtaskBlock?: (task: TaskItem, subtask: SubtaskItem) => void;
+  onCreateJournalLog: (input: JournalEntryInput) => Promise<void>;
+  onUpdateJournalLog: (entryId: string, input: JournalEntryInput) => Promise<void>;
+  onTogglePinJournal: (entry: JournalEntryItem) => void;
+  onDeleteJournalLog: (entry: JournalEntryItem) => void;
+  onOpenJournalEntry: (entry: JournalEntryItem) => void;
+}
+
+const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
+  HIGH: 'text-[#E13B44] dark:text-[#FF6B72] font-semibold',
+  MEDIUM: 'text-[#D97706] dark:text-[#FBBF24] font-semibold',
+  LOW: 'text-[#4772FA] dark:text-[#6C92FF] font-semibold',
+};
+
+const ALL_MOODS: JournalMood[] = [
+  'RADIANT',
+  'GOOD',
+  'CALM',
+  'REFLECTIVE',
+  'TIRED',
+  'STRESSED',
+];
+
+function ProgressTrendChart({
+  points,
+  livePercent,
+  todayKey,
+}: {
+  points: Array<{ dayKey: string; percent: number; label: string }>;
+  livePercent: number;
+  todayKey: string;
+}) {
+  const series = useMemo(() => {
+    const sorted = [...points].sort((a, b) => a.dayKey.localeCompare(b.dayKey));
+    const hasToday = sorted.some((p) => p.dayKey === todayKey && p.percent === livePercent);
+    if (!hasToday) {
+      sorted.push({ dayKey: todayKey, percent: livePercent, label: 'Current progress' });
+    }
+    return sorted;
+  }, [points, livePercent, todayKey]);
+
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  const width = 560;
+  const height = 148;
+  const padX = 28;
+  const padY = 20;
+  const innerW = width - padX * 2;
+  const innerH = height - padY * 2;
+
+  const coords = series.map((pt, i) => {
+    const x = series.length === 1 ? padX + innerW / 2 : padX + (i / (series.length - 1)) * innerW;
+    const clamped = Math.max(0, Math.min(100, pt.percent));
+    const y = padY + (1 - clamped / 100) * innerH;
+    return { ...pt, x, y, clamped };
+  });
+
+  const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`).join(' ');
+  const areaPath =
+    coords.length > 1
+      ? `${linePath} L ${coords[coords.length - 1].x} ${padY + innerH} L ${coords[0].x} ${padY + innerH} Z`
+      : '';
+
+  const active = hoveredIdx !== null ? coords[hoveredIdx] : null;
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8] inline-flex items-center gap-1.5">
+          <TrendingUp className="w-3.5 h-3.5 text-[#149E73] dark:text-[#34D399]" />
+          <span>Progress Trajectory</span>
+        </span>
+        {active ? (
+          <span className="text-[11px] font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9] truncate max-w-[300px]">
+            {active.dayKey} · {active.clamped}% · {active.label}
+          </span>
+        ) : (
+          <span className="text-[11px] font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
+            {points.length} {points.length === 1 ? 'snapshot' : 'snapshots'} · live {livePercent}%
+          </span>
+        )}
+      </div>
+
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full h-36 overflow-visible"
+        role="img"
+        aria-label="Task progress trend over time"
+      >
+        {[0, 50, 100].map((tick) => {
+          const y = padY + (1 - tick / 100) * innerH;
+          return (
+            <g key={tick}>
+              <line
+                x1={padX}
+                x2={width - padX}
+                y1={y}
+                y2={y}
+                stroke="currentColor"
+                strokeDasharray="3 4"
+                className="text-[#E7ECF3] dark:text-[#272C38]"
+              />
+              <text
+                x={padX - 6}
+                y={y + 3}
+                textAnchor="end"
+                className="fill-[#5E6678] dark:fill-[#8E97A6] text-[9px] font-mono"
+              >
+                {tick}%
+              </text>
+            </g>
+          );
+        })}
+
+        {areaPath && (
+          <path d={areaPath} className="fill-[#149E73]/10 dark:fill-[#34D399]/10" />
+        )}
+
+        {coords.length > 1 && (
+          <path
+            d={linePath}
+            fill="none"
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="stroke-[#149E73] dark:stroke-[#34D399]"
+          />
+        )}
+
+        {coords.map((c, i) => (
+          <g
+            key={`${c.dayKey}-${i}`}
+            onMouseEnter={() => setHoveredIdx(i)}
+            onMouseLeave={() => setHoveredIdx(null)}
+            className="cursor-pointer"
+          >
+            <circle cx={c.x} cy={c.y} r={10} fill="transparent" />
+            <circle
+              cx={c.x}
+              cy={c.y}
+              r={hoveredIdx === i ? 5 : 3.5}
+              className={
+                i === coords.length - 1
+                  ? 'fill-[#4772FA] dark:fill-[#6C92FF] stroke-white dark:stroke-[#1C2029]'
+                  : 'fill-[#149E73] dark:fill-[#34D399] stroke-white dark:stroke-[#1C2029]'
+              }
+              strokeWidth={1.5}
+            />
+          </g>
+        ))}
+
+        {coords.length > 0 && (
+          <>
+            <text
+              x={coords[0].x}
+              y={height - 2}
+              textAnchor={coords.length === 1 ? 'middle' : 'start'}
+              className="fill-[#5E6678] dark:fill-[#8E97A6] text-[9px] font-mono"
+            >
+              {coords[0].dayKey.slice(5)}
+            </text>
+            {coords.length > 1 && (
+              <text
+                x={coords[coords.length - 1].x}
+                y={height - 2}
+                textAnchor="end"
+                className="fill-[#5E6678] dark:fill-[#8E97A6] text-[9px] font-mono"
+              >
+                {coords[coords.length - 1].dayKey.slice(5)}
+              </text>
+            )}
+          </>
+        )}
+      </svg>
+
+      {points.length === 0 && (
+        <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+          Save your first progress journal entry below to start plotting snapshots over time.
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function TaskProgressJournalView({
+  task,
+  subtask,
+  aims,
+  blocks,
+  journalEntries,
+  backLabel,
+  onBack,
+  onSwitchTarget,
+  onToggleTask,
+  onToggleSubtask,
+  onToggleSubtaskChild,
+  onAddSubtask,
+  onOpenTaskEditor,
+  onOpenSubtaskEditor,
+  onScheduleTaskBlock,
+  onScheduleSubtaskBlock,
+  onCreateJournalLog,
+  onUpdateJournalLog,
+  onTogglePinJournal,
+  onDeleteJournalLog,
+  onOpenJournalEntry,
+}: TaskProgressJournalViewProps) {
+  const todayKey = getTodayDayKey();
+  const daily = isGeneralTask(task);
+  const effectivePriority = resolveEffectiveTaskPriority(task);
+  const linkedAim = useMemo(
+    () => (task.aimId ? aims.find((a) => a.id === task.aimId) ?? null : null),
+    [aims, task.aimId],
+  );
+  const linkedMilestone = useMemo(
+    () =>
+      linkedAim && task.milestoneId
+        ? (linkedAim.milestones ?? []).find((m) => m.id === task.milestoneId) ?? null
+        : null,
+    [linkedAim, task.milestoneId],
+  );
+
+  const metrics = useMemo(
+    () => computeTaskJournalProgress(task, subtask, blocks, journalEntries),
+    [task, subtask, blocks, journalEntries],
+  );
+  const timeline = useMemo(
+    () => buildTaskJournalTimeline(task, subtask, journalEntries),
+    [task, subtask, journalEntries],
+  );
+
+  const trendPoints = useMemo(() => {
+    const pts: Array<{ dayKey: string; percent: number; label: string }> = [];
+    for (const j of journalEntries) {
+      if (j.taskId !== task.id) continue;
+      if (subtask) {
+        if (j.subtaskId !== subtask.id) continue;
+      } else if (j.subtaskId) {
+        continue;
+      }
+      if (typeof j.progressPercent === 'number') {
+        pts.push({ dayKey: j.dayKey, percent: j.progressPercent, label: j.title });
+      }
+    }
+    return pts;
+  }, [journalEntries, task.id, subtask]);
+
+  const [mobileSection, setMobileSection] = useState<'steps' | 'journal'>('journal');
+  const [newSubtaskDraft, setNewSubtaskDraft] = useState('');
+  const [addingSubtask, setAddingSubtask] = useState(false);
+
+  // Full Journal composer state (create or edit)
+  const [editingEntry, setEditingEntry] = useState<JournalEntryItem | null>(null);
+  const [logDayKey, setLogDayKey] = useState(todayKey);
+  const [logTitle, setLogTitle] = useState('');
+  const [logContent, setLogContent] = useState('');
+  const [logGratitude, setLogGratitude] = useState('');
+  const [logPromptQ, setLogPromptQ] = useState<string>(GUIDED_PROMPTS[0]);
+  const [logPromptA, setLogPromptA] = useState('');
+  const [logMood, setLogMood] = useState<JournalMood>('GOOD');
+  const [logEnergy, setLogEnergy] = useState(4);
+  const [logTags, setLogTags] = useState<string[]>([]);
+  const [tagDraft, setTagDraft] = useState('');
+  const [logPinned, setLogPinned] = useState(false);
+  const [savingLog, setSavingLog] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const displayTitle = subtask ? subtask.title : task.title;
+  const displayPriority = subtask
+    ? resolveSubtaskPriority(subtask, { priority: effectivePriority })
+    : effectivePriority;
+  const displayCategory = subtask
+    ? resolveSubtaskCategory(subtask, { category: task.category })
+    : task.category;
+  const displayDueMillis = subtask ? subtask.dueAtMillis : task.dueAtMillis;
+  const displayNotes = subtask ? (subtask.notes ?? '') : task.notes;
+  const parentLocked = !subtask && (daily ? hasIncompleteSubtasksForDay(task, todayKey) : hasIncompleteSubtasks(task));
+  const subtaskLocked =
+    Boolean(subtask) &&
+    (subtask?.children ?? []).some((ch) =>
+      daily ? !isChildCompletedForDay(task, subtask!.id, ch, todayKey) : !ch.completed,
+    );
+  const toggleDisabled = subtask ? subtaskLocked : parentLocked;
+
+  function resetComposer() {
+    setEditingEntry(null);
+    setLogDayKey(todayKey);
+    setLogTitle('');
+    setLogContent('');
+    setLogGratitude('');
+    setLogPromptQ(GUIDED_PROMPTS[0]);
+    setLogPromptA('');
+    setLogMood('GOOD');
+    setLogEnergy(4);
+    setLogTags([]);
+    setTagDraft('');
+    setLogPinned(false);
+  }
+
+  function startEditingLog(entry: JournalEntryItem) {
+    setEditingEntry(entry);
+    setLogDayKey(entry.dayKey);
+    setLogTitle(entry.title);
+    setLogContent(entry.content);
+    setLogGratitude(entry.gratitude);
+    setLogPromptQ(entry.promptQuestion || GUIDED_PROMPTS[0]);
+    setLogPromptA(entry.promptAnswer);
+    setLogMood(entry.mood);
+    setLogEnergy(entry.energyLevel);
+    setLogTags(entry.tags ?? []);
+    setTagDraft('');
+    setLogPinned(entry.pinned);
+    setMobileSection('journal');
+  }
+
+  function handleCyclePrompt() {
+    const idx = GUIDED_PROMPTS.indexOf(logPromptQ as (typeof GUIDED_PROMPTS)[number]);
+    setLogPromptQ(GUIDED_PROMPTS[(idx + 1) % GUIDED_PROMPTS.length]);
+  }
+
+  function handleAddTag() {
+    const clean = tagDraft.trim().toLowerCase().replace(/^#+/, '').slice(0, CADENCE_LIMITS.TAG_LEN_MAX);
+    if (!clean) return;
+    if (logTags.length >= CADENCE_LIMITS.TAGS_MAX || logTags.includes(clean)) {
+      setTagDraft('');
+      return;
+    }
+    setLogTags((prev) => [...prev, clean]);
+    setTagDraft('');
+  }
+
+  async function handleSubmitLog(e: FormEvent) {
+    e.preventDefault();
+    const cleanTitle = logTitle.trim().slice(0, CADENCE_LIMITS.TITLE_MAX);
+    if (!cleanTitle || savingLog) return;
+    setSavingLog(true);
+    try {
+      const payload: JournalEntryInput = {
+        dayKey: logDayKey || todayKey,
+        title: cleanTitle,
+        content: logContent.trim().slice(0, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
+        mood: logMood,
+        energyLevel: logEnergy,
+        gratitude: logGratitude.trim().slice(0, CADENCE_LIMITS.GRATITUDE_MAX),
+        promptQuestion: logPromptQ.trim().slice(0, CADENCE_LIMITS.PROMPT_Q_MAX),
+        promptAnswer: logPromptA.trim().slice(0, CADENCE_LIMITS.PROMPT_A_MAX),
+        tags: logTags,
+        pinned: logPinned,
+        aimId: editingEntry ? (editingEntry.aimId ?? task.aimId ?? null) : (task.aimId ?? null),
+        milestoneId: editingEntry
+          ? (editingEntry.milestoneId ?? task.milestoneId ?? null)
+          : (task.milestoneId ?? null),
+        taskId: task.id,
+        subtaskId: subtask ? subtask.id : null,
+        progressPercent: editingEntry
+          ? (editingEntry.progressPercent ?? metrics.progressPercent)
+          : metrics.progressPercent,
+      };
+      if (editingEntry) {
+        await onUpdateJournalLog(editingEntry.id, payload);
+      } else {
+        await onCreateJournalLog(payload);
+      }
+      resetComposer();
+    } finally {
+      setSavingLog(false);
+    }
+  }
+
+  async function handleAddSubtaskSubmit(e: FormEvent) {
+    e.preventDefault();
+    const clean = newSubtaskDraft.trim().slice(0, CADENCE_LIMITS.SUBTASK_TITLE_MAX);
+    if (!clean || addingSubtask) return;
+    setAddingSubtask(true);
+    try {
+      await onAddSubtask(task, clean);
+      setNewSubtaskDraft('');
+    } finally {
+      setAddingSubtask(false);
+    }
+  }
+
+  const subtasksList = task.subtasks ?? [];
+  const childrenList = subtask?.children ?? [];
+
+  return (
+    <div className="max-w-6xl mx-auto space-y-6 cadence-fade-in">
+      {/* Top Breadcrumb + Primary Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9] min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#1A1D24] dark:text-[#F2F4F8] hover:border-[#4772FA] font-medium whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to {backLabel}</span>
+          </button>
+          <span aria-hidden="true">/</span>
+          {subtask ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onSwitchTarget(task, null)}
+                className="truncate max-w-[180px] hover:text-[#4772FA] dark:hover:text-[#6C92FF] cursor-pointer"
+              >
+                {task.title}
+              </button>
+              <span aria-hidden="true">/</span>
+              <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate max-w-[220px]">
+                {subtask.title}
+              </span>
+            </>
+          ) : (
+            <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate max-w-[260px]">
+              {task.title}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (subtask) {
+                onScheduleSubtaskBlock
+                  ? onScheduleSubtaskBlock(task, subtask)
+                  : onScheduleTaskBlock(task);
+              } else {
+                onScheduleTaskBlock(task);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:border-[#4772FA] whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>Block Time</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              subtask ? onOpenSubtaskEditor(task, subtask) : onOpenTaskEditor(task)
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:border-[#4772FA] whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            <span>Edit</span>
+          </button>
+          <button
+            type="button"
+            disabled={toggleDisabled && !metrics.isCompleted}
+            onClick={() => {
+              if (subtask) {
+                void onToggleSubtask(task, subtask.id, daily ? todayKey : undefined);
+              } else {
+                onToggleTask(task, daily ? todayKey : undefined);
+              }
+            }}
+            title={
+              toggleDisabled && !metrics.isCompleted
+                ? 'Complete all nested steps first'
+                : metrics.isCompleted
+                  ? 'Reopen item'
+                  : 'Mark complete'
+            }
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+              metrics.isCompleted
+                ? 'bg-[#DDF5EC] dark:bg-[#0D4D3A] text-[#0A4D38] dark:text-[#C4FAEA]'
+                : 'bg-[#4772FA] text-white hover:bg-[#3A63E6]'
+            }`}
+          >
+            {toggleDisabled && !metrics.isCompleted ? (
+              <Lock className="w-3.5 h-3.5" />
+            ) : (
+              <CheckCircle2 className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {metrics.isCompleted ? (daily ? 'Done Today' : 'Completed') : 'Mark Complete'}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Hero Header Card + Progress Rollup */}
+      <section className="bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-6 space-y-5">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
+            <span>{subtask ? 'Subtask Progress Journal' : daily ? 'Daily Task Progress Journal' : 'Task Progress Journal'}</span>
+            <span aria-hidden="true">·</span>
+            <span className={PRIORITY_TEXT_CLASS[displayPriority]}>{displayPriority}</span>
+            <span aria-hidden="true">·</span>
+            <span>{displayCategory}</span>
+            {displayDueMillis != null && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono">{formatDueAtMillis(displayDueMillis)}</span>
+              </>
+            )}
+            {linkedAim && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{linkedAim.title}</span>
+              </>
+            )}
+            {linkedMilestone && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{linkedMilestone.title}</span>
+              </>
+            )}
+          </div>
+
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#1A1D24] dark:text-[#F2F4F8] break-words">
+            {displayTitle}
+          </h1>
+
+          {displayNotes && (
+            <p className="text-sm text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed whitespace-pre-wrap break-words max-w-3xl">
+              {displayNotes}
+            </p>
+          )}
+        </div>
+
+        {/* Rollup Bar */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+              {subtask ? 'Subtask Progress' : 'Task Progress'}
+            </span>
+            <span className="font-mono font-semibold tabular-nums text-[#149E73] dark:text-[#34D399]">
+              {metrics.progressPercent}%
+            </span>
+          </div>
+          <div className="w-full h-2.5 rounded-full bg-[#EDF0F7] dark:bg-[#181B22] overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-300 ${
+                metrics.progressPercent >= 100
+                  ? 'bg-[#149E73] dark:bg-[#34D399]'
+                  : 'bg-[#4772FA] dark:bg-[#6C92FF]'
+              }`}
+              style={{ width: `${metrics.progressPercent}%` }}
+            />
+          </div>
+        </div>
+
+        {/* 4-Card Metrics Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+          <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-3.5">
+            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">Current Progress</p>
+            <p className="mt-1 font-display text-xl font-bold font-mono tabular-nums text-[#1A1D24] dark:text-[#F2F4F8]">
+              {metrics.progressPercent}%
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-3.5">
+            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+              {subtask ? 'Sub-steps Done' : 'Subtasks Done'}
+            </p>
+            <p className="mt-1 font-display text-xl font-bold font-mono tabular-nums text-[#1A1D24] dark:text-[#F2F4F8]">
+              {metrics.doneSteps}/{metrics.totalSteps}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-3.5">
+            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">Journal Logs</p>
+            <p className="mt-1 font-display text-xl font-bold font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
+              {metrics.logCount}
+              {metrics.childLogCount > 0 && (
+                <span className="text-xs font-normal text-[#5E6678] dark:text-[#A2ABB9] ml-1.5">
+                  (+{metrics.childLogCount} subtask)
+                </span>
+              )}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-3.5">
+            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">Focus Time</p>
+            <p className="mt-1 font-display text-xl font-bold font-mono tabular-nums text-[#149E73] dark:text-[#34D399]">
+              {metrics.scheduledMinutes > 0 ? formatDurationShort(metrics.scheduledMinutes) : '0m'}
+            </p>
+          </div>
+        </div>
+
+        {/* Trend Chart */}
+        <div className="pt-3 border-t border-[#E7ECF3] dark:border-[#272C38]">
+          <ProgressTrendChart
+            points={trendPoints}
+            livePercent={metrics.progressPercent}
+            todayKey={todayKey}
+          />
+        </div>
+      </section>
+
+      {/* Mobile Section Toggle */}
+      <div className="lg:hidden inline-flex items-center p-1 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029]">
+        <button
+          type="button"
+          onClick={() => setMobileSection('steps')}
+          className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+            mobileSection === 'steps'
+              ? 'bg-[#4772FA] text-white'
+              : 'text-[#5E6678] dark:text-[#A2ABB9]'
+          }`}
+        >
+          {subtask ? `Sub-steps (${childrenList.length})` : `Subtasks (${subtasksList.length})`}
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileSection('journal')}
+          className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+            mobileSection === 'journal'
+              ? 'bg-[#4772FA] text-white'
+              : 'text-[#5E6678] dark:text-[#A2ABB9]'
+          }`}
+        >
+          Journal &amp; Timeline ({timeline.length})
+        </button>
+      </div>
+
+      {/* Main 2-Column Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Column: Steps Checklist */}
+        <section
+          className={`lg:col-span-5 bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-5 space-y-4 ${
+            mobileSection === 'steps' ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+              {subtask ? 'Nested Sub-steps' : 'Subtasks & Steps'}
+            </h2>
+            <span className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
+              {metrics.doneSteps}/{metrics.totalSteps}
+            </span>
+          </div>
+
+          {subtask ? (
+            <div className="space-y-3">
+              {childrenList.length === 0 ? (
+                <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed">
+                  No nested sub-steps yet. Click Edit to break this subtask into smaller steps.
+                </p>
+              ) : (
+                <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
+                  {childrenList.map((ch, idx) => {
+                    const chDone = daily
+                      ? isChildCompletedForDay(task, subtask.id, ch, todayKey)
+                      : ch.completed;
+                    return (
+                      <li key={ch.id} className="py-2.5 flex items-start gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void onToggleSubtaskChild(
+                              task,
+                              subtask.id,
+                              ch.id,
+                              daily ? todayKey : undefined,
+                            )
+                          }
+                          aria-label={`Toggle sub-step "${ch.title}"`}
+                          className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                            chDone
+                              ? 'bg-[#149E73] border-[#149E73] text-white'
+                              : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                          }`}
+                        >
+                          {chDone && <Check className="w-2.5 h-2.5" />}
+                        </button>
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className={`text-xs break-words ${
+                              chDone
+                                ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
+                                : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                            }`}
+                          >
+                            <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
+                              #{idx + 1}
+                            </span>
+                            {ch.title}
+                          </p>
+                          {ch.notes && (
+                            <p className="mt-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] break-words">
+                              {ch.notes}
+                            </p>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onSwitchTarget(task, null)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:border-[#4772FA] transition-colors cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-[#4772FA] dark:text-[#6C92FF]" />
+                <span>Open Parent Task Journal</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {subtasksList.length === 0 ? (
+                <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed">
+                  Add subtasks below to track step-by-step progress automatically in the rollup bar
+                  and trend chart.
+                </p>
+              ) : (
+                <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
+                  {subtasksList.map((sub, idx) => {
+                    const subDone = daily
+                      ? isSubtaskCompletedForDay(task, sub, todayKey)
+                      : sub.completed;
+                    const cp = getSubtaskChildProgress(sub, task, daily ? todayKey : undefined);
+                    const subLogs = getTaskJournalLogCount(journalEntries, task.id, sub.id);
+                    const sPrio = resolveSubtaskPriority(sub, { priority: effectivePriority });
+                    const sCat = resolveSubtaskCategory(sub, { category: task.category });
+                    const chs = sub.children ?? [];
+                    return (
+                      <li key={sub.id} className="py-3 first:pt-0 space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onToggleSubtask(task, sub.id, daily ? todayKey : undefined)
+                              }
+                              aria-label={`Toggle subtask "${sub.title}"`}
+                              className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                subDone
+                                  ? 'bg-[#149E73] border-[#149E73] text-white'
+                                  : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                              }`}
+                            >
+                              {subDone && <Check className="w-2.5 h-2.5" />}
+                            </button>
+                            <div className="min-w-0 flex-1">
+                              <p
+                                className={`text-xs font-medium break-words ${
+                                  subDone
+                                    ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
+                                    : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                }`}
+                              >
+                                <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
+                                  #{idx + 1}
+                                </span>
+                                {sub.title}
+                              </p>
+                              <p className="mt-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] flex flex-wrap items-center gap-1 tabular-nums">
+                                <span className={PRIORITY_TEXT_CLASS[sPrio]}>{sPrio}</span>
+                                <span aria-hidden="true">·</span>
+                                <span>{sCat}</span>
+                                {cp.total > 0 && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono text-[#4772FA] dark:text-[#6C92FF]">
+                                      {cp.done}/{cp.total} steps
+                                    </span>
+                                  </>
+                                )}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onSwitchTarget(task, sub)}
+                              title="Open Subtask Progress Journal"
+                              aria-label={`Open progress journal for subtask "${sub.title}"`}
+                              className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] transition-colors cursor-pointer"
+                            >
+                              <BookOpen className="w-3.5 h-3.5" />
+                              {subLogs > 0 && <span className="font-mono tabular-nums">{subLogs}</span>}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenSubtaskEditor(task, sub)}
+                              aria-label={`Edit subtask "${sub.title}"`}
+                              className="p-1 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {chs.length > 0 && (
+                          <ul className="pl-6 space-y-1">
+                            {chs.map((ch, cIdx) => {
+                              const chDone = daily
+                                ? isChildCompletedForDay(task, sub.id, ch, todayKey)
+                                : ch.completed;
+                              return (
+                                <li key={ch.id} className="flex items-start gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void onToggleSubtaskChild(
+                                        task,
+                                        sub.id,
+                                        ch.id,
+                                        daily ? todayKey : undefined,
+                                      )
+                                    }
+                                    aria-label={`Toggle sub-step "${ch.title}"`}
+                                    className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                      chDone
+                                        ? 'bg-[#149E73] border-[#149E73] text-white'
+                                        : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                                    }`}
+                                  >
+                                    {chDone && <Check className="w-2.5 h-2.5" />}
+                                  </button>
+                                  <span
+                                    className={`text-[11px] break-words ${
+                                      chDone
+                                        ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
+                                        : 'text-[#1A1D24] dark:text-[#E5E9F0]'
+                                    }`}
+                                  >
+                                    <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
+                                      #{idx + 1}.{cIdx + 1}
+                                    </span>
+                                    {ch.title}
+                                  </span>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+
+              {subtasksList.length < CADENCE_LIMITS.SUBTASKS_MAX && (
+                <form onSubmit={(e) => void handleAddSubtaskSubmit(e)} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    autoCapitalize="sentences"
+                    value={newSubtaskDraft}
+                    maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
+                    onChange={(e) => setNewSubtaskDraft(capitalizeLeadingLetter(e.target.value))}
+                    placeholder="Add subtask..."
+                    className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newSubtaskDraft.trim() || addingSubtask}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-medium disabled:opacity-45 whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Right Column: Full Default Journal Composer + Timeline */}
+        <section
+          className={`lg:col-span-7 space-y-5 ${
+            mobileSection === 'journal' ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          {/* Full Journal Entry Composer */}
+          <form
+            onSubmit={(e) => void handleSubmitLog(e)}
+            className="bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <h2 className="font-display text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8] inline-flex items-center gap-1.5">
+                  <BookOpen className="w-4 h-4 text-[#4772FA] dark:text-[#6C92FF]" />
+                  <span>{editingEntry ? 'Edit Progress Entry' : 'New Progress Entry'}</span>
+                </h2>
+                <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
+                  Synced with main Journal · Snapshot {editingEntry?.progressPercent ?? metrics.progressPercent}%
+                </p>
+              </div>
+              {editingEntry && (
+                <button
+                  type="button"
+                  onClick={resetComposer}
+                  className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] cursor-pointer"
+                >
+                  Cancel edit
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <label className="block sm:col-span-2 space-y-1">
+                <span className="text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                  Headline
+                </span>
+                <input
+                  type="text"
+                  required
+                  autoCapitalize="sentences"
+                  value={logTitle}
+                  maxLength={CADENCE_LIMITS.TITLE_MAX}
+                  onChange={(e) => setLogTitle(capitalizeLeadingLetter(e.target.value))}
+                  placeholder="What progress did you make?"
+                  className="w-full text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                  Date
+                </span>
+                <input
+                  type="date"
+                  value={logDayKey}
+                  onChange={(e) => setLogDayKey(e.target.value)}
+                  className="w-full text-xs font-mono bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                />
+              </label>
+            </div>
+
+            {/* Mood & Energy */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {ALL_MOODS.map((m) => {
+                  const active = logMood === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setLogMood(m)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E326E] text-[#153494] dark:text-[#DDE6FF]'
+                          : 'border-[#D5DCE6] dark:border-[#343A48] text-[#5E6678] dark:text-[#A2ABB9]'
+                      }`}
+                    >
+                      {JOURNAL_MOOD_META[m].label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">Energy</span>
+                {[1, 2, 3, 4, 5].map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => setLogEnergy(lvl)}
+                    aria-label={`Set energy level ${lvl} out of 5`}
+                    className={`w-6 h-6 rounded-lg text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
+                      lvl <= logEnergy
+                        ? 'bg-[#149E73] text-white'
+                        : 'bg-[#EDF0F7] dark:bg-[#181B22] text-[#5E6678] dark:text-[#8E97A6]'
+                    }`}
+                  >
+                    {lvl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Notes / Main Reflection Body */}
+            <label className="block space-y-1">
+              <span className="text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                Notes &amp; Reflection
+              </span>
+              <textarea
+                rows={3}
+                value={logContent}
+                maxLength={CADENCE_LIMITS.JOURNAL_CONTENT_MAX}
+                onChange={(e) => setLogContent(e.target.value)}
+                placeholder="Capture decisions, blockers, breakthroughs, or next steps..."
+                className="w-full text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none resize-y"
+              />
+            </label>
+
+            {/* Gratitude & Highlights */}
+            <label className="block space-y-1">
+              <span className="text-[11px] font-medium text-[#149E73] dark:text-[#34D399]">
+                Gratitude &amp; Highlights
+              </span>
+              <textarea
+                rows={2}
+                value={logGratitude}
+                maxLength={CADENCE_LIMITS.GRATITUDE_MAX}
+                onChange={(e) => setLogGratitude(e.target.value)}
+                placeholder="What went well or what are you grateful for?"
+                className="w-full text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none resize-y"
+              />
+            </label>
+
+            {/* Guided Prompt */}
+            <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-3 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                  {logPromptQ}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCyclePrompt}
+                  className="inline-flex items-center gap-1 text-[11px] text-[#4772FA] dark:text-[#6C92FF] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>New prompt</span>
+                </button>
+              </div>
+              <textarea
+                rows={2}
+                value={logPromptA}
+                maxLength={CADENCE_LIMITS.PROMPT_A_MAX}
+                onChange={(e) => setLogPromptA(e.target.value)}
+                placeholder="Optional response to the guided prompt..."
+                className="w-full text-xs bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none resize-y"
+              />
+            </div>
+
+            {/* Tags + Pin + Save */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+                <input
+                  type="text"
+                  value={tagDraft}
+                  maxLength={CADENCE_LIMITS.TAG_LEN_MAX}
+                  onChange={(e) => setTagDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ',') {
+                      e.preventDefault();
+                      handleAddTag();
+                    }
+                  }}
+                  placeholder="Add tag + Enter"
+                  className="w-32 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                />
+                {logTags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setLogTags((prev) => prev.filter((t) => t !== tag))}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#EDF0F7] dark:bg-[#232732] text-[11px] text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
+                  >
+                    <span>#{tag}</span>
+                    <X className="w-3 h-3 text-[#5E6678]" />
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setLogPinned((p) => !p)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-medium cursor-pointer transition-colors ${
+                    logPinned
+                      ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E326E] text-[#153494] dark:text-[#DDE6FF]'
+                      : 'border-[#D5DCE6] dark:border-[#343A48] text-[#5E6678] dark:text-[#A2ABB9]'
+                  }`}
+                >
+                  <Pin className="w-3.5 h-3.5" />
+                  <span>{logPinned ? 'Pinned' : 'Pin'}</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={!logTitle.trim() || savingLog}
+                  className="px-4 py-1.5 rounded-xl bg-[#4772FA] hover:bg-[#3A63E6] text-white text-xs font-semibold disabled:opacity-45 whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  {savingLog ? 'Saving...' : editingEntry ? 'Update Entry' : 'Save Log'}
+                </button>
+              </div>
+            </div>
+          </form>
+
+          {/* Timeline */}
+          <div className="bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                Progress Timeline
+              </h2>
+              <span className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
+                {timeline.length} {timeline.length === 1 ? 'event' : 'events'}
+              </span>
+            </div>
+
+            {timeline.length === 0 ? (
+              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] py-4">
+                No progress entries recorded yet. Write your first note above and it will appear
+                both here and in your main Journal under Tasks.
+              </p>
+            ) : (
+              <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
+                {timeline.map((ev) => {
+                  const j = ev.journalEntry;
+                  const confirmingDelete = j ? confirmDeleteId === j.id : false;
+                  return (
+                    <li key={ev.id} className="py-4 first:pt-1 last:pb-1 space-y-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
+                            <span className="font-mono">{ev.dayKey}</span>
+                            {j && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className={`font-medium ${JOURNAL_MOOD_META[j.mood].toneClass}`}>
+                                  {JOURNAL_MOOD_META[j.mood].label}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono">Energy {j.energyLevel}/5</span>
+                              </>
+                            )}
+                            {ev.subtaskLabel && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-medium text-[#4772FA] dark:text-[#6C92FF]">
+                                  Subtask: {ev.subtaskLabel}
+                                </span>
+                              </>
+                            )}
+                            {typeof ev.progressPercent === 'number' && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono font-semibold text-[#149E73] dark:text-[#34D399]">
+                                  {ev.progressPercent}% snapshot
+                                </span>
+                              </>
+                            )}
+                          </div>
+
+                          <p className="text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8] break-words">
+                            {ev.title}
+                          </p>
+                        </div>
+
+                        {j && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onTogglePinJournal(j)}
+                              aria-label={j.pinned ? 'Unpin entry' : 'Pin entry'}
+                              className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                                j.pinned
+                                  ? 'text-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E326E] dark:text-[#DCE6FF]'
+                                  : 'text-[#5E6678] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
+                              }`}
+                            >
+                              <Pin className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditingLog(j)}
+                              aria-label={`Edit "${j.title}"`}
+                              className="p-1.5 rounded-lg text-[#5E6678] hover:text-[#4772FA] dark:hover:text-[#6C92FF] cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenJournalEntry(j)}
+                              aria-label={`Open "${j.title}" in Journal`}
+                              title="Open in main Journal"
+                              className="p-1.5 rounded-lg text-[#5E6678] hover:text-[#4772FA] dark:hover:text-[#6C92FF] cursor-pointer"
+                            >
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                            </button>
+                            {confirmingDelete ? (
+                              <div className="inline-flex items-center gap-1 ml-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteJournalLog(j);
+                                    setConfirmDeleteId(null);
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-[#E13B44] text-white text-[11px] font-medium cursor-pointer"
+                                >
+                                  Delete
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2 py-1 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] text-[11px] text-[#5E6678] dark:text-[#A2ABB9] cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(j.id)}
+                                aria-label={`Delete "${j.title}"`}
+                                className="p-1.5 rounded-lg text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {j && j.content && (
+                        <p className="text-xs text-[#1A1D24] dark:text-[#E5E9F0] leading-relaxed whitespace-pre-wrap break-words">
+                          {j.content}
+                        </p>
+                      )}
+                      {j && j.gratitude && (
+                        <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed whitespace-pre-wrap break-words">
+                          <span className="font-medium text-[#149E73] dark:text-[#34D399]">
+                            Gratitude:{' '}
+                          </span>
+                          {j.gratitude}
+                        </p>
+                      )}
+                      {j && j.promptAnswer && (
+                        <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed whitespace-pre-wrap break-words">
+                          <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                            {j.promptQuestion || 'Prompt'}:{' '}
+                          </span>
+                          {j.promptAnswer}
+                        </p>
+                      )}
+                      {j && j.tags.length > 0 && (
+                        <p className="text-[11px] text-[#5E6678] dark:text-[#8E97A6]">
+                          {j.tags.map((t) => `#${t}`).join(' · ')}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

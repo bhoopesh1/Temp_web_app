@@ -627,6 +627,8 @@ export interface JournalEntryInput {
   pinned: boolean;
   aimId?: string | null;
   milestoneId?: string | null;
+  taskId?: string | null;
+  subtaskId?: string | null;
   progressPercent?: number | null;
 }
 
@@ -660,6 +662,12 @@ export async function createJournalEntry(
   }
   if (input.milestoneId) {
     payload.milestoneId = input.milestoneId.slice(0, 128);
+  }
+  if (input.taskId) {
+    payload.taskId = input.taskId.slice(0, 128);
+  }
+  if (input.subtaskId) {
+    payload.subtaskId = input.subtaskId.slice(0, 64);
   }
   if (typeof input.progressPercent === 'number' && Number.isFinite(input.progressPercent)) {
     payload.progressPercent = Math.max(0, Math.min(100, Math.round(input.progressPercent)));
@@ -700,6 +708,12 @@ export async function updateJournalEntry(
   }
   if (input.milestoneId !== undefined) {
     patch.milestoneId = input.milestoneId ? input.milestoneId.slice(0, 128) : null;
+  }
+  if (input.taskId !== undefined) {
+    patch.taskId = input.taskId ? input.taskId.slice(0, 128) : null;
+  }
+  if (input.subtaskId !== undefined) {
+    patch.subtaskId = input.subtaskId ? input.subtaskId.slice(0, 64) : null;
   }
   if (input.progressPercent !== undefined) {
     patch.progressPercent =

@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bell,
+  BookOpen,
   CalendarClock,
   Check,
   CheckSquare,
@@ -32,6 +33,7 @@ import {
   getDailyLogForDay,
   getSubtaskChildProgress,
   getSubtaskProgressForDay,
+  getTaskJournalLogCount,
   getTodayDayKey,
   hasIncompleteSubtasksForDay,
   isChildCompletedForDay,
@@ -49,6 +51,7 @@ import {
   CADENCE_LIMITS,
   PRESET_CATEGORIES,
   type AimItem,
+  type JournalEntryItem,
   type ProjectedSubtaskEntry,
   type SubtaskItem,
   type TaskFilterScope,
@@ -61,6 +64,7 @@ import { TaskEditorModal } from './TaskEditorModal';
 interface TasksViewProps {
   tasks: TaskItem[];
   aims?: AimItem[];
+  journalEntries?: JournalEntryItem[];
   scheduledBlockTaskIds: Set<string>;
   openCreateNonce?: number;
   prefillCreateDueDate?: string | null;
@@ -99,6 +103,7 @@ interface TasksViewProps {
   onScheduleSubtaskAsBlock?: (parentTask: TaskItem, subtask: SubtaskItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
   onOpenSubtaskEditor?: (task: TaskItem, subtask: SubtaskItem) => void;
+  onOpenTaskJournal?: (task: TaskItem, subtask?: SubtaskItem | null) => void;
 }
 
 const PRIORITY_BORDER: Record<TaskPriority, string> = {
@@ -116,6 +121,7 @@ const PRIORITY_LABEL_CLASS: Record<TaskPriority, string> = {
 export function TasksView({
   tasks,
   aims = [],
+  journalEntries = [],
   scheduledBlockTaskIds,
   openCreateNonce,
   prefillCreateDueDate,
@@ -139,6 +145,7 @@ export function TasksView({
   onScheduleSubtaskAsBlock,
   onOpenTaskEditor,
   onOpenSubtaskEditor,
+  onOpenTaskJournal,
 }: TasksViewProps) {
   const [scope, setScope] = useState<TaskFilterScope>('ALL');
   const [selectedPriority, setSelectedPriority] = useState<TaskPriority | null>(null);
@@ -728,6 +735,29 @@ export function TasksView({
                               <span>Move to Active</span>
                             </button>
                           )}
+                          {onOpenTaskJournal && (() => {
+                            const subLogCount = getTaskJournalLogCount(
+                              journalEntries,
+                              entry.parentTask.id,
+                              entry.subtask.id,
+                            );
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => onOpenTaskJournal(entry.parentTask, entry.subtask)}
+                                title="Open Subtask Progress Journal"
+                                aria-label={`Open progress journal for subtask "${entry.title}"`}
+                                className="inline-flex items-center gap-1 p-2 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E5E9F2] dark:hover:bg-[#343A48] hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-colors cursor-pointer"
+                              >
+                                <BookOpen className="w-4 h-4" />
+                                {subLogCount > 0 && (
+                                  <span className="text-[11px] font-mono tabular-nums">
+                                    {subLogCount}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })()}
                           {onScheduleSubtaskAsBlock && (
                             <button
                               type="button"
@@ -1071,6 +1101,25 @@ export function TasksView({
                             <span>Move to Active</span>
                           </button>
                         )}
+                        {onOpenTaskJournal && (() => {
+                          const taskLogCount = getTaskJournalLogCount(journalEntries, task.id);
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => onOpenTaskJournal(task, null)}
+                              title="Open Task Progress Journal"
+                              aria-label={`Open progress journal for "${task.title}"`}
+                              className="inline-flex items-center gap-1 p-2 rounded-lg text-[#5E6678] dark:text-[#9CA5B4] hover:bg-[#E5E9F2] dark:hover:bg-[#2E3442] hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-colors cursor-pointer"
+                            >
+                              <BookOpen className="w-4 h-4" />
+                              {taskLogCount > 0 && (
+                                <span className="text-[11px] font-mono tabular-nums">
+                                  {taskLogCount}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })()}
                         <button
                           type="button"
                           onClick={() => onScheduleTaskAsBlock(task)}
@@ -1334,6 +1383,29 @@ export function TasksView({
                                           </button>
                                         </>
                                       )}
+                                      {onOpenTaskJournal && (() => {
+                                        const subLogs = getTaskJournalLogCount(
+                                          journalEntries,
+                                          task.id,
+                                          sub.id,
+                                        );
+                                        return (
+                                          <button
+                                            type="button"
+                                            onClick={() => onOpenTaskJournal(task, sub)}
+                                            aria-label={`Open progress journal for subtask "${sub.title}"`}
+                                            title="Open Subtask Progress Journal"
+                                            className="inline-flex items-center gap-0.5 p-0.5 rounded text-[#5E6678] hover:text-[#4772FA] dark:text-[#A2ABB9] dark:hover:text-[#6C92FF] cursor-pointer"
+                                          >
+                                            <BookOpen className="w-3 h-3" />
+                                            {subLogs > 0 && (
+                                              <span className="text-[10px] font-mono tabular-nums">
+                                                {subLogs}
+                                              </span>
+                                            )}
+                                          </button>
+                                        );
+                                      })()}
                                       {onScheduleSubtaskAsBlock && (
                                         <button
                                           type="button"
@@ -1607,6 +1679,29 @@ export function TasksView({
                               </button>
                             </>
                           )}
+                          {onOpenTaskJournal && (() => {
+                            const subLogs = getTaskJournalLogCount(
+                              journalEntries,
+                              inspectedTask.id,
+                              sub.id,
+                            );
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => onOpenTaskJournal(inspectedTask, sub)}
+                                aria-label={`Open progress journal for subtask "${sub.title}"`}
+                                title="Open Subtask Progress Journal"
+                                className="inline-flex items-center gap-0.5 p-0.5 rounded text-[#5E6678] hover:text-[#4772FA] dark:text-[#A2ABB9] dark:hover:text-[#6C92FF] cursor-pointer"
+                              >
+                                <BookOpen className="w-3 h-3" />
+                                {subLogs > 0 && (
+                                  <span className="text-[10px] font-mono tabular-nums">
+                                    {subLogs}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })()}
                           {onOpenSubtaskEditor && (
                             <button
                               type="button"
@@ -1729,21 +1824,38 @@ export function TasksView({
               )}
             </div>
 
-            <div className="pt-2 border-t border-[#E7ECF3] dark:border-[#272C38] flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onOpenTaskEditor(inspectedTask)}
-                className="flex-1 px-3 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
-              >
-                Edit Task
-              </button>
-              <button
-                type="button"
-                onClick={() => onScheduleTaskAsBlock(inspectedTask)}
-                className="flex-1 px-3 py-2 rounded-xl bg-[#DDF5EC] dark:bg-[#0D4D3A] text-xs font-semibold text-[#0A4D38] dark:text-[#C4FAEA] cursor-pointer"
-              >
-                Block Time
-              </button>
+            <div className="pt-2 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-2">
+              {onOpenTaskJournal && (() => {
+                const count = getTaskJournalLogCount(journalEntries, inspectedTask.id);
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onOpenTaskJournal(inspectedTask, null)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#4772FA] hover:bg-[#3A63E6] text-xs font-semibold text-white transition-colors cursor-pointer"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>
+                      Progress Journal{count > 0 ? ` (${count})` : ''}
+                    </span>
+                  </button>
+                );
+              })()}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenTaskEditor(inspectedTask)}
+                  className="flex-1 px-3 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
+                >
+                  Edit Task
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onScheduleTaskAsBlock(inspectedTask)}
+                  className="flex-1 px-3 py-2 rounded-xl bg-[#DDF5EC] dark:bg-[#0D4D3A] text-xs font-semibold text-[#0A4D38] dark:text-[#C4FAEA] cursor-pointer"
+                >
+                  Block Time
+                </button>
+              </div>
             </div>
           </aside>
         )}

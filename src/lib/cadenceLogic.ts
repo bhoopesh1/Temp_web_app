@@ -1120,6 +1120,209 @@ export function buildMilestoneTimeline(
   });
 }
 
+export interface TaskJournalProgressMetrics {
+  taskId: string;
+  subtaskId: string | null;
+  isCompleted: boolean;
+  doneSteps: number;
+  totalSteps: number;
+  scheduledMinutes: number;
+  completedMinutes: number;
+  logCount: number;
+  childLogCount: number;
+  latestProgressPercent: number | null;
+  progressPercent: number;
+}
+
+export function getTaskJournalLogCount(
+  journalEntries: JournalEntryItem[],
+  taskId: string,
+  subtaskId?: string | null,
+): number {
+  let count = 0;
+  for (const j of journalEntries) {
+    if (j.taskId !== taskId) continue;
+    if (subtaskId) {
+      if (j.subtaskId === subtaskId) count += 1;
+    } else if (!j.subtaskId) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function computeTaskJournalProgress(
+  task: TaskItem,
+  subtask: SubtaskItem | null,
+  blocks: TimeBlockItem[],
+  journalEntries: JournalEntryItem[],
+  nowMillis = Date.now(),
+): TaskJournalProgressMetrics {
+  const todayKey = formatDayKey(new Date(nowMillis));
+  const daily = isGeneralTask(task);
+
+  let isCompleted = false;
+  let doneSteps = 0;
+  let totalSteps = 0;
+  let progressPercent = 0;
+
+  if (subtask) {
+    isCompleted = daily
+      ? isSubtaskCompletedForDay(task, subtask, todayKey)
+      : Boolean(subtask.completed);
+    const childProg = getSubtaskChildProgress(subtask, task, daily ? todayKey : undefined);
+    doneSteps = childProg.done;
+    totalSteps = childProg.total;
+    if (isCompleted) {
+      progressPercent = 100;
+    } else if (totalSteps > 0) {
+      progressPercent = Math.round((doneSteps / totalSteps) * 100);
+    }
+  } else {
+    isCompleted = isTaskCompletedForDay(task, todayKey);
+    const subs = task.subtasks ?? [];
+    totalSteps = subs.length;
+    let fracSum = 0;
+    for (const s of subs) {
+      const sDone = daily ? isSubtaskCompletedForDay(task, s, todayKey) : Boolean(s.completed);
+      if (sDone) {
+        doneSteps += 1;
+        fracSum += 1;
+      } else {
+        const cp = getSubtaskChildProgress(s, task, daily ? todayKey : undefined);
+        if (cp.total > 0) {
+          fracSum += cp.done / cp.total;
+        }
+      }
+    }
+    if (isCompleted) {
+      progressPercent = 100;
+    } else if (totalSteps > 0) {
+      progressPercent = Math.round((fracSum / totalSteps) * 100);
+    }
+  }
+
+  let scheduledMinutes = 0;
+  let completedMinutes = 0;
+  for (const b of blocks) {
+    if (b.linkedTaskId !== task.id) continue;
+    if (subtask && b.linkedSubtaskId !== subtask.id) continue;
+    const dur = Math.max(CADENCE_LIMITS.DURATION_MIN, b.durationMinutes);
+    scheduledMinutes += dur;
+    if (b.completed) completedMinutes += dur;
+  }
+
+  const matchingLogs = journalEntries
+    .filter((j) => {
+      if (j.taskId !== task.id) return false;
+      if (subtask) return j.subtaskId === subtask.id;
+      return !j.subtaskId;
+    })
+    .sort((a, b) => {
+      if (a.dayKey !== b.dayKey) return b.dayKey.localeCompare(a.dayKey);
+      const aTs = a.createdAt?.toDate().getTime() ?? a.localCreatedAtMillis ?? 0;
+      const bTs = b.createdAt?.toDate().getTime() ?? b.localCreatedAtMillis ?? 0;
+      return bTs - aTs;
+    });
+
+  const childLogCount = subtask
+    ? 0
+    : journalEntries.filter((j) => j.taskId === task.id && Boolean(j.subtaskId)).length;
+
+  const latestLoggedPct =
+    matchingLogs.find((l) => typeof l.progressPercent === 'number')?.progressPercent ?? null;
+
+  if (!isCompleted && totalSteps === 0 && latestLoggedPct !== null) {
+    progressPercent = Math.max(0, Math.min(100, Math.round(latestLoggedPct)));
+  }
+
+  return {
+    taskId: task.id,
+    subtaskId: subtask?.id ?? null,
+    isCompleted,
+    doneSteps,
+    totalSteps,
+    scheduledMinutes,
+    completedMinutes,
+    logCount: matchingLogs.length,
+    childLogCount,
+    latestProgressPercent: latestLoggedPct,
+    progressPercent,
+  };
+}
+
+export interface TaskJournalTimelineEvent {
+  id: string;
+  kind: 'journal' | 'subtask_journal' | 'completed';
+  dayKey: string;
+  timestampMillis: number;
+  title: string;
+  subtitle?: string;
+  subtaskLabel?: string;
+  progressPercent?: number | null;
+  journalEntry?: JournalEntryItem;
+}
+
+export function buildTaskJournalTimeline(
+  task: TaskItem,
+  subtask: SubtaskItem | null,
+  journalEntries: JournalEntryItem[],
+): TaskJournalTimelineEvent[] {
+  const events: TaskJournalTimelineEvent[] = [];
+  const subtaskById = new Map((task.subtasks ?? []).map((s) => [s.id, s]));
+
+  for (const j of journalEntries) {
+    if (j.taskId !== task.id) continue;
+    const isDirectSubtask = Boolean(j.subtaskId);
+    if (subtask) {
+      if (j.subtaskId !== subtask.id) continue;
+    }
+
+    const ts =
+      j.createdAt?.toDate().getTime() ??
+      j.localCreatedAtMillis ??
+      parseDayKey(j.dayKey)?.getTime() ??
+      0;
+    const linkedSub = j.subtaskId ? subtaskById.get(j.subtaskId) : undefined;
+    events.push({
+      id: `tj_${j.id}`,
+      kind: !subtask && isDirectSubtask ? 'subtask_journal' : 'journal',
+      dayKey: j.dayKey,
+      timestampMillis: ts,
+      title: j.title,
+      subtitle: j.content.trim() || undefined,
+      subtaskLabel: !subtask && isDirectSubtask ? (linkedSub?.title ?? 'Subtask') : undefined,
+      progressPercent: typeof j.progressPercent === 'number' ? j.progressPercent : null,
+      journalEntry: j,
+    });
+  }
+
+  if (subtask && subtask.completed && subtask.completedAtMillis) {
+    events.push({
+      id: `tdone_sub_${subtask.id}`,
+      kind: 'completed',
+      dayKey: formatDayKey(new Date(subtask.completedAtMillis)),
+      timestampMillis: subtask.completedAtMillis,
+      title: `Completed subtask: ${subtask.title}`,
+      progressPercent: 100,
+    });
+  } else if (!subtask && task.completed && task.completedAtMillis) {
+    events.push({
+      id: `tdone_${task.id}`,
+      kind: 'completed',
+      dayKey: formatDayKey(new Date(task.completedAtMillis)),
+      timestampMillis: task.completedAtMillis,
+      title: `Completed task: ${task.title}`,
+      progressPercent: 100,
+    });
+  }
+
+  return events.sort((a, b) => {
+    if (a.dayKey !== b.dayKey) return b.dayKey.localeCompare(a.dayKey);
+    return b.timestampMillis - a.timestampMillis;
+  });
+}
+
 export function computeAimProgress(
   aim: AimItem,
   tasks: TaskItem[],

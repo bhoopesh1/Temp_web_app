@@ -27,6 +27,7 @@ import {
   getDailyLogForDay,
   getSubtaskChildProgress,
   getSubtaskProgressForDay,
+  getTaskJournalLogCount,
   getTodayDayKey,
   hasIncompleteSubtasksForDay,
   isChildCompletedForDay,
@@ -84,6 +85,8 @@ interface JournalViewProps {
   externalSelectEntryId?: string | null;
   onClearExternalSelectEntryId?: () => void;
   onOpenMilestone?: (aimId: string, milestoneId: string) => void;
+  onOpenTaskJournal?: (task: TaskItem, subtask?: SubtaskItem | null) => void;
+  onOpenTaskJournalById?: (taskId: string, subtaskId?: string | null) => void;
   onCreateEntry: (input: JournalEntryInput) => Promise<void>;
   onUpdateEntry: (entryId: string, input: JournalEntryInput) => Promise<void>;
   onTogglePin: (entry: JournalEntryItem) => void;
@@ -134,6 +137,8 @@ export function JournalView({
   externalSelectEntryId = null,
   onClearExternalSelectEntryId,
   onOpenMilestone,
+  onOpenTaskJournal,
+  onOpenTaskJournalById,
   onCreateEntry,
   onUpdateEntry,
   onTogglePin,
@@ -155,7 +160,7 @@ export function JournalView({
   const todayKey = getTodayDayKey();
   const [section, setSection] = useState<JournalSection>('reflections');
   const [selectedMood, setSelectedMood] = useState<JournalMood | null>(null);
-  const [entryScope, setEntryScope] = useState<'ALL' | 'DAILY' | 'MILESTONES'>('ALL');
+  const [entryScope, setEntryScope] = useState<'ALL' | 'DAILY' | 'TASKS' | 'MILESTONES'>('ALL');
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
@@ -297,21 +302,41 @@ export function JournalView({
     return map;
   }, [aims]);
 
-  const milestoneEntryCount = useMemo(
-    () => entries.filter((e) => Boolean(e.milestoneId)).length,
-    [entries],
-  );
+  const taskLookup = useMemo(() => {
+    const map = new Map<string, { task: TaskItem; subtask?: SubtaskItem }>();
+    for (const t of tasks) {
+      map.set(t.id, { task: t });
+      for (const s of t.subtasks ?? []) {
+        map.set(`${t.id}::${s.id}`, { task: t, subtask: s });
+      }
+    }
+    return map;
+  }, [tasks]);
+
+  const scopeCounts = useMemo(() => {
+    let dailyCount = 0;
+    let taskCount = 0;
+    let milestoneCount = 0;
+    for (const e of entries) {
+      if (e.taskId) taskCount += 1;
+      else if (e.milestoneId) milestoneCount += 1;
+      else dailyCount += 1;
+    }
+    return { dailyCount, taskCount, milestoneCount };
+  }, [entries]);
 
   const metrics = useMemo(() => computeJournalMetrics(entries, todayKey), [entries, todayKey]);
 
   const filteredEntries = useMemo(() => {
     const base = filterAndSortJournalEntries(entries, selectedMood, searchQuery);
     const scoped =
-      entryScope === 'MILESTONES'
-        ? base.filter((e) => Boolean(e.milestoneId))
-        : entryScope === 'DAILY'
-          ? base.filter((e) => !e.milestoneId)
-          : base;
+      entryScope === 'TASKS'
+        ? base.filter((e) => Boolean(e.taskId))
+        : entryScope === 'MILESTONES'
+          ? base.filter((e) => Boolean(e.milestoneId && !e.taskId))
+          : entryScope === 'DAILY'
+            ? base.filter((e) => !e.milestoneId && !e.taskId)
+            : base;
     return pinnedOnly ? scoped.filter((e) => e.pinned) : scoped;
   }, [entries, selectedMood, searchQuery, entryScope, pinnedOnly]);
 
@@ -569,6 +594,21 @@ export function JournalView({
                       onClick={(e) => e.stopPropagation()}
                       onDoubleClick={(e) => e.stopPropagation()}
                     >
+                      {onOpenTaskJournal && (() => {
+                        const tLogs = getTaskJournalLogCount(entries, task.id);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => onOpenTaskJournal(task, null)}
+                            title="Open Task Progress Journal"
+                            aria-label={`Open progress journal for "${task.title}"`}
+                            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] transition-colors cursor-pointer"
+                          >
+                            <BookOpen className="w-3 h-3" />
+                            {tLogs > 0 && <span className="font-mono tabular-nums">{tLogs}</span>}
+                          </button>
+                        );
+                      })()}
                       {onOpenTaskEditor && (
                         <button
                           type="button"
@@ -671,16 +711,37 @@ export function JournalView({
                                     </div>
                                   </div>
 
-                                  {onOpenSubtaskEditor && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onOpenSubtaskEditor(task, sub)}
-                                      aria-label={`Edit subtask "${sub.title}"`}
-                                      className="p-1 rounded text-[#5E6678] hover:text-[#4772FA] dark:hover:text-[#6C92FF] shrink-0 cursor-pointer"
-                                    >
-                                      <Pencil className="w-3 h-3" />
-                                    </button>
-                                  )}
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    {onOpenTaskJournal && (() => {
+                                      const sLogs = getTaskJournalLogCount(entries, task.id, sub.id);
+                                      return (
+                                        <button
+                                          type="button"
+                                          onClick={() => onOpenTaskJournal(task, sub)}
+                                          title="Open Subtask Progress Journal"
+                                          aria-label={`Open progress journal for subtask "${sub.title}"`}
+                                          className="inline-flex items-center gap-0.5 p-1 rounded text-[#5E6678] hover:text-[#4772FA] dark:hover:text-[#6C92FF] cursor-pointer"
+                                        >
+                                          <BookOpen className="w-3 h-3" />
+                                          {sLogs > 0 && (
+                                            <span className="text-[10px] font-mono tabular-nums">
+                                              {sLogs}
+                                            </span>
+                                          )}
+                                        </button>
+                                      );
+                                    })()}
+                                    {onOpenSubtaskEditor && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onOpenSubtaskEditor(task, sub)}
+                                        aria-label={`Edit subtask "${sub.title}"`}
+                                        className="p-1 rounded text-[#5E6678] hover:text-[#4772FA] dark:hover:text-[#6C92FF] shrink-0 cursor-pointer"
+                                      >
+                                        <Pencil className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
 
                                 {children.length > 0 && (
@@ -908,6 +969,8 @@ export function JournalView({
       pinned: formPinned,
       ...(editingEntry?.aimId ? { aimId: editingEntry.aimId } : {}),
       ...(editingEntry?.milestoneId ? { milestoneId: editingEntry.milestoneId } : {}),
+      ...(editingEntry?.taskId ? { taskId: editingEntry.taskId } : {}),
+      ...(editingEntry?.subtaskId ? { subtaskId: editingEntry.subtaskId } : {}),
       ...(editingEntry?.progressPercent !== undefined && editingEntry?.progressPercent !== null
         ? { progressPercent: editingEntry.progressPercent }
         : {}),
@@ -1023,8 +1086,9 @@ export function JournalView({
             {(
               [
                 { id: 'ALL', label: `All (${entries.length})` },
-                { id: 'DAILY', label: `Daily (${entries.length - milestoneEntryCount})` },
-                { id: 'MILESTONES', label: `Milestones (${milestoneEntryCount})` },
+                { id: 'DAILY', label: `Daily (${scopeCounts.dailyCount})` },
+                { id: 'TASKS', label: `Tasks (${scopeCounts.taskCount})` },
+                { id: 'MILESTONES', label: `Milestones (${scopeCounts.milestoneCount})` },
               ] as const
             ).map((opt) => {
               const active = entryScope === opt.id;
@@ -1190,7 +1254,23 @@ export function JournalView({
                     >
                       {entry.title}
                     </p>
-                    {entry.milestoneId && (() => {
+                    {entry.taskId ? (() => {
+                      const info = entry.subtaskId
+                        ? taskLookup.get(`${entry.taskId}::${entry.subtaskId}`)
+                        : taskLookup.get(entry.taskId);
+                      const parentOnly = taskLookup.get(entry.taskId);
+                      const label = info?.subtask
+                        ? `${info.task.title} · ${info.subtask.title}`
+                        : parentOnly?.task.title ?? 'Task Log';
+                      return (
+                        <p className="text-[11px] text-[#4772FA] dark:text-[#6C92FF] truncate tabular-nums">
+                          {label}
+                          {typeof entry.progressPercent === 'number'
+                            ? ` · ${entry.progressPercent}%`
+                            : ''}
+                        </p>
+                      );
+                    })() : entry.milestoneId ? (() => {
                       const info = entry.aimId
                         ? milestoneLookup.get(`${entry.aimId}::${entry.milestoneId}`)
                         : undefined;
@@ -1202,7 +1282,7 @@ export function JournalView({
                             : ''}
                         </p>
                       );
-                    })()}
+                    })() : null}
                     {snippet && (
                       <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] truncate">
                         {snippet}
@@ -1317,7 +1397,69 @@ export function JournalView({
                   {activeEntry.title}
                 </h2>
 
-                {activeEntry.milestoneId && (() => {
+                {activeEntry.taskId ? (() => {
+                  const info = activeEntry.subtaskId
+                    ? taskLookup.get(`${activeEntry.taskId}::${activeEntry.subtaskId}`)
+                    : taskLookup.get(activeEntry.taskId);
+                  const parentOnly = taskLookup.get(activeEntry.taskId);
+                  const canJump = Boolean(
+                    (onOpenTaskJournal && info) ||
+                      (onOpenTaskJournalById && parentOnly),
+                  );
+                  return (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
+                      <span className="font-medium text-[#4772FA] dark:text-[#6C92FF]">
+                        {activeEntry.subtaskId ? 'Subtask Log' : 'Task Log'}
+                      </span>
+                      {parentOnly && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#1A1D24] dark:text-[#F2F4F8] font-medium">
+                            {parentOnly.task.title}
+                          </span>
+                        </>
+                      )}
+                      {info?.subtask && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#1A1D24] dark:text-[#F2F4F8] font-medium">
+                            {info.subtask.title}
+                          </span>
+                        </>
+                      )}
+                      {typeof activeEntry.progressPercent === 'number' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono font-semibold text-[#149E73] dark:text-[#34D399]">
+                            {activeEntry.progressPercent}% snapshot
+                          </span>
+                        </>
+                      )}
+                      {canJump && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onOpenTaskJournal && parentOnly) {
+                                onOpenTaskJournal(parentOnly.task, info?.subtask ?? null);
+                              } else {
+                                onOpenTaskJournalById?.(
+                                  activeEntry.taskId!,
+                                  activeEntry.subtaskId ?? null,
+                                );
+                              }
+                            }}
+                            className="inline-flex items-center gap-0.5 text-[#4772FA] dark:text-[#6C92FF] hover:underline font-medium cursor-pointer"
+                          >
+                            <span>Open {info?.subtask ? 'Subtask' : 'Task'} Journal</span>
+                            <ArrowUpRight className="w-3 h-3" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })() : activeEntry.milestoneId ? (() => {
                   const info = activeEntry.aimId
                     ? milestoneLookup.get(`${activeEntry.aimId}::${activeEntry.milestoneId}`)
                     : undefined;
@@ -1364,7 +1506,7 @@ export function JournalView({
                       )}
                     </div>
                   );
-                })()}
+                })() : null}
               </header>
 
               {/* Full Reflection Narrative */}

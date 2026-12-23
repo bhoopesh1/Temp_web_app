@@ -255,6 +255,14 @@
           "type": "string",
           "description": "Optional linked Milestone ID for milestone progress logs (max 128 characters)."
         },
+        "taskId": {
+          "type": "string",
+          "description": "Optional linked parent Task ID for task or subtask progress journal logs (max 128 characters)."
+        },
+        "subtaskId": {
+          "type": "string",
+          "description": "Optional linked Subtask ID within taskId for subtask progress journal logs (max 64 characters)."
+        },
         "progressPercent": {
           "type": "integer",
           "description": "Optional milestone progress snapshot percentage (0-100) recorded when the entry was logged."

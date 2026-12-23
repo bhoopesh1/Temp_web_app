@@ -29,6 +29,7 @@ import {
   formatDurationShort,
   getSubtaskChildProgress,
   getSubtaskProgress,
+  getTaskJournalLogCount,
   getTodayDayKey,
   hasIncompleteSubtasks,
   isGeneralTask,
@@ -86,6 +87,7 @@ interface MilestoneDetailViewProps {
   onTogglePinJournal: (entry: JournalEntryItem) => void;
   onDeleteJournalLog: (entry: JournalEntryItem) => void;
   onOpenJournalEntry?: (entry: JournalEntryItem) => void;
+  onOpenTaskJournal?: (task: TaskItem, subtask?: SubtaskItem | null) => void;
 }
 
 const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
@@ -254,6 +256,7 @@ export function MilestoneDetailView({
   onTogglePinJournal,
   onDeleteJournalLog,
   onOpenJournalEntry,
+  onOpenTaskJournal,
 }: MilestoneDetailViewProps) {
   const todayKey = getTodayDayKey();
 
@@ -846,6 +849,23 @@ export function MilestoneDetailView({
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
+                        {onOpenTaskJournal && (() => {
+                          const tLogs = getTaskJournalLogCount(journalEntries, task.id);
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => onOpenTaskJournal(task, null)}
+                              aria-label={`Open progress journal for "${task.title}"`}
+                              title="Open Task Progress Journal"
+                              className="inline-flex items-center gap-0.5 p-1.5 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-colors cursor-pointer"
+                            >
+                              <BookOpen className="w-3.5 h-3.5" />
+                              {tLogs > 0 && (
+                                <span className="text-[10px] font-mono tabular-nums">{tLogs}</span>
+                              )}
+                            </button>
+                          );
+                        })()}
                         {!task.completed && (
                           <button
                             type="button"
@@ -934,14 +954,39 @@ export function MilestoneDetailView({
                                         </p>
                                       </div>
                                     </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => onOpenSubtaskEditor(task, sub)}
-                                      aria-label={`Edit subtask "${sub.title}"`}
-                                      className="p-1 text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
-                                    >
-                                      <Pencil className="w-3 h-3" />
-                                    </button>
+                                    <div className="flex items-center gap-0.5 shrink-0">
+                                      {onOpenTaskJournal && (() => {
+                                        const sLogs = getTaskJournalLogCount(
+                                          journalEntries,
+                                          task.id,
+                                          sub.id,
+                                        );
+                                        return (
+                                          <button
+                                            type="button"
+                                            onClick={() => onOpenTaskJournal(task, sub)}
+                                            aria-label={`Open progress journal for subtask "${sub.title}"`}
+                                            title="Open Subtask Progress Journal"
+                                            className="inline-flex items-center gap-0.5 p-1 text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
+                                          >
+                                            <BookOpen className="w-3 h-3" />
+                                            {sLogs > 0 && (
+                                              <span className="text-[10px] font-mono tabular-nums">
+                                                {sLogs}
+                                              </span>
+                                            )}
+                                          </button>
+                                        );
+                                      })()}
+                                      <button
+                                        type="button"
+                                        onClick={() => onOpenSubtaskEditor(task, sub)}
+                                        aria-label={`Edit subtask "${sub.title}"`}
+                                        className="p-1 text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
+                                      >
+                                        <Pencil className="w-3 h-3" />
+                                      </button>
+                                    </div>
                                   </div>
 
                                   {children.length > 0 && (
