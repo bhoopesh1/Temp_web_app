@@ -116,6 +116,8 @@ export interface TaskItem {
   category: string;
   aimId?: string | null;
   milestoneId?: string | null;
+  aimOnly?: boolean;
+  manualActive?: boolean;
   dueAtMillis?: number | null;
   reminderEnabled: boolean;
   dailyReminderEnabled?: boolean;

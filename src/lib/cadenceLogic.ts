@@ -196,6 +196,10 @@ export function timeInputToMinutes(timeStr?: string | null): number | null {
   return h * 60 + m;
 }
 
+export function isAimInternalTask(task: TaskItem): boolean {
+  return Boolean(task.aimOnly || task.milestoneId);
+}
+
 export function isTaskOverdue(task: TaskItem, nowMillis = Date.now()): boolean {
   if (isGeneralTask(task)) return false;
   return !task.completed && task.dueAtMillis != null && task.dueAtMillis < nowMillis;
@@ -207,7 +211,7 @@ export function isTaskToday(task: TaskItem, nowMillis = Date.now()): boolean {
   if (task.completed) return false;
   if (isTaskOverdue(task, nowMillis)) return false;
   if (task.dailyReminderEnabled || task.dailyReminderRandomEnabled) return true;
-  if (task.dueAtMillis == null) return true;
+  if (task.dueAtMillis == null) return Boolean(task.manualActive);
   const endToday = endOfDayMillis(nowMillis);
   return task.dueAtMillis <= endToday;
 }
@@ -3794,6 +3798,111 @@ export function buildJournalAllotmentMonthData(params: {
     monthBlocksCount,
     monthBlockMinutes,
     cells,
+  };
+}
+
+export interface CompletedSubtaskForDay {
+  key: string;
+  parentTask: TaskItem;
+  subtask: SubtaskItem;
+  source: 'standard' | 'daily';
+  completedAtMillis?: number | null;
+}
+
+export interface CompletedDayBreakdown {
+  dayKey: string;
+  completedTasks: TaskItem[];
+  dailyCheckIns: Array<{ task: TaskItem; note: string; updatedAtMillis?: number }>;
+  completedSubtasks: CompletedSubtaskForDay[];
+}
+
+export function buildCompletedItemsForDay(
+  tasks: TaskItem[],
+  dayKey: string,
+): CompletedDayBreakdown {
+  const completedTasks: TaskItem[] = [];
+  const dailyCheckIns: Array<{ task: TaskItem; note: string; updatedAtMillis?: number }> = [];
+  const completedSubtasks: CompletedSubtaskForDay[] = [];
+  const seenSubtaskKeys = new Set<string>();
+
+  for (const t of tasks) {
+    const isGen = isGeneralTask(t);
+    const subtasks = t.subtasks ?? [];
+
+    if (isGen) {
+      const log = (t.dailyLogs ?? []).find((lg) => lg.dayKey === dayKey);
+      if (log?.completed) {
+        dailyCheckIns.push({
+          task: t,
+          note: (log.note ?? '').trim(),
+          updatedAtMillis: log.updatedAtMillis,
+        });
+      }
+      if (log?.completedSubtaskIds && log.completedSubtaskIds.length > 0) {
+        const subMap = new Map(subtasks.map((s) => [s.id, s]));
+        for (const subId of log.completedSubtaskIds) {
+          const sub = subMap.get(subId);
+          if (!sub) continue;
+          const key = `${t.id}::${sub.id}`;
+          if (seenSubtaskKeys.has(key)) continue;
+          seenSubtaskKeys.add(key);
+          completedSubtasks.push({
+            key,
+            parentTask: t,
+            subtask: sub,
+            source: 'daily',
+            completedAtMillis: log.updatedAtMillis ?? null,
+          });
+        }
+      }
+      continue;
+    }
+
+    if (t.completed) {
+      const doneAt =
+        t.completedAtMillis ??
+        t.updatedAt?.toDate().getTime() ??
+        t.localUpdatedAtMillis ??
+        null;
+      if (doneAt != null && formatDayKey(new Date(doneAt)) === dayKey) {
+        completedTasks.push(t);
+      }
+    }
+
+    for (const sub of subtasks) {
+      if (sub.completed && sub.completedAtMillis != null) {
+        if (formatDayKey(new Date(sub.completedAtMillis)) === dayKey) {
+          const key = `${t.id}::${sub.id}`;
+          if (seenSubtaskKeys.has(key)) continue;
+          seenSubtaskKeys.add(key);
+          completedSubtasks.push({
+            key,
+            parentTask: t,
+            subtask: sub,
+            source: 'standard',
+            completedAtMillis: sub.completedAtMillis,
+          });
+        }
+      }
+    }
+  }
+
+  completedTasks.sort((a, b) => {
+    const aDone =
+      a.completedAtMillis ?? a.updatedAt?.toDate().getTime() ?? a.localUpdatedAtMillis ?? 0;
+    const bDone =
+      b.completedAtMillis ?? b.updatedAt?.toDate().getTime() ?? b.localUpdatedAtMillis ?? 0;
+    return bDone - aDone;
+  });
+
+  dailyCheckIns.sort((a, b) => (b.updatedAtMillis ?? 0) - (a.updatedAtMillis ?? 0));
+  completedSubtasks.sort((a, b) => (b.completedAtMillis ?? 0) - (a.completedAtMillis ?? 0));
+
+  return {
+    dayKey,
+    completedTasks,
+    dailyCheckIns,
+    completedSubtasks,
   };
 }
 

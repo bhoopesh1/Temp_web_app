@@ -56,6 +56,7 @@ import {
   type TimeBlockItem,
 } from '../types/cadence';
 import { TimeBlockPopover } from './TimeBlockPopover';
+import { WeeklyCompletedModal } from './WeeklyCompletedModal';
 
 interface DashboardViewProps {
   tasks: TaskItem[];
@@ -120,6 +121,7 @@ export function DashboardView({
     anchorEl: HTMLElement;
   } | null>(null);
   const [subtaskDrafts, setSubtaskDrafts] = useState<Record<string, string>>({});
+  const [selectedWeeklyDoneDayKey, setSelectedWeeklyDoneDayKey] = useState<string | null>(null);
 
   const nowMillis = Date.now();
   const todayKey = getTodayDayKey();
@@ -321,10 +323,13 @@ export function DashboardView({
                 const heightPct = Math.round((pt.completedCount / maxWeeklyCount) * 100);
                 const isToday = pt.dayKey === todayKey;
                 return (
-                  <div
+                  <button
                     key={pt.dayKey}
-                    title={`${pt.label} (${pt.dayKey}): ${pt.completedCount} completed`}
-                    className="group flex-1 flex flex-col items-center gap-2 h-full justify-end"
+                    type="button"
+                    onClick={() => setSelectedWeeklyDoneDayKey(pt.dayKey)}
+                    title={`${pt.label} (${pt.dayKey}): ${pt.completedCount} completed — click to view details`}
+                    aria-label={`${pt.label}, ${pt.completedCount} completed. View completed items for ${pt.dayKey}`}
+                    className="group flex-1 flex flex-col items-center gap-2 h-full justify-end rounded-lg py-1 -my-1 hover:bg-[#F3F5FA] dark:hover:bg-[#232834]/70 transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-[#4772FA] cursor-pointer"
                   >
                     <span
                       className={`text-[11px] font-mono tabular-nums transition-colors ${
@@ -358,7 +363,7 @@ export function DashboardView({
                     >
                       {pt.label}
                     </span>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -967,6 +972,17 @@ export function DashboardView({
         onOpenTaskEditor={onOpenTaskEditor}
         onOpenSubtaskEditor={onOpenSubtaskEditor}
       />
+
+      {selectedWeeklyDoneDayKey && (
+        <WeeklyCompletedModal
+          dayKey={selectedWeeklyDoneDayKey}
+          tasks={tasks}
+          onClose={() => setSelectedWeeklyDoneDayKey(null)}
+          onOpenTaskJournal={onOpenTaskJournal}
+          onOpenTaskEditor={onOpenTaskEditor}
+          onOpenSubtaskEditor={onOpenSubtaskEditor}
+        />
+      )}
     </div>
   );
 }

@@ -76,14 +76,63 @@ const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as cons
 
 type CalendarLayer = 'tasks' | 'subtasks' | 'daily' | 'blocks' | 'journal' | 'ledger';
 
-const CALENDAR_LAYER_META: Array<{ id: CalendarLayer; label: string; dotClass: string }> = [
-  { id: 'tasks', label: 'Tasks', dotClass: 'bg-[#4772FA]' },
-  { id: 'daily', label: 'Daily', dotClass: 'bg-[#0D9488]' },
-  { id: 'subtasks', label: 'Subtasks', dotClass: 'bg-[#64748B]' },
-  { id: 'blocks', label: 'Blocks', dotClass: 'bg-[#149E73]' },
-  { id: 'journal', label: 'Journal', dotClass: 'bg-[#6366F1]' },
-  { id: 'ledger', label: 'Lending', dotClass: 'bg-[#D97706]' },
+const CALENDAR_LAYER_META: Array<{
+  id: CalendarLayer;
+  label: string;
+  dotClass: string;
+  title?: string;
+}> = [
+  { id: 'tasks', label: 'Tasks', dotClass: 'bg-[#4772FA] dark:bg-[#6C92FF]' },
+  {
+    id: 'daily',
+    label: 'Daily',
+    dotClass: 'bg-[#4772FA]/75 dark:bg-[#6C92FF]/75',
+    title: 'Daily tasks share the blue Tasks dot on the grid',
+  },
+  { id: 'subtasks', label: 'Subtasks', dotClass: 'bg-[#64748B] dark:bg-[#94A3B8]' },
+  { id: 'blocks', label: 'Blocks', dotClass: 'bg-[#149E73] dark:bg-[#34D399]' },
+  { id: 'journal', label: 'Journal', dotClass: 'bg-[#6366F1] dark:bg-[#818CF8]' },
+  { id: 'ledger', label: 'Lending', dotClass: 'bg-[#D97706] dark:bg-[#FBBF24]' },
 ];
+
+const CALENDAR_DOT_META = {
+  tasks: { label: 'task', plural: 'tasks', dotClass: 'bg-[#4772FA] dark:bg-[#6C92FF]' },
+  subtasks: { label: 'subtask', plural: 'subtasks', dotClass: 'bg-[#64748B] dark:bg-[#94A3B8]' },
+  blocks: { label: 'block', plural: 'blocks', dotClass: 'bg-[#149E73] dark:bg-[#34D399]' },
+  journal: { label: 'journal', plural: 'journal entries', dotClass: 'bg-[#6366F1] dark:bg-[#818CF8]' },
+  ledger: { label: 'lending', plural: 'lending', dotClass: 'bg-[#D97706] dark:bg-[#FBBF24]' },
+} as const;
+
+function buildDayDotSummary(counts: {
+  tasks: number;
+  subtasks: number;
+  blocks: number;
+  journal: number;
+  ledger: number;
+}) {
+  const dots: Array<{ key: string; dotClass: string; count: number; text: string }> = [];
+  let total = 0;
+
+  for (const key of ['tasks', 'subtasks', 'blocks', 'journal', 'ledger'] as const) {
+    const count = counts[key];
+    if (count > 0) {
+      total += count;
+      const meta = CALENDAR_DOT_META[key];
+      dots.push({
+        key,
+        dotClass: meta.dotClass,
+        count,
+        text: `${count} ${count === 1 ? meta.label : meta.plural}`,
+      });
+    }
+  }
+
+  return {
+    dots,
+    total,
+    summaryText: dots.length > 0 ? dots.map((d) => d.text).join(' · ') : 'No items',
+  };
+}
 
 export function CalendarView({
   tasks,
@@ -435,6 +484,7 @@ export function CalendarView({
                     setActiveLayers((prev) => ({ ...prev, [layer.id]: !prev[layer.id] }))
                   }
                   aria-pressed={active}
+                  title={layer.title}
                   className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
                     active
                       ? 'border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#232732] text-[#1A1D24] dark:text-[#F2F4F8]'
@@ -805,29 +855,25 @@ export function CalendarView({
               const d = parseDayKey(dk);
               const isSelected = dk === selectedDayKey;
               const isToday = dk === todayKey;
-              const dTasks = tasksByDay[dk] ?? [];
-              const dSubtasks = subtasksByDay[dk] ?? [];
-              const dBlocks = blocksByDay[dk] ?? [];
-              const dJournal = journalByDay[dk] ?? [];
-              const dLedger = ledgerEventsByDay[dk] ?? [];
-              const combinedItems = [
-                ...dTasks.map((t) => ({
-                  key: t.id,
-                  title: t.title,
-                  completed: isTaskCompletedForDay(t, dk),
-                })),
-                ...dSubtasks.map((s) => ({ key: s.key, title: s.title, completed: s.completed })),
-              ];
+              const summary = buildDayDotSummary({
+                tasks: (tasksByDay[dk] ?? []).length,
+                subtasks: (subtasksByDay[dk] ?? []).length,
+                blocks: (blocksByDay[dk] ?? []).length,
+                journal: (journalByDay[dk] ?? []).length,
+                ledger: (ledgerEventsByDay[dk] ?? []).length,
+              });
               return (
                 <button
                   key={dk}
                   type="button"
                   onClick={() => setSelectedDayKey(dk)}
-                  className={`min-h-[112px] p-3 rounded-xl border text-left flex flex-col justify-between transition-colors cursor-pointer ${
+                  title={`${formatDayChipLabel(dk)}: ${summary.summaryText}`}
+                  aria-label={`${formatDayChipLabel(dk)}, ${summary.summaryText}`}
+                  className={`min-h-[96px] p-3 rounded-xl border text-left flex flex-col justify-between transition-colors duration-150 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#4772FA] ${
                     isSelected
-                      ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E3272]/60'
+                      ? 'border-[#4772FA] bg-[#E7EEFF]/70 dark:bg-[#1E3272]/55'
                       : isToday
-                        ? 'border-[#149E73] bg-[#DDF5EC]/60 dark:bg-[#0D4D3A]/50'
+                        ? 'border-[#149E73] bg-[#DDF5EC]/55 dark:bg-[#0D4D3A]/45'
                         : 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] hover:bg-white dark:hover:bg-[#232732]'
                   }`}
                 >
@@ -844,39 +890,32 @@ export function CalendarView({
                     </p>
                   </div>
 
-                  <div className="space-y-1 text-[11px]">
-                    {combinedItems.slice(0, 2).map((item) => (
-                      <p
-                        key={item.key}
-                        className={`truncate ${
-                          item.completed ? 'line-through opacity-60' : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                        }`}
-                      >
-                        • {item.title}
-                      </p>
-                    ))}
-                    {combinedItems.length > 2 && (
-                      <p className="text-[10px] font-mono text-[#5E6678] dark:text-[#A2ABB9]">
-                        +{combinedItems.length - 2} more
-                      </p>
-                    )}
-                    <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-[#5E6678] dark:text-[#A2ABB9] pt-0.5">
-                      {dBlocks.length > 0 && <span>{dBlocks.length}b</span>}
-                      {dJournal.length > 0 && (
-                        <span className="text-[#4772FA] dark:text-[#6C92FF]">Journal</span>
-                      )}
-                      {dLedger.length > 0 && (
-                        <span className="text-[#D97706] dark:text-[#FBBF24]">{dLedger.length}L</span>
-                      )}
+                  {summary.total > 0 ? (
+                    <div className="flex items-center justify-between gap-2 pt-2">
+                      <div className="flex items-center gap-1.5 flex-wrap" aria-hidden="true">
+                        {summary.dots.map((dot) => (
+                          <span
+                            key={dot.key}
+                            className={`w-2.5 h-2.5 rounded-full ${dot.dotClass}`}
+                          />
+                        ))}
+                      </div>
+                      <span className="text-xs font-mono tabular-nums font-semibold text-[#1A1D24] dark:text-[#F2F4F8] shrink-0">
+                        {summary.total}
+                      </span>
                     </div>
-                  </div>
+                  ) : (
+                    <span className="text-[11px] font-mono tabular-nums text-[#5E6678]/40 dark:text-[#8E97A6]/40">
+                      —
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
         )}
 
-        {/* 1M Standard Month Grid — Event Title Chips + Hover Quick Add */}
+        {/* 1M Simplified Month Grid — Colored Type Dots + Single Total Count */}
         {range === '1M' && (
           <div className="space-y-2">
             <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-semibold uppercase tracking-wide text-[#5E6678] dark:text-[#A2ABB9]">
@@ -891,74 +930,21 @@ export function CalendarView({
               {monthCells.map((cell) => {
                 const isSelected = cell.dayKey === selectedDayKey;
                 const isToday = cell.dayKey === todayKey;
-                const cTasks = tasksByDay[cell.dayKey] ?? [];
-                const cSubs = subtasksByDay[cell.dayKey] ?? [];
-                const cBlocks = blocksByDay[cell.dayKey] ?? [];
-                const cJournal = journalByDay[cell.dayKey] ?? [];
-                const cLedger = ledgerEventsByDay[cell.dayKey] ?? [];
-
-                const chips: Array<{
-                  key: string;
-                  label: string;
-                  chipClass: string;
-                  completed?: boolean;
-                }> = [];
-
-                for (const t of cTasks) {
-                  const isDaily = isGeneralTask(t);
-                  const done = isTaskCompletedForDay(t, cell.dayKey);
-                  chips.push({
-                    key: `t_${t.id}`,
-                    label: t.title,
-                    completed: done,
-                    chipClass: isDaily
-                      ? 'bg-[#CCFBF1]/80 dark:bg-[#0F3D39] text-[#0F766E] dark:text-[#5EEAD4]'
-                      : 'bg-[#E7EEFF] dark:bg-[#1E326E]/80 text-[#1D4ED8] dark:text-[#C7D7FE]',
-                  });
-                }
-                for (const b of cBlocks) {
-                  chips.push({
-                    key: `b_${b.id}`,
-                    label: b.title,
-                    completed: b.completed,
-                    chipClass:
-                      'bg-[#DDF5EC] dark:bg-[#0D4D3A]/80 text-[#0E7A58] dark:text-[#6EE7B7]',
-                  });
-                }
-                for (const s of cSubs) {
-                  chips.push({
-                    key: `s_${s.key}`,
-                    label: s.title,
-                    completed: s.completed,
-                    chipClass:
-                      'bg-[#EDF0F7] dark:bg-[#252B37] text-[#475569] dark:text-[#CBD5E1]',
-                  });
-                }
-                for (const j of cJournal) {
-                  chips.push({
-                    key: `j_${j.id}`,
-                    label: j.title || 'Journal',
-                    chipClass:
-                      'bg-[#E0E7FF] dark:bg-[#262B59] text-[#4338CA] dark:text-[#C7D2FE]',
-                  });
-                }
-                for (const l of cLedger) {
-                  chips.push({
-                    key: `l_${l.key}`,
-                    label: l.entry.title,
-                    chipClass:
-                      'bg-[#FEF3C7] dark:bg-[#423215] text-[#B45309] dark:text-[#FCD34D]',
-                  });
-                }
-
-                const visibleChips = chips.slice(0, 3);
-                const overflowCount = chips.length - visibleChips.length;
+                const summary = buildDayDotSummary({
+                  tasks: (tasksByDay[cell.dayKey] ?? []).length,
+                  subtasks: (subtasksByDay[cell.dayKey] ?? []).length,
+                  blocks: (blocksByDay[cell.dayKey] ?? []).length,
+                  journal: (journalByDay[cell.dayKey] ?? []).length,
+                  ledger: (ledgerEventsByDay[cell.dayKey] ?? []).length,
+                });
 
                 return (
                   <div
                     key={cell.dayKey}
                     role="button"
                     tabIndex={0}
+                    title={`${formatDayChipLabel(cell.dayKey)}: ${summary.summaryText}`}
+                    aria-label={`${formatDayChipLabel(cell.dayKey)}, ${summary.summaryText}`}
                     onClick={() => setSelectedDayKey(cell.dayKey)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -966,17 +952,17 @@ export function CalendarView({
                         setSelectedDayKey(cell.dayKey);
                       }
                     }}
-                    className={`group relative min-h-[104px] p-1.5 border-r border-b border-[#E3E8F0] dark:border-[#282E3B] text-left flex flex-col gap-1 transition-colors duration-150 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#4772FA] ${
+                    className={`group relative min-h-[82px] sm:min-h-[88px] p-2 border-r border-b border-[#E3E8F0] dark:border-[#282E3B] text-left flex flex-col justify-between transition-colors duration-150 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#4772FA] ${
                       isSelected
-                        ? 'bg-[#F0F4FF] dark:bg-[#1E2A4A]/70'
+                        ? 'bg-[#EEF2FF] dark:bg-[#1E2A4A]/75 ring-1 ring-inset ring-[#4772FA]/70 dark:ring-[#6C92FF]/60'
                         : isToday
                           ? 'bg-[#F0FAF6] dark:bg-[#103028]/55'
                           : 'bg-white dark:bg-[#181B22] hover:bg-[#F8F9FC] dark:hover:bg-[#1F242E]'
-                    } ${!cell.inCurrentMonth ? 'opacity-45 bg-[#F8F9FC] dark:bg-[#14171D]' : ''}`}
+                    } ${!cell.inCurrentMonth ? 'opacity-40 bg-[#F8F9FC] dark:bg-[#14171D]' : ''}`}
                   >
-                    <div className="flex items-center justify-between gap-1 px-0.5">
+                    <div className="flex items-center justify-between gap-1">
                       <span
-                        className={`inline-flex items-center justify-center min-w-[22px] h-[22px] px-1 rounded-full text-[11px] font-mono tabular-nums font-semibold transition-transform duration-150 ${
+                        className={`inline-flex items-center justify-center min-w-[24px] h-[24px] px-1 rounded-full text-[11px] font-mono tabular-nums font-semibold transition-transform duration-150 ${
                           isToday
                             ? 'bg-[#149E73] text-white'
                             : isSelected
@@ -996,30 +982,29 @@ export function CalendarView({
                         }}
                         aria-label={`Add task on ${cell.dayKey}`}
                         title={`Add task on ${cell.dayKey}`}
-                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-5 h-5 rounded-md flex items-center justify-center text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E7EEFF] dark:hover:bg-[#232F55] hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-opacity duration-150 cursor-pointer"
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 rounded-md flex items-center justify-center text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E7EEFF] dark:hover:bg-[#232F55] hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-opacity duration-150 cursor-pointer"
                       >
-                        <Plus className="w-3 h-3" />
+                        <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
 
-                    <div className="space-y-0.5 min-w-0 flex-1">
-                      {visibleChips.map((chip) => (
-                        <div
-                          key={chip.key}
-                          title={chip.label}
-                          className={`px-1.5 py-0.5 rounded-[5px] text-[10px] font-medium leading-tight truncate ${chip.chipClass} ${
-                            chip.completed ? 'line-through opacity-55' : ''
-                          }`}
-                        >
-                          {chip.label}
+                    {summary.total > 0 ? (
+                      <div className="flex items-center justify-between gap-1.5 pt-2">
+                        <div className="flex items-center gap-1.5 flex-wrap" aria-hidden="true">
+                          {summary.dots.map((dot) => (
+                            <span
+                              key={dot.key}
+                              className={`w-2.5 h-2.5 rounded-full shrink-0 ${dot.dotClass}`}
+                            />
+                          ))}
                         </div>
-                      ))}
-                      {overflowCount > 0 && (
-                        <div className="px-1 text-[10px] font-mono tabular-nums font-medium text-[#5E6678] dark:text-[#A2ABB9]">
-                          +{overflowCount} more
-                        </div>
-                      )}
-                    </div>
+                        <span className="text-[11px] font-mono tabular-nums font-semibold text-[#1A1D24] dark:text-[#F2F4F8] shrink-0">
+                          {summary.total}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="h-4" aria-hidden="true" />
+                    )}
                   </div>
                 );
               })}

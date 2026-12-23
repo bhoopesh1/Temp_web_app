@@ -69,6 +69,7 @@ import {
   getTodayDayKey,
   hasIncompleteSubtasks,
   hasIncompleteSubtasksForDay,
+  isAimInternalTask,
   isGeneralTask,
   isTaskCompletedForDay,
   LEDGER_TYPE_META,
@@ -136,6 +137,7 @@ import { DashboardView } from './components/DashboardView';
 import { TasksView } from './components/TasksView';
 import { TaskEditorModal } from './components/TaskEditorModal';
 import { SubtaskEditorModal } from './components/SubtaskEditorModal';
+import { DiscardConfirmDialog } from './components/ModalDismissGuard';
 
 // Lazy-load secondary views so initial launch is fast and lightweight
 const AimsView = lazy(() =>
@@ -373,11 +375,18 @@ function CadenceWorkspace() {
   const [activeOverdueModalMode, setActiveOverdueModalMode] = useState<
     'active' | 'overdue' | null
   >(null);
+  const [pendingDeleteConfirm, setPendingDeleteConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
   const [openTaskCreateNonce, setOpenTaskCreateNonce] = useState(0);
   const [prefillCreateDueDate, setPrefillCreateDueDate] = useState<string | null>(null);
   const [prefillCreateAimId, setPrefillCreateAimId] = useState<string | null>(null);
   const [externalTasksAimFilterId, setExternalTasksAimFilterId] = useState<string | null>(null);
   const [creatingDailyTaskOpen, setCreatingDailyTaskOpen] = useState(false);
+  const [calendarCreateDueDate, setCalendarCreateDueDate] = useState<string | null>(null);
   const [editingTaskModalTarget, setEditingTaskModalTarget] = useState<TaskItem | null>(null);
   const [editingSubtaskTarget, setEditingSubtaskTarget] = useState<{
     task: TaskItem;
@@ -1368,9 +1377,13 @@ function CadenceWorkspace() {
   ]);
 
   const todayKey = getTodayDayKey();
-  const activeTasksCount = useMemo(
-    () => tasks.filter((t) => !isGeneralTask(t) && !t.completed).length,
+  const normalTasks = useMemo(
+    () => tasks.filter((t) => !isAimInternalTask(t)),
     [tasks],
+  );
+  const activeTasksCount = useMemo(
+    () => normalTasks.filter((t) => !isGeneralTask(t) && !t.completed).length,
+    [normalTasks],
   );
   const todayBlocksCount = useMemo(
     () => blocks.filter((b) => b.dayKey === todayKey).length,
@@ -1836,6 +1849,8 @@ function CadenceWorkspace() {
         category: input.category.trim() || 'Personal',
         aimId: input.aimId ?? null,
         milestoneId: input.milestoneId ?? null,
+        aimOnly: Boolean(input.aimOnly),
+        manualActive: Boolean(input.manualActive),
         dueAtMillis: input.dueAtMillis ?? null,
         reminderEnabled: Boolean(input.reminderEnabled),
         dailyReminderEnabled: Boolean(input.dailyReminderEnabled),
@@ -2098,6 +2113,11 @@ function CadenceWorkspace() {
                 aimId: input.aimId ?? null,
                 milestoneId:
                   input.milestoneId !== undefined ? input.milestoneId : (t.milestoneId ?? null),
+                aimOnly: input.aimOnly !== undefined ? Boolean(input.aimOnly) : Boolean(t.aimOnly),
+                manualActive:
+                  input.manualActive !== undefined
+                    ? Boolean(input.manualActive)
+                    : Boolean(t.manualActive),
                 dueAtMillis: input.dueAtMillis ?? null,
                 reminderEnabled: Boolean(input.reminderEnabled),
                 dailyReminderEnabled: Boolean(input.dailyReminderEnabled),
@@ -2432,6 +2452,9 @@ function CadenceWorkspace() {
       priority: task.priority,
       category: task.category,
       aimId: task.aimId ?? null,
+      milestoneId: task.milestoneId ?? null,
+      aimOnly: Boolean(task.aimOnly),
+      manualActive: false,
       dueAtMillis: newDueAtMillis,
       reminderEnabled: task.reminderEnabled,
       dailyReminderEnabled: task.dailyReminderEnabled,
@@ -3171,6 +3194,7 @@ function CadenceWorkspace() {
       category: aim.category || 'Personal',
       aimId: aim.id,
       milestoneId: milestone.id,
+      aimOnly: true,
       dueAtMillis: null,
       reminderEnabled: false,
       taskType: 'STANDARD',
@@ -3191,6 +3215,8 @@ function CadenceWorkspace() {
       category: task.category,
       aimId,
       milestoneId,
+      aimOnly: Boolean(task.aimOnly),
+      manualActive: Boolean(task.manualActive),
       dueAtMillis: task.dueAtMillis,
       reminderEnabled: task.reminderEnabled,
       dailyReminderEnabled: task.dailyReminderEnabled,
@@ -3236,6 +3262,7 @@ function CadenceWorkspace() {
       category: aim.category || 'Personal',
       aimId: aim.id,
       milestoneId: null,
+      aimOnly: true,
       dueAtMillis: null,
       reminderEnabled: false,
       taskType: 'STANDARD',
@@ -3254,6 +3281,8 @@ function CadenceWorkspace() {
       category: task.category,
       aimId,
       milestoneId: keepMilestone,
+      aimOnly: Boolean(task.aimOnly),
+      manualActive: Boolean(task.manualActive),
       dueAtMillis: task.dueAtMillis,
       reminderEnabled: task.reminderEnabled,
       dailyReminderEnabled: task.dailyReminderEnabled,
@@ -3310,6 +3339,99 @@ function CadenceWorkspace() {
       prev && prev.aimId === aim.id && prev.milestoneId === milestoneId ? null : prev,
     );
   }
+
+  const confirmDeleteTask = useCallback(
+    (task: TaskItem) => {
+      setPendingDeleteConfirm({
+        title: 'Delete task?',
+        message: `Are you sure you want to delete "${task.title}"?`,
+        confirmLabel: 'Delete task',
+        onConfirm: () => handleDeleteTask(task),
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [uid, isLocalMode],
+  );
+
+  const confirmDeleteSubtask = useCallback(
+    async (task: TaskItem, subtaskId: string): Promise<void> => {
+      const subTitle = (task.subtasks ?? []).find((s) => s.id === subtaskId)?.title ?? 'this subtask';
+      setPendingDeleteConfirm({
+        title: 'Delete subtask?',
+        message: `Are you sure you want to delete "${subTitle}" from "${task.title}"?`,
+        confirmLabel: 'Delete subtask',
+        onConfirm: () => handleDeleteSubtask(task, subtaskId),
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [uid, isLocalMode, tasks],
+  );
+
+  const confirmDeleteBlock = useCallback(
+    (block: TimeBlockItem) => {
+      setPendingDeleteConfirm({
+        title: 'Delete time block?',
+        message: `Are you sure you want to delete "${block.title}"?`,
+        confirmLabel: 'Delete block',
+        onConfirm: () => handleDeleteBlock(block),
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [uid, isLocalMode],
+  );
+
+  const confirmDeleteJournalEntry = useCallback(
+    (entry: JournalEntryItem) => {
+      setPendingDeleteConfirm({
+        title: 'Delete journal entry?',
+        message: `Are you sure you want to delete "${entry.title}"?`,
+        confirmLabel: 'Delete entry',
+        onConfirm: () => handleDeleteJournalEntry(entry),
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [uid, isLocalMode],
+  );
+
+  const confirmDeleteLedgerEntry = useCallback(
+    (entry: LedgerEntryItem) => {
+      setPendingDeleteConfirm({
+        title: 'Delete ledger entry?',
+        message: `Are you sure you want to delete "${entry.title}"?`,
+        confirmLabel: 'Delete entry',
+        onConfirm: () => handleDeleteLedgerEntry(entry),
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [uid, isLocalMode],
+  );
+
+  const confirmDeleteAimMilestone = useCallback(
+    (aim: AimItem, milestoneId: string) => {
+      const msTitle = (aim.milestones ?? []).find((m) => m.id === milestoneId)?.title ?? 'this milestone';
+      setPendingDeleteConfirm({
+        title: 'Delete milestone?',
+        message: `Are you sure you want to delete "${msTitle}" from "${aim.title}"?`,
+        confirmLabel: 'Delete milestone',
+        onConfirm: () => handleDeleteAimMilestone(aim, milestoneId),
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [uid, isLocalMode, aims],
+  );
+
+  const confirmDeleteAim = useCallback(
+    (aim: AimItem) => {
+      setPendingDeleteConfirm({
+        title: 'Delete aim?',
+        message: `Are you sure you want to delete "${aim.title}" and its milestones?`,
+        confirmLabel: 'Delete aim',
+        onConfirm: () => handleDeleteAim(aim),
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [uid, isLocalMode],
+  );
 
   async function handleDeleteAim(aim: AimItem) {
     if (!uid) return;
@@ -3642,7 +3764,7 @@ function CadenceWorkspace() {
                 <>
               {activeTab === 'dashboard' && (
                 <DashboardView
-                  tasks={tasks}
+                  tasks={normalTasks}
                   blocks={blocks}
                   journalEntries={journalEntries}
                   aims={aims}
@@ -3651,11 +3773,11 @@ function CadenceWorkspace() {
                   onToggleSubtask={handleToggleSubtask}
                   onToggleSubtaskChild={handleToggleSubtaskChild}
                   onAddSubtask={handleAddSubtask}
-                  onDeleteSubtask={handleDeleteSubtask}
+                  onDeleteSubtask={confirmDeleteSubtask}
                   onReorderSubtasks={handleReorderSubtasks}
                   onToggleBlockCompleted={handleToggleBlockCompleted}
                   onUpdateBlock={handleUpdateBlock}
-                  onDeleteBlock={handleDeleteBlock}
+                  onDeleteBlock={confirmDeleteBlock}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                   onOpenSubtaskEditor={(task, subtask) =>
                     setEditingSubtaskTarget({ task, subtask })
@@ -3737,7 +3859,7 @@ function CadenceWorkspace() {
                     onSetAimStatus={handleSetAimStatus}
                     onAddMilestone={handleAddAimMilestone}
                     onToggleMilestone={handleToggleAimMilestone}
-                    onDeleteMilestone={handleDeleteAimMilestone}
+                    onDeleteMilestone={async (aim, msId) => confirmDeleteAimMilestone(aim, msId)}
                     onOpenMilestone={(aim, ms) => {
                       setActiveAimId(aim.id);
                       setActiveMilestoneTarget({ aimId: aim.id, milestoneId: ms.id });
@@ -3781,8 +3903,8 @@ function CadenceWorkspace() {
                     onSetAimStatus={handleSetAimStatus}
                     onToggleMilestone={handleToggleAimMilestone}
                     onAddMilestone={handleAddAimMilestone}
-                    onDeleteMilestone={handleDeleteAimMilestone}
-                    onDeleteAim={handleDeleteAim}
+                    onDeleteMilestone={async (aim, msId) => confirmDeleteAimMilestone(aim, msId)}
+                    onDeleteAim={async (aim) => confirmDeleteAim(aim)}
                     onToggleTask={handleToggleTask}
                     onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                     onCreateTaskForAim={(aim) => {
@@ -3808,7 +3930,7 @@ function CadenceWorkspace() {
 
               {activeTab === 'tasks' && (
                 <TasksView
-                  tasks={tasks}
+                  tasks={normalTasks}
                   aims={aims}
                   journalEntries={journalEntries}
                   scheduledBlockTaskIds={scheduledBlockTaskIds}
@@ -3825,9 +3947,9 @@ function CadenceWorkspace() {
                   onToggleSubtaskChild={handleToggleSubtaskChild}
                   onSaveDailyLogNote={handleSaveDailyLogNote}
                   onAddSubtask={handleAddSubtask}
-                  onDeleteSubtask={handleDeleteSubtask}
+                  onDeleteSubtask={confirmDeleteSubtask}
                   onReorderSubtasks={handleReorderSubtasks}
-                  onDeleteTask={handleDeleteTask}
+                  onDeleteTask={confirmDeleteTask}
                   onMoveOverdueToActive={handleMoveOverdueTaskToActive}
                   onMoveOverdueSubtaskToActive={handleMoveOverdueSubtaskToActive}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
@@ -3860,9 +3982,7 @@ function CadenceWorkspace() {
                     setEditingSubtaskTarget({ task, subtask })
                   }
                   onCreateTaskForDay={(dayKey) => {
-                    setPrefillCreateDueDate(dayKey);
-                    setOpenTaskCreateNonce((n) => n + 1);
-                    setActiveTab('tasks');
+                    setCalendarCreateDueDate(dayKey);
                   }}
                   onQuickCreateTaskForDay={handleQuickCreateTaskForDay}
                   onOpenBlocksForDay={(dayKey) => {
@@ -3906,11 +4026,11 @@ function CadenceWorkspace() {
                   onCreateBlock={handleCreateBlock}
                   onUpdateBlock={handleUpdateBlock}
                   onToggleBlockCompleted={handleToggleBlockCompleted}
-                  onDeleteBlock={handleDeleteBlock}
+                  onDeleteBlock={confirmDeleteBlock}
                   onToggleTask={handleToggleTask}
                   onToggleSubtask={handleToggleSubtask}
                   onAddSubtask={handleAddSubtask}
-                  onDeleteSubtask={handleDeleteSubtask}
+                  onDeleteSubtask={confirmDeleteSubtask}
                   onReorderSubtasks={handleReorderSubtasks}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                   onOpenSubtaskEditor={(task, subtask) =>
@@ -3944,11 +4064,11 @@ function CadenceWorkspace() {
                   onCreateEntry={handleCreateJournalEntry}
                   onUpdateEntry={handleUpdateJournalEntry}
                   onTogglePin={handleToggleJournalPin}
-                  onDeleteEntry={handleDeleteJournalEntry}
+                  onDeleteEntry={confirmDeleteJournalEntry}
                   onCreateLedgerEntry={handleCreateLedgerEntry}
                   onUpdateLedgerEntry={handleUpdateLedgerEntry}
                   onMarkLedgerReturned={handleMarkLedgerReturned}
-                  onDeleteLedgerEntry={handleDeleteLedgerEntry}
+                  onDeleteLedgerEntry={confirmDeleteLedgerEntry}
                   onRestoreArchivedTask={handleRestoreArchivedTask}
                   onDeleteWeeklySnapshot={handleDeleteWeeklySnapshot}
                   onToggleTask={handleToggleTask}
@@ -4039,14 +4159,14 @@ function CadenceWorkspace() {
         <Suspense fallback={null}>
           <ActiveOverdueModal
             mode={activeOverdueModalMode}
-            tasks={tasks}
+            tasks={normalTasks}
             onClose={() => setActiveOverdueModalMode(null)}
             onToggleTask={handleToggleTask}
             onToggleSubtask={handleToggleSubtask}
-            onDeleteTask={handleDeleteTask}
+            onDeleteTask={confirmDeleteTask}
             onMoveOverdueToActive={handleMoveOverdueTaskToActive}
             onMoveOverdueSubtaskToActive={handleMoveOverdueSubtaskToActive}
-            onDeleteSubtask={handleDeleteSubtask}
+            onDeleteSubtask={confirmDeleteSubtask}
             onOpenTaskEditor={(task) => {
               setActiveOverdueModalMode(null);
               setEditingTaskModalTarget(task);
@@ -4075,6 +4195,24 @@ function CadenceWorkspace() {
           onUpdateTask={handleUpdateTask}
           onScheduleSubtaskAsBlock={(parentTask, subtask) => {
             setCreatingDailyTaskOpen(false);
+            handleScheduleSubtaskAsBlock(parentTask, subtask);
+          }}
+        />
+      )}
+
+      {/* Create Task Modal (opened directly on Calendar page) */}
+      {calendarCreateDueDate && (
+        <TaskEditorModal
+          key={`calendar_create_${calendarCreateDueDate}`}
+          mode="create"
+          initialDueDate={calendarCreateDueDate}
+          aims={aims}
+          categories={allTaskCategories}
+          onClose={() => setCalendarCreateDueDate(null)}
+          onCreateTask={handleCreateTask}
+          onUpdateTask={handleUpdateTask}
+          onScheduleSubtaskAsBlock={(parentTask, subtask) => {
+            setCalendarCreateDueDate(null);
             handleScheduleSubtaskAsBlock(parentTask, subtask);
           }}
         />
@@ -4117,7 +4255,7 @@ function CadenceWorkspace() {
             categories={allTaskCategories}
             onClose={() => setEditingSubtaskTarget(null)}
             onSave={(updated) => handleUpdateSubtask(freshParent, updated)}
-            onDelete={(subId) => handleDeleteSubtask(freshParent, subId)}
+            onDelete={(subId) => confirmDeleteSubtask(freshParent, subId)}
             onScheduleBlock={(sub) => {
               setEditingSubtaskTarget(null);
               handleScheduleSubtaskAsBlock(freshParent, sub);
@@ -4125,6 +4263,24 @@ function CadenceWorkspace() {
           />
         );
       })()}
+
+      {/* Shared In-App Delete Confirmation Dialog */}
+      <DiscardConfirmDialog
+        open={pendingDeleteConfirm !== null}
+        title={pendingDeleteConfirm?.title ?? 'Confirm deletion'}
+        message={
+          pendingDeleteConfirm?.message ??
+          'Are you sure you want to delete this item?'
+        }
+        confirmLabel={pendingDeleteConfirm?.confirmLabel ?? 'Delete'}
+        cancelLabel="Cancel"
+        onCancel={() => setPendingDeleteConfirm(null)}
+        onConfirm={() => {
+          const current = pendingDeleteConfirm;
+          setPendingDeleteConfirm(null);
+          if (current) void current.onConfirm();
+        }}
+      />
 
       {/* Undo / Status Toast */}
       {toast && (

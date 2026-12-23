@@ -317,7 +317,7 @@ export function AimsView({
     () =>
       inspectedAim
         ? tasks
-            .filter((t) => t.aimId === inspectedAim.id)
+            .filter((t) => t.aimId === inspectedAim.id && !t.milestoneId)
             .sort((a, b) => Number(a.completed) - Number(b.completed))
         : [],
     [tasks, inspectedAim],

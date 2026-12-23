@@ -268,6 +268,8 @@ export interface TaskPayloadInput {
   subtasks?: SubtaskItem[];
   aimId?: string | null;
   milestoneId?: string | null;
+  aimOnly?: boolean;
+  manualActive?: boolean;
 }
 
 export async function createCadenceTask(
@@ -304,6 +306,12 @@ export async function createCadenceTask(
   }
   if (input.milestoneId) {
     payload.milestoneId = input.milestoneId.slice(0, 128);
+  }
+  if (input.aimOnly !== undefined) {
+    payload.aimOnly = Boolean(input.aimOnly);
+  }
+  if (input.manualActive !== undefined) {
+    payload.manualActive = Boolean(input.manualActive);
   }
   if (input.dailyReminderEnabled !== undefined) {
     payload.dailyReminderEnabled = Boolean(input.dailyReminderEnabled);
@@ -427,6 +435,8 @@ export async function updateCadenceTask(
     subtasks: cleanSubtasks(input.subtasks),
     aimId: input.aimId ? input.aimId.slice(0, 128) : null,
     milestoneId: input.milestoneId ? input.milestoneId.slice(0, 128) : null,
+    ...(input.aimOnly !== undefined ? { aimOnly: Boolean(input.aimOnly) } : {}),
+    ...(input.manualActive !== undefined ? { manualActive: Boolean(input.manualActive) } : {}),
     updatedAt: serverTimestamp(),
   };
 
@@ -467,6 +477,8 @@ export async function restoreCadenceTask(userId: string, task: TaskItem): Promis
   if (task.completedAtMillis != null) payload.completedAtMillis = task.completedAtMillis;
   if (task.aimId) payload.aimId = task.aimId.slice(0, 128);
   if (task.milestoneId) payload.milestoneId = task.milestoneId.slice(0, 128);
+  if (task.aimOnly !== undefined) payload.aimOnly = Boolean(task.aimOnly);
+  if (task.manualActive !== undefined) payload.manualActive = Boolean(task.manualActive);
   if (task.dailyReminderEnabled !== undefined) {
     payload.dailyReminderEnabled = task.dailyReminderEnabled;
     payload.dailyReminderHour = task.dailyReminderHour ?? 9;

@@ -37,6 +37,7 @@ import {
   resolveSubtaskPriority,
 } from '../lib/cadenceLogic';
 import { TaskProgressCalendar } from './TaskProgressCalendar';
+import { DiscardConfirmDialog } from './ModalDismissGuard';
 import {
   CADENCE_LIMITS,
   GUIDED_PROMPTS,
@@ -427,6 +428,7 @@ export function TaskProgressJournalView({
   const [logPinned, setLogPinned] = useState(false);
   const [savingLog, setSavingLog] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmBackOpen, setConfirmBackOpen] = useState(false);
 
   const displayTitle = subtask ? subtask.title : task.title;
   const displayPriority = subtask
@@ -573,6 +575,26 @@ export function TaskProgressJournalView({
   const subtasksList = task.subtasks ?? [];
   const childrenList = subtask?.children ?? [];
 
+  const hasUnsavedDrafts = Boolean(
+    newSubtaskDraft.trim() ||
+      (!editingEntry &&
+        (logTitle.trim() || logContent.trim() || logGratitude.trim() || logPromptA.trim())) ||
+      (editingEntry &&
+        (logTitle !== editingEntry.title ||
+          logContent !== editingEntry.content ||
+          logGratitude !== editingEntry.gratitude ||
+          logPromptA !== editingEntry.promptAnswer)) ||
+      (daily && dailyNoteDraft !== (activeDailyLog?.note ?? '')),
+  );
+
+  function handleRequestBack() {
+    if (hasUnsavedDrafts) {
+      setConfirmBackOpen(true);
+    } else {
+      onBack();
+    }
+  }
+
   return (
     <div className="max-w-6xl mx-auto space-y-6 cadence-fade-in">
       {/* Top Breadcrumb + Primary Actions */}
@@ -580,7 +602,7 @@ export function TaskProgressJournalView({
         <div className="flex flex-wrap items-center gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9] min-w-0">
           <button
             type="button"
-            onClick={onBack}
+            onClick={handleRequestBack}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#1A1D24] dark:text-[#F2F4F8] hover:border-[#4772FA] font-medium whitespace-nowrap cursor-pointer transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -1542,6 +1564,19 @@ export function TaskProgressJournalView({
           </div>
         </section>
       </div>
+
+      <DiscardConfirmDialog
+        open={confirmBackOpen}
+        title="Leave with unsaved drafts?"
+        message="You have unsaved notes or journal text entered on this page. Going back now will discard it."
+        confirmLabel="Discard & go back"
+        cancelLabel="Keep editing"
+        onCancel={() => setConfirmBackOpen(false)}
+        onConfirm={() => {
+          setConfirmBackOpen(false);
+          onBack();
+        }}
+      />
     </div>
   );
 }

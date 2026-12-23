@@ -95,6 +95,14 @@
           "type": "string",
           "description": "Optional ID of a parent Milestone inside the linked Aim (max 128 chars)."
         },
+        "aimOnly": {
+          "type": "boolean",
+          "description": "When true, this task was created inside an Aim or Milestone workspace and is hidden from normal task windows."
+        },
+        "manualActive": {
+          "type": "boolean",
+          "description": "When true and no due date is set, includes this task in the Active tasks list."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

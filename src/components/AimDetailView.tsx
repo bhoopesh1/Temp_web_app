@@ -55,6 +55,7 @@ import {
 } from '../types/cadence';
 import type { AimPayloadInput, JournalEntryInput } from '../lib/cadenceFirestore';
 import { TaskProgressCalendar } from './TaskProgressCalendar';
+import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
 
 interface AimDetailViewProps {
   aim: AimItem;
@@ -319,19 +320,60 @@ export function AimDetailView({
   );
   const [editTargetDateKey, setEditTargetDateKey] = useState(aim.targetDateKey ?? '');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [initialEditSnapshot, setInitialEditSnapshot] = useState('');
+  const [confirmBackOpen, setConfirmBackOpen] = useState(false);
+
+  const currentEditSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        editTitle,
+        editDesc,
+        editCategory,
+        editPriority,
+        editHorizon,
+        editHorizonYears,
+        editTargetDateKey,
+      }),
+    [editTitle, editDesc, editCategory, editPriority, editHorizon, editHorizonYears, editTargetDateKey],
+  );
+
+  const editDismissGuard = useModalDismissGuard({
+    isDirty: editModalOpen && currentEditSnapshot !== initialEditSnapshot,
+    onClose: () => setEditModalOpen(false),
+    enabled: editModalOpen,
+    busy: isSavingEdit,
+  });
 
   function openAimEditor() {
     if (!onUpdateAim) {
       onEditAim?.(aim);
       return;
     }
-    setEditTitle(aim.title);
-    setEditDesc(aim.description ?? '');
-    setEditCategory(aim.category || 'Personal');
-    setEditPriority(aim.priority ?? 'MEDIUM');
-    setEditHorizon(aim.horizon ?? '1Y');
-    setEditHorizonYears(aim.horizonYears ? String(aim.horizonYears) : '5');
-    setEditTargetDateKey(aim.targetDateKey ?? '');
+    const nextTitle = aim.title;
+    const nextDesc = aim.description ?? '';
+    const nextCat = aim.category || 'Personal';
+    const nextPrio: TaskPriority = aim.priority ?? 'MEDIUM';
+    const nextHor: AimHorizon = aim.horizon ?? '1Y';
+    const nextYears = aim.horizonYears ? String(aim.horizonYears) : '5';
+    const nextTarget = aim.targetDateKey ?? '';
+    setEditTitle(nextTitle);
+    setEditDesc(nextDesc);
+    setEditCategory(nextCat);
+    setEditPriority(nextPrio);
+    setEditHorizon(nextHor);
+    setEditHorizonYears(nextYears);
+    setEditTargetDateKey(nextTarget);
+    setInitialEditSnapshot(
+      JSON.stringify({
+        editTitle: nextTitle,
+        editDesc: nextDesc,
+        editCategory: nextCat,
+        editPriority: nextPrio,
+        editHorizon: nextHor,
+        editHorizonYears: nextYears,
+        editTargetDateKey: nextTarget,
+      }),
+    );
     setEditModalOpen(true);
   }
 
@@ -384,14 +426,21 @@ export function AimDetailView({
   );
 
   const linkedTasks = useMemo(
-    () => tasks.filter((t) => t.aimId === aim.id),
+    () => tasks.filter((t) => t.aimId === aim.id && !t.milestoneId),
     [tasks, aim.id],
   );
 
   const linkableTasks = useMemo(() => {
     const q = linkSearch.trim().toLowerCase();
     return tasks
-      .filter((t) => t.aimId !== aim.id && !t.completed && !isGeneralTask(t))
+      .filter(
+        (t) =>
+          t.aimId !== aim.id &&
+          !t.completed &&
+          !isGeneralTask(t) &&
+          !t.milestoneId &&
+          !t.aimOnly,
+      )
       .filter((t) => !q || t.title.toLowerCase().includes(q))
       .slice(0, 12);
   }, [tasks, aim.id, linkSearch]);
@@ -539,6 +588,22 @@ export function AimDetailView({
 
   const milestones = aim.milestones ?? [];
 
+  const hasUnsavedDrafts = Boolean(
+    newMilestoneTitle.trim() ||
+      newTaskTitle.trim() ||
+      logTitle.trim() ||
+      logContent.trim() ||
+      logGratitude.trim(),
+  );
+
+  function handleRequestBack() {
+    if (hasUnsavedDrafts) {
+      setConfirmBackOpen(true);
+    } else {
+      onBack();
+    }
+  }
+
   return (
     <div className="max-w-6xl mx-auto space-y-6 cadence-fade-in">
       {/* Breadcrumb + Primary Actions */}
@@ -546,7 +611,7 @@ export function AimDetailView({
         <div className="flex flex-wrap items-center gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9] min-w-0">
           <button
             type="button"
-            onClick={onBack}
+            onClick={handleRequestBack}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#1A1D24] dark:text-[#F2F4F8] hover:border-[#4772FA] font-medium whitespace-nowrap cursor-pointer transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -1350,9 +1415,8 @@ export function AimDetailView({
       {editModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !isSavingEdit) setEditModalOpen(false);
-          }}
+          onMouseDown={editDismissGuard.handleBackdropMouseDown}
+          onClick={editDismissGuard.handleBackdropClick}
         >
           <form
             onSubmit={handleSaveAimEdit}
@@ -1364,7 +1428,7 @@ export function AimDetailView({
               </h2>
               <button
                 type="button"
-                onClick={() => setEditModalOpen(false)}
+                onClick={editDismissGuard.handleRequestClose}
                 aria-label="Close"
                 className="p-1 rounded-lg text-[#5E6678] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] cursor-pointer"
               >
@@ -1467,7 +1531,7 @@ export function AimDetailView({
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setEditModalOpen(false)}
+                onClick={editDismissGuard.handleRequestClose}
                 className="px-3.5 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9] cursor-pointer"
               >
                 Cancel
@@ -1483,6 +1547,25 @@ export function AimDetailView({
           </form>
         </div>
       )}
+
+      <DiscardConfirmDialog
+        open={editDismissGuard.isConfirmOpen}
+        onCancel={editDismissGuard.cancelClose}
+        onConfirm={editDismissGuard.confirmDiscard}
+      />
+
+      <DiscardConfirmDialog
+        open={confirmBackOpen}
+        title="Leave with unsaved drafts?"
+        message="You have unsaved text entered on this aim page. Going back now will discard it."
+        confirmLabel="Discard & go back"
+        cancelLabel="Keep editing"
+        onCancel={() => setConfirmBackOpen(false)}
+        onConfirm={() => {
+          setConfirmBackOpen(false);
+          onBack();
+        }}
+      />
     </div>
   );
 }

@@ -147,6 +147,9 @@ export function TaskEditorModal({
   const [formDueTime, setFormDueTime] = useState(
     mode === 'edit' && editingTask ? toTimeInput(editingTask.dueAtMillis) : '',
   );
+  const [formManualActive, setFormManualActive] = useState(
+    mode === 'edit' && editingTask ? Boolean(editingTask.manualActive) : false,
+  );
   const [formReminder, setFormReminder] = useState(
     mode === 'edit' && editingTask ? editingTask.reminderEnabled : false,
   );
@@ -222,6 +225,7 @@ export function TaskEditorModal({
         formAimId,
         formDueDate,
         formDueTime,
+        formManualActive,
         formReminder,
         formDailyReminder,
         formDailyTime,
@@ -244,6 +248,7 @@ export function TaskEditorModal({
       formAimId,
       formDueDate,
       formDueTime,
+      formManualActive,
       formReminder,
       formDailyReminder,
       formDailyTime,
@@ -342,6 +347,9 @@ export function TaskEditorModal({
           dailyLogs: nextDailyLogs,
           subtasks: formSubtasks,
           aimId: formAimId || null,
+          milestoneId: editingTask.milestoneId ?? null,
+          aimOnly: Boolean(editingTask.aimOnly),
+          manualActive: formTaskType === 'STANDARD' && !dueAtMillis ? formManualActive : false,
           completed: nextCompleted,
           completedAtMillis: nextCompleted ? (editingTask.completedAtMillis ?? Date.now()) : null,
         });
@@ -366,6 +374,7 @@ export function TaskEditorModal({
             dailyLogs: nextDailyLogs,
             subtasks: formSubtasks,
             aimId: formAimId || null,
+            manualActive: formTaskType === 'STANDARD' && !dueAtMillis ? formManualActive : false,
           },
           { alsoCreateTimeBlock: createSeparateBlock },
         );
@@ -879,6 +888,37 @@ export function TaskEditorModal({
               </span>
             </label>
           </div>
+
+          {formTaskType === 'STANDARD' && !formDueDate && (
+            <div className="flex items-center justify-between gap-3 bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3.5 py-3">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                  Mark as Active (no due date)
+                </p>
+                <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                  Adds this task to your Active list until completed or given a due date.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={formManualActive}
+                aria-label="Mark as Active without due date"
+                onClick={() => setFormManualActive((prev) => !prev)}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4772FA] ${
+                  formManualActive
+                    ? 'bg-[#149E73] dark:bg-[#34D399]'
+                    : 'bg-[#CBD2DF] dark:bg-[#3A4150]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform duration-150 ${
+                    formManualActive ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
 
           <div className="bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-3.5 space-y-3">
             <label className="flex items-center justify-between cursor-pointer">

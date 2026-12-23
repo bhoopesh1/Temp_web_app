@@ -42,6 +42,7 @@ import {
   resolveSubtaskPriority,
 } from '../lib/cadenceLogic';
 import { TaskProgressCalendar } from './TaskProgressCalendar';
+import { DiscardConfirmDialog } from './ModalDismissGuard';
 import {
   CADENCE_LIMITS,
   JOURNAL_MOOD_META,
@@ -290,6 +291,7 @@ export function MilestoneDetailView({
   const [logGratitude, setLogGratitude] = useState('');
   const [isSavingLog, setIsSavingLog] = useState(false);
   const [confirmDeleteLogId, setConfirmDeleteLogId] = useState<string | null>(null);
+  const [confirmBackOpen, setConfirmBackOpen] = useState(false);
   const [mobileSection, setMobileSection] = useState<'tasks' | 'journal'>('tasks');
   const [selectedDayKey, setSelectedDayKey] = useState(todayKey);
   const [calendarMonthKey, setCalendarMonthKey] = useState(todayKey);
@@ -316,7 +318,14 @@ export function MilestoneDetailView({
   const linkableTasks = useMemo(() => {
     const q = linkSearch.trim().toLowerCase();
     return tasks
-      .filter((t) => !isGeneralTask(t) && t.milestoneId !== milestone.id && !t.completed)
+      .filter(
+        (t) =>
+          !isGeneralTask(t) &&
+          t.milestoneId !== milestone.id &&
+          !t.milestoneId &&
+          !t.aimOnly &&
+          !t.completed,
+      )
       .filter((t) => (!q ? true : t.title.toLowerCase().includes(q) || t.category.toLowerCase().includes(q)))
       .sort((a, b) => {
         const aSameAim = a.aimId === aim.id ? 0 : 1;
@@ -466,6 +475,25 @@ export function MilestoneDetailView({
     }
   }
 
+  const hasUnsavedDrafts = Boolean(
+    newTaskTitle.trim() ||
+      logTitle.trim() ||
+      logContent.trim() ||
+      logGratitude.trim() ||
+      (editingMeta &&
+        (titleDraft !== milestone.title ||
+          notesDraft !== (milestone.notes ?? '') ||
+          targetDateDraft !== (milestone.targetDateKey ?? ''))),
+  );
+
+  function handleRequestBack() {
+    if (hasUnsavedDrafts) {
+      setConfirmBackOpen(true);
+    } else {
+      onBack();
+    }
+  }
+
   return (
     <div className="max-w-6xl mx-auto space-y-6 cadence-fade-in">
       {/* Breadcrumb & Primary Completion Toggle */}
@@ -473,7 +501,7 @@ export function MilestoneDetailView({
         <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
           <button
             type="button"
-            onClick={onBack}
+            onClick={handleRequestBack}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] hover:border-[#4772FA] font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -484,7 +512,7 @@ export function MilestoneDetailView({
           </span>
           <button
             type="button"
-            onClick={onBack}
+            onClick={handleRequestBack}
             className="text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] truncate max-w-[180px] cursor-pointer"
           >
             {aim.title}
@@ -1431,6 +1459,19 @@ export function MilestoneDetailView({
           </div>
         </section>
       </div>
+
+      <DiscardConfirmDialog
+        open={confirmBackOpen}
+        title="Leave with unsaved drafts?"
+        message="You have unsaved changes entered on this milestone page. Going back now will discard them."
+        confirmLabel="Discard & go back"
+        cancelLabel="Keep editing"
+        onCancel={() => setConfirmBackOpen(false)}
+        onConfirm={() => {
+          setConfirmBackOpen(false);
+          onBack();
+        }}
+      />
     </div>
   );
 }

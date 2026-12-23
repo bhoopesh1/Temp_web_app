@@ -194,6 +194,8 @@ service cloud.firestore {
                'subtasks',
                'aimId',
                'milestoneId',
+               'aimOnly',
+               'manualActive',
                'createdAt',
                'updatedAt'
              ]) &&
@@ -227,6 +229,8 @@ service cloud.firestore {
              (!('subtasks' in data) || isValidSubtasksList(data.subtasks)) &&
              (!('aimId' in data) || data.aimId == null || (data.aimId is string && data.aimId.size() <= 128)) &&
              (!('milestoneId' in data) || data.milestoneId == null || (data.milestoneId is string && data.milestoneId.size() <= 128)) &&
+             (!('aimOnly' in data) || data.aimOnly is bool) &&
+             (!('manualActive' in data) || data.manualActive is bool) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -286,6 +290,8 @@ service cloud.firestore {
                            'subtasks',
                            'aimId',
                            'milestoneId',
+                           'aimOnly',
+                           'manualActive',
                            'updatedAt'
                          ])
                        );
