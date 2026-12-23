@@ -224,7 +224,7 @@ export function TasksView({
   }, [externalAimFilterId, onConsumeExternalAimFilter]);
 
   const scopeCounts = useMemo(
-    () => computeScopeCountsWithSubtasks(tasks, nowMillis, { excludeGeneral: true }),
+    () => computeScopeCountsWithSubtasks(tasks, nowMillis),
     [tasks, nowMillis],
   );
 
@@ -235,9 +235,8 @@ export function TasksView({
   }, [aims]);
 
   const categories = useMemo(() => {
-    const set = new Set<string>(PRESET_CATEGORIES.filter((c) => c !== 'Daily'));
+    const set = new Set<string>(PRESET_CATEGORIES);
     for (const t of tasks) {
-      if (isGeneralTask(t)) continue;
       if (t.category) set.add(t.category);
       for (const s of t.subtasks ?? []) {
         if (s.category) set.add(s.category);
@@ -259,13 +258,12 @@ export function TasksView({
         searchQuery,
         nowMillis,
         selectedAimId,
-        { excludeGeneral: true },
       ),
     [tasks, scope, selectedPriority, selectedCategory, searchQuery, nowMillis, selectedAimId],
   );
 
   const inspectedTask = useMemo(
-    () => tasks.find((t) => t.id === inspectedTaskId && !isGeneralTask(t)) ?? null,
+    () => tasks.find((t) => t.id === inspectedTaskId) ?? null,
     [tasks, inspectedTaskId],
   );
 
@@ -336,6 +334,7 @@ export function TasksView({
 
   const scopes: { id: TaskFilterScope; label: string }[] = [
     { id: 'TODAY', label: 'Today' },
+    { id: 'GENERAL', label: 'Daily' },
     { id: 'UPCOMING', label: 'Upcoming' },
     { id: 'OVERDUE', label: 'Overdue' },
     { id: 'ALL', label: 'All' },

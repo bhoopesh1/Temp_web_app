@@ -141,6 +141,9 @@ import { SubtaskEditorModal } from './components/SubtaskEditorModal';
 const AimsView = lazy(() =>
   import('./components/AimsView').then((m) => ({ default: m.AimsView })),
 );
+const AimDetailView = lazy(() =>
+  import('./components/AimDetailView').then((m) => ({ default: m.AimDetailView })),
+);
 const MilestoneDetailView = lazy(() =>
   import('./components/MilestoneDetailView').then((m) => ({
     default: m.MilestoneDetailView,
@@ -354,6 +357,7 @@ function CadenceWorkspace() {
   const [externalSelectJournalEntryId, setExternalSelectJournalEntryId] = useState<string | null>(
     null,
   );
+  const [activeAimId, setActiveAimId] = useState<string | null>(null);
   const [activeMilestoneTarget, setActiveMilestoneTarget] = useState<{
     aimId: string;
     milestoneId: string;
@@ -364,6 +368,7 @@ function CadenceWorkspace() {
     returnTab: CadenceTab;
     returnLabel: string;
     returnMilestone?: { aimId: string; milestoneId: string } | null;
+    returnAimId?: string | null;
   } | null>(null);
   const [activeOverdueModalMode, setActiveOverdueModalMode] = useState<
     'active' | 'overdue' | null
@@ -1627,6 +1632,11 @@ function CadenceWorkspace() {
     setActiveTab('aims');
   }, []);
 
+  const resolvedActiveAim = useMemo(() => {
+    if (!activeAimId) return null;
+    return aims.find((a) => a.id === activeAimId) ?? null;
+  }, [activeAimId, aims]);
+
   const resolvedActiveMilestone = useMemo(() => {
     if (!activeMilestoneTarget) return null;
     const aim = aims.find((a) => a.id === activeMilestoneTarget.aimId);
@@ -1651,6 +1661,7 @@ function CadenceWorkspace() {
       returnTab: activeTaskJournalTarget.returnTab,
       returnLabel: activeTaskJournalTarget.returnLabel,
       returnMilestone: activeTaskJournalTarget.returnMilestone ?? null,
+      returnAimId: activeTaskJournalTarget.returnAimId ?? null,
     };
   }, [activeTaskJournalTarget, tasks]);
 
@@ -1661,6 +1672,7 @@ function CadenceWorkspace() {
       originTab: CadenceTab,
       originLabel: string,
       originMilestone?: { aimId: string; milestoneId: string } | null,
+      originAimId?: string | null,
     ) => {
       setActiveTaskJournalTarget({
         taskId: task.id,
@@ -1668,6 +1680,7 @@ function CadenceWorkspace() {
         returnTab: originTab,
         returnLabel: originLabel,
         returnMilestone: originMilestone ?? null,
+        returnAimId: originAimId ?? null,
       });
     },
     [],
@@ -3213,6 +3226,67 @@ function CadenceWorkspace() {
     });
   }
 
+  async function handleCreateTaskForAimInline(aim: AimItem, title: string) {
+    const cleanTitle = title.trim().slice(0, CADENCE_LIMITS.TITLE_MAX);
+    if (!cleanTitle) return;
+    await handleCreateTask({
+      title: cleanTitle,
+      notes: '',
+      priority: aim.priority ?? 'MEDIUM',
+      category: aim.category || 'Personal',
+      aimId: aim.id,
+      milestoneId: null,
+      dueAtMillis: null,
+      reminderEnabled: false,
+      taskType: 'STANDARD',
+      subtasks: [],
+    });
+    setToast({ message: `Added "${cleanTitle}" to aim "${aim.title}"` });
+  }
+
+  async function handleLinkTaskToAim(task: TaskItem, aimId: string | null) {
+    const keepMilestone =
+      aimId && task.aimId === aimId ? (task.milestoneId ?? null) : null;
+    await handleUpdateTask(task.id, {
+      title: task.title,
+      notes: task.notes,
+      priority: task.priority,
+      category: task.category,
+      aimId,
+      milestoneId: keepMilestone,
+      dueAtMillis: task.dueAtMillis,
+      reminderEnabled: task.reminderEnabled,
+      dailyReminderEnabled: task.dailyReminderEnabled,
+      dailyReminderHour: task.dailyReminderHour,
+      dailyReminderMinute: task.dailyReminderMinute,
+      dailyReminderRandomEnabled: task.dailyReminderRandomEnabled,
+      dailyReminderRandomCount: task.dailyReminderRandomCount,
+      dailyReminderRandomStartHour: task.dailyReminderRandomStartHour,
+      dailyReminderRandomEndHour: task.dailyReminderRandomEndHour,
+      taskType: task.taskType,
+      priorityBySubtasks: task.priorityBySubtasks,
+      dailyLogs: task.dailyLogs,
+      subtasks: task.subtasks,
+      completed: task.completed,
+      completedAtMillis: task.completedAtMillis,
+    });
+    setToast({
+      message: aimId ? `Linked "${task.title}" to aim` : `Unlinked "${task.title}" from aim`,
+    });
+  }
+
+  async function handleCreateAimJournalLog(input: JournalEntryInput) {
+    await handleCreateJournalEntry(input);
+    setToast({
+      message: 'Saved aim progress log to Journal',
+      actionLabel: 'Open Journal',
+      onAction: () => {
+        setJournalExternalSection('reflections');
+        setActiveTab('journal');
+      },
+    });
+  }
+
   async function handleAddAimMilestone(aim: AimItem, title: string) {
     const cleanTitle = title.trim().slice(0, CADENCE_LIMITS.SUBTASK_TITLE_MAX);
     if (!cleanTitle) return;
@@ -3373,6 +3447,7 @@ function CadenceWorkspace() {
             setActiveTaskJournalTarget(null);
             if (tab === 'aims') {
               setActiveMilestoneTarget(null);
+              setActiveAimId(null);
             }
             setActiveTab(tab);
             setIsMobileSidebarOpen(false);
@@ -3496,6 +3571,9 @@ function CadenceWorkspace() {
                   onBack={() => {
                     const ret = resolvedActiveTaskJournal;
                     setActiveTaskJournalTarget(null);
+                    if (ret.returnAimId !== undefined) {
+                      setActiveAimId(ret.returnAimId);
+                    }
                     if (ret.returnMilestone) {
                       setActiveMilestoneTarget(ret.returnMilestone);
                     }
@@ -3607,6 +3685,11 @@ function CadenceWorkspace() {
                     tasks={tasks}
                     blocks={blocks}
                     journalEntries={journalEntries}
+                    backLabel={
+                      resolvedActiveAim && resolvedActiveAim.id === resolvedActiveMilestone.aim.id
+                        ? `Back to ${resolvedActiveAim.title}`
+                        : 'Back to Aims'
+                    }
                     onBack={() => setActiveMilestoneTarget(null)}
                     onUpdateMilestone={handleUpdateAimMilestone}
                     onCreateTaskForMilestone={handleCreateTaskForMilestone}
@@ -3639,8 +3722,53 @@ function CadenceWorkspace() {
                         'aims',
                         resolvedActiveMilestone.milestone.title,
                         activeMilestoneTarget,
+                        activeAimId,
                       )
                     }
+                  />
+                ) : resolvedActiveAim ? (
+                  <AimDetailView
+                    aim={resolvedActiveAim}
+                    tasks={tasks}
+                    blocks={blocks}
+                    journalEntries={journalEntries}
+                    onBack={() => setActiveAimId(null)}
+                    onUpdateAim={handleUpdateAim}
+                    onSetAimStatus={handleSetAimStatus}
+                    onAddMilestone={handleAddAimMilestone}
+                    onToggleMilestone={handleToggleAimMilestone}
+                    onDeleteMilestone={handleDeleteAimMilestone}
+                    onOpenMilestone={(aim, ms) => {
+                      setActiveAimId(aim.id);
+                      setActiveMilestoneTarget({ aimId: aim.id, milestoneId: ms.id });
+                    }}
+                    onCreateTaskForAim={handleCreateTaskForAimInline}
+                    onLinkTaskToAim={handleLinkTaskToAim}
+                    onToggleTask={handleToggleTask}
+                    onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
+                    onScheduleTaskBlock={(task) => {
+                      setSelectedDayKey(todayKey);
+                      setPrefillBlockTask(task);
+                      setActiveTab('blocks');
+                    }}
+                    onOpenTaskJournal={(task, subtask) =>
+                      handleOpenTaskJournal(
+                        task,
+                        subtask,
+                        'aims',
+                        resolvedActiveAim.title,
+                        null,
+                        resolvedActiveAim.id,
+                      )
+                    }
+                    onCreateJournalLog={handleCreateAimJournalLog}
+                    onTogglePinJournal={handleToggleJournalPin}
+                    onDeleteJournalLog={handleDeleteJournalEntry}
+                    onOpenJournalEntry={(entry) => {
+                      setExternalSelectJournalEntryId(entry.id);
+                      setJournalExternalSection('reflections');
+                      setActiveTab('journal');
+                    }}
                   />
                 ) : (
                   <AimsView
@@ -3671,6 +3799,7 @@ function CadenceWorkspace() {
                       setExternalTasksAimFilterId(aim.id);
                       setActiveTab('tasks');
                     }}
+                    onOpenAim={(aim) => setActiveAimId(aim.id)}
                     onOpenMilestone={(aim, ms) =>
                       setActiveMilestoneTarget({ aimId: aim.id, milestoneId: ms.id })
                     }

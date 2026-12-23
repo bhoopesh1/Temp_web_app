@@ -22,14 +22,17 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildEntityProgressCalendarMonthData,
   buildMilestoneTimeline,
   capitalizeLeadingLetter,
   computeMilestoneProgress,
   formatAimHorizonLabel,
+  formatDayChipLabel,
   formatDueAtMillis,
   formatDurationShort,
   getSubtaskChildProgress,
   getSubtaskProgress,
+  getTaskCreationDayKey,
   getTaskJournalLogCount,
   getTodayDayKey,
   hasIncompleteSubtasks,
@@ -38,6 +41,7 @@ import {
   resolveSubtaskCategory,
   resolveSubtaskPriority,
 } from '../lib/cadenceLogic';
+import { TaskProgressCalendar } from './TaskProgressCalendar';
 import {
   CADENCE_LIMITS,
   JOURNAL_MOOD_META,
@@ -58,6 +62,7 @@ interface MilestoneDetailViewProps {
   blocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
   onBack: () => void;
+  backLabel?: string;
   onUpdateMilestone: (
     aim: AimItem,
     milestoneId: string,
@@ -243,6 +248,7 @@ export function MilestoneDetailView({
   blocks,
   journalEntries,
   onBack,
+  backLabel = 'Back to Aims',
   onUpdateMilestone,
   onCreateTaskForMilestone,
   onLinkTaskToMilestone,
@@ -285,6 +291,9 @@ export function MilestoneDetailView({
   const [isSavingLog, setIsSavingLog] = useState(false);
   const [confirmDeleteLogId, setConfirmDeleteLogId] = useState<string | null>(null);
   const [mobileSection, setMobileSection] = useState<'tasks' | 'journal'>('tasks');
+  const [selectedDayKey, setSelectedDayKey] = useState(todayKey);
+  const [calendarMonthKey, setCalendarMonthKey] = useState(todayKey);
+  const [timelineScope, setTimelineScope] = useState<'all' | 'day'>('all');
 
   const progress = useMemo(
     () => computeMilestoneProgress(milestone, tasks, blocks, journalEntries),
@@ -322,6 +331,59 @@ export function MilestoneDetailView({
     () => buildMilestoneTimeline(milestone, tasks, journalEntries),
     [milestone, tasks, journalEntries],
   );
+
+  const selectedDayEventsCount = useMemo(
+    () => timelineEvents.filter((ev) => ev.dayKey === selectedDayKey).length,
+    [timelineEvents, selectedDayKey],
+  );
+
+  const visibleTimelineEvents = useMemo(
+    () =>
+      timelineScope === 'day'
+        ? timelineEvents.filter((ev) => ev.dayKey === selectedDayKey)
+        : timelineEvents,
+    [timelineEvents, timelineScope, selectedDayKey],
+  );
+
+  const calendarData = useMemo(() => {
+    const msTaskIds = new Set(milestoneTasks.map((t) => t.id));
+    const logsByDay = new Map<string, number>();
+    for (const j of journalEntries) {
+      if (j.milestoneId === milestone.id || (j.taskId && msTaskIds.has(j.taskId))) {
+        logsByDay.set(j.dayKey, (logsByDay.get(j.dayKey) ?? 0) + 1);
+      }
+    }
+    const blockMinsByDay = new Map<string, number>();
+    for (const b of blocks) {
+      if (b.linkedTaskId && msTaskIds.has(b.linkedTaskId)) {
+        const dur = Math.max(CADENCE_LIMITS.DURATION_MIN, b.durationMinutes);
+        blockMinsByDay.set(b.dayKey, (blockMinsByDay.get(b.dayKey) ?? 0) + dur);
+      }
+    }
+    const creationDayKey = getTaskCreationDayKey(aim, todayKey);
+    const completedDayKey =
+      milestone.completed && milestone.completedAtMillis
+        ? new Date(milestone.completedAtMillis).toISOString().slice(0, 10)
+        : null;
+    return buildEntityProgressCalendarMonthData({
+      creationDayKey,
+      targetDayKey: milestone.targetDateKey ?? null,
+      isCompleted: Boolean(milestone.completed),
+      completedDayKey,
+      logsByDay,
+      blockMinsByDay,
+      monthAnchorKey: calendarMonthKey,
+      selectedDayKey,
+    });
+  }, [milestone, milestoneTasks, aim, journalEntries, blocks, todayKey, calendarMonthKey, selectedDayKey]);
+
+  function handleSelectCalendarDay(dayKey: string) {
+    setSelectedDayKey(dayKey);
+    if (dayKey.slice(0, 7) !== calendarMonthKey.slice(0, 7)) {
+      setCalendarMonthKey(`${dayKey.slice(0, 7)}-01`);
+    }
+    setLogDayKey(dayKey);
+  }
 
   const trendPoints = useMemo(() => {
     return journalEntries
@@ -415,7 +477,7 @@ export function MilestoneDetailView({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] hover:border-[#4772FA] font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Aims</span>
+            <span>{backLabel}</span>
           </button>
           <span className="text-[#5E6678] dark:text-[#8E97A6]" aria-hidden="true">
             /
@@ -630,6 +692,16 @@ export function MilestoneDetailView({
           todayKey={todayKey}
         />
       </section>
+
+      {/* Color-Coded Milestone Progress Calendar */}
+      <TaskProgressCalendar
+        data={calendarData}
+        selectedDayKey={selectedDayKey}
+        todayKey={todayKey}
+        onSelectDay={handleSelectCalendarDay}
+        onChangeMonth={setCalendarMonthKey}
+        onJumpToday={() => handleSelectCalendarDay(todayKey)}
+      />
 
       {/* Mobile Section Switcher */}
       <div className="flex lg:hidden items-center gap-1 p-1 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029]">
@@ -1186,30 +1258,72 @@ export function MilestoneDetailView({
 
           {/* Timeline Feed */}
           <div className="space-y-2.5">
-            <h3 className="text-xs font-semibold text-[#5E6678] dark:text-[#A2ABB9]">
-              Progress Timeline ({timelineEvents.length})
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-[#5E6678] dark:text-[#A2ABB9]">
+                Progress Timeline ({visibleTimelineEvents.length})
+              </h3>
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#F6F7FB] dark:bg-[#171A22] border border-[#E7ECF3] dark:border-[#272C38]">
+                <button
+                  type="button"
+                  onClick={() => setTimelineScope('all')}
+                  className={`px-2 py-0.5 rounded text-[10px] font-medium whitespace-nowrap cursor-pointer ${
+                    timelineScope === 'all'
+                      ? 'bg-white dark:bg-[#232732] text-[#1A1D24] dark:text-[#F2F4F8]'
+                      : 'text-[#5E6678] dark:text-[#A2ABB9]'
+                  }`}
+                >
+                  All Days ({timelineEvents.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTimelineScope('day')}
+                  className={`px-2 py-0.5 rounded text-[10px] font-medium whitespace-nowrap cursor-pointer ${
+                    timelineScope === 'day'
+                      ? 'bg-[#149E73] text-white'
+                      : 'text-[#5E6678] dark:text-[#A2ABB9]'
+                  }`}
+                >
+                  This Day ({selectedDayEventsCount})
+                </button>
+              </div>
+            </div>
 
-            {timelineEvents.length === 0 ? (
+            {visibleTimelineEvents.length === 0 ? (
               <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] py-2">
-                No reflections or completed tasks yet. Every check-in and completed task will build your history here.
+                {timelineScope === 'day'
+                  ? `No reflections or task events recorded on ${formatDayChipLabel(selectedDayKey)}.`
+                  : 'No reflections or completed tasks yet. Every check-in and completed task will build your history here.'}
               </p>
             ) : (
               <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
-                {timelineEvents.map((ev) => {
+                {visibleTimelineEvents.map((ev) => {
+                  const isSelectedEvent = ev.dayKey === selectedDayKey;
                   if (ev.kind === 'journal' && ev.journalEntry) {
                     const entry = ev.journalEntry;
                     const moodMeta = JOURNAL_MOOD_META[entry.mood];
                     const confirming = confirmDeleteLogId === entry.id;
                     return (
-                      <li key={ev.id} className="py-3 space-y-1.5">
+                      <li
+                        key={ev.id}
+                        className={`py-3 space-y-1.5 ${
+                          timelineScope === 'all' && isSelectedEvent
+                            ? 'bg-[#ECFDF5]/60 dark:bg-[#0D3A2C]/25 -mx-2 px-2 rounded-lg'
+                            : ''
+                        }`}
+                      >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <p className="text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8] break-words">
                               {entry.title}
                             </p>
                             <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono tabular-nums">{entry.dayKey}</span>
+                              <span
+                                className={`font-mono tabular-nums ${
+                                  isSelectedEvent ? 'text-[#149E73] dark:text-[#34D399] font-semibold' : ''
+                                }`}
+                              >
+                                {entry.dayKey}
+                              </span>
                               <span>·</span>
                               <span className={moodMeta.toneClass}>{moodMeta.label}</span>
                               <span>·</span>

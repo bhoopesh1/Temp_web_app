@@ -3370,4 +3370,432 @@ export function buildTaskCalendarMonthData(params: {
   };
 }
 
+// ==========================================
+// AIM TIMELINE, ENTITY PROGRESS CALENDAR & JOURNAL ALLOTMENT HELPERS
+// ==========================================
+
+export interface AimTimelineEvent {
+  id: string;
+  kind: 'journal' | 'milestone_journal' | 'task_journal' | 'milestone_done' | 'aim_achieved';
+  dayKey: string;
+  timestampMillis: number;
+  title: string;
+  subtitle?: string;
+  contextLabel?: string;
+  progressPercent?: number | null;
+  journalEntry?: JournalEntryItem;
+}
+
+export function buildAimTimeline(
+  aim: AimItem,
+  tasks: TaskItem[],
+  journalEntries: JournalEntryItem[],
+): AimTimelineEvent[] {
+  const events: AimTimelineEvent[] = [];
+  const milestoneById = new Map((aim.milestones ?? []).map((m) => [m.id, m]));
+  const aimTaskIds = new Set(tasks.filter((t) => t.aimId === aim.id).map((t) => t.id));
+  const taskById = new Map(tasks.map((t) => [t.id, t]));
+
+  for (const j of journalEntries) {
+    const matchesAim = j.aimId === aim.id;
+    const matchesTask = Boolean(j.taskId && aimTaskIds.has(j.taskId));
+    if (!matchesAim && !matchesTask) continue;
+
+    const ts =
+      j.createdAt?.toDate().getTime() ??
+      j.localCreatedAtMillis ??
+      parseDayKey(j.dayKey)?.getTime() ??
+      0;
+
+    if (j.taskId) {
+      const linkedTask = taskById.get(j.taskId);
+      events.push({
+        id: `aj_${j.id}`,
+        kind: 'task_journal',
+        dayKey: j.dayKey,
+        timestampMillis: ts,
+        title: j.title,
+        subtitle: j.content.trim() || undefined,
+        contextLabel: linkedTask ? `Task: ${linkedTask.title}` : 'Task log',
+        progressPercent: typeof j.progressPercent === 'number' ? j.progressPercent : null,
+        journalEntry: j,
+      });
+    } else if (j.milestoneId) {
+      const ms = milestoneById.get(j.milestoneId);
+      events.push({
+        id: `aj_${j.id}`,
+        kind: 'milestone_journal',
+        dayKey: j.dayKey,
+        timestampMillis: ts,
+        title: j.title,
+        subtitle: j.content.trim() || undefined,
+        contextLabel: ms ? `Milestone: ${ms.title}` : 'Milestone log',
+        progressPercent: typeof j.progressPercent === 'number' ? j.progressPercent : null,
+        journalEntry: j,
+      });
+    } else {
+      events.push({
+        id: `aj_${j.id}`,
+        kind: 'journal',
+        dayKey: j.dayKey,
+        timestampMillis: ts,
+        title: j.title,
+        subtitle: j.content.trim() || undefined,
+        progressPercent: typeof j.progressPercent === 'number' ? j.progressPercent : null,
+        journalEntry: j,
+      });
+    }
+  }
+
+  for (const ms of aim.milestones ?? []) {
+    if (ms.completed && ms.completedAtMillis) {
+      events.push({
+        id: `ams_done_${ms.id}`,
+        kind: 'milestone_done',
+        dayKey: formatDayKey(new Date(ms.completedAtMillis)),
+        timestampMillis: ms.completedAtMillis,
+        title: `Completed milestone: ${ms.title}`,
+        progressPercent: 100,
+      });
+    }
+  }
+
+  if (aim.status === 'ACHIEVED' && aim.achievedAtMillis) {
+    events.push({
+      id: `a_achieved_${aim.id}`,
+      kind: 'aim_achieved',
+      dayKey: formatDayKey(new Date(aim.achievedAtMillis)),
+      timestampMillis: aim.achievedAtMillis,
+      title: `Achieved aim: ${aim.title}`,
+      progressPercent: 100,
+    });
+  }
+
+  return events.sort((a, b) => {
+    if (a.dayKey !== b.dayKey) return b.dayKey.localeCompare(a.dayKey);
+    return b.timestampMillis - a.timestampMillis;
+  });
+}
+
+export function buildEntityProgressCalendarMonthData(params: {
+  creationDayKey: string;
+  targetDayKey: string | null;
+  isCompleted: boolean;
+  completedDayKey: string | null;
+  logsByDay: Map<string, number>;
+  blockMinsByDay: Map<string, number>;
+  monthAnchorKey: string;
+  selectedDayKey: string;
+  nowMillis?: number;
+}): TaskCalendarMonthData {
+  const {
+    creationDayKey,
+    targetDayKey,
+    isCompleted,
+    completedDayKey,
+    logsByDay,
+    blockMinsByDay,
+    monthAnchorKey,
+    selectedDayKey,
+  } = params;
+  const nowMillis = params.nowMillis ?? Date.now();
+  const todayKey = formatDayKey(new Date(nowMillis));
+
+  const anchorDate = parseDayKey(monthAnchorKey) ?? parseDayKey(todayKey) ?? new Date(nowMillis);
+  const year = anchorDate.getFullYear();
+  const monthIndex = anchorDate.getMonth();
+  const firstOfMonth = new Date(year, monthIndex, 1);
+  const monthTotalDays = new Date(year, monthIndex + 1, 0).getDate();
+  const monthLabel = firstOfMonth.toLocaleDateString('en-US', {
+    month: 'long',
+    year: 'numeric',
+  });
+
+  const isOverdue = !isCompleted && targetDayKey != null && targetDayKey < todayKey;
+  const overdueDaysCount =
+    isOverdue && targetDayKey ? Math.max(1, diffDaysBetweenKeys(targetDayKey, todayKey) || 1) : 0;
+  const daysUntilDue =
+    targetDayKey && !isCompleted ? diffDaysBetweenKeys(todayKey, targetDayKey) : null;
+  const daysSinceCreation = Math.max(1, diffDaysBetweenKeys(creationDayKey, todayKey) + 1);
+
+  const startDow = firstOfMonth.getDay();
+  const totalGridCells = startDow + monthTotalDays > 35 ? 42 : 35;
+
+  const overdueRangeStart =
+    isOverdue && targetDayKey
+      ? creationDayKey <= targetDayKey
+        ? creationDayKey
+        : targetDayKey
+      : null;
+
+  let monthCompletedCount = 0;
+  let monthDaysElapsed = 0;
+  let monthLoggedDaysCount = 0;
+
+  const cells: TaskCalendarCell[] = [];
+  for (let i = 0; i < totalGridCells; i++) {
+    const cellDate = new Date(year, monthIndex, 1 - startDow + i);
+    const dayKey = formatDayKey(cellDate);
+    const inCurrentMonth = cellDate.getMonth() === monthIndex;
+    const isToday = dayKey === todayKey;
+    const isSelected = dayKey === selectedDayKey;
+    const logCount = logsByDay.get(dayKey) ?? 0;
+    const blockMinutes = blockMinsByDay.get(dayKey) ?? 0;
+    const cellCompleted = isCompleted && completedDayKey === dayKey;
+
+    if (inCurrentMonth) {
+      if (cellCompleted) monthCompletedCount += 1;
+      if (dayKey <= todayKey) monthDaysElapsed += 1;
+      if (logCount > 0) monthLoggedDaysCount += 1;
+    }
+
+    let colorState: TaskCalendarColorState = 'neutral';
+    if (isOverdue && targetDayKey && overdueRangeStart) {
+      if (dayKey >= overdueRangeStart && dayKey <= targetDayKey) {
+        colorState = 'overdue';
+      }
+    } else if (!isCompleted) {
+      if (targetDayKey) {
+        const rangeStart = creationDayKey <= targetDayKey ? creationDayKey : targetDayKey;
+        if (dayKey > todayKey && dayKey <= targetDayKey) {
+          colorState = 'upcoming';
+        } else if (creationDayKey > todayKey && dayKey >= rangeStart && dayKey <= targetDayKey) {
+          colorState = 'upcoming';
+        } else if (dayKey >= creationDayKey && dayKey <= todayKey) {
+          colorState = 'active';
+        }
+      } else {
+        if (dayKey >= creationDayKey && dayKey <= todayKey) {
+          colorState = 'active';
+        } else if (creationDayKey > todayKey && dayKey === creationDayKey) {
+          colorState = 'upcoming';
+        }
+      }
+    } else if (completedDayKey) {
+      const doneStart = creationDayKey <= completedDayKey ? creationDayKey : completedDayKey;
+      if (dayKey >= doneStart && dayKey <= completedDayKey) {
+        colorState = 'active';
+      }
+    }
+
+    const readableDate = cellDate.toLocaleDateString('en-US', {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    const statusParts: string[] = [];
+    if (isSelected) statusParts.push('Selected day');
+    if (isToday) statusParts.push('Today');
+    if (colorState === 'overdue') statusParts.push('Overdue window');
+    else if (colorState === 'upcoming') statusParts.push('Upcoming');
+    else if (colorState === 'active') statusParts.push('Active');
+    if (cellCompleted) statusParts.push('Completed');
+    if (logCount > 0) statusParts.push(`${logCount} journal ${logCount === 1 ? 'log' : 'logs'}`);
+    if (blockMinutes > 0) statusParts.push(`${formatDurationShort(blockMinutes)} focused`);
+
+    cells.push({
+      dayKey,
+      dayNumber: cellDate.getDate(),
+      inCurrentMonth,
+      isToday,
+      isSelected,
+      colorState,
+      isCompleted: cellCompleted,
+      isCreationDay: dayKey === creationDayKey,
+      isDueDay: targetDayKey === dayKey,
+      logCount,
+      hasNote: false,
+      blockMinutes,
+      accessibilityLabel: `${readableDate}${statusParts.length > 0 ? ` — ${statusParts.join(', ')}` : ''}`,
+    });
+  }
+
+  return {
+    monthAnchorKey: formatDayKey(firstOfMonth),
+    monthLabel,
+    year,
+    monthIndex,
+    isDaily: false,
+    isOverdue,
+    isCompleted,
+    creationDayKey,
+    dueDayKey: targetDayKey,
+    completedDayKey,
+    streak: 0,
+    monthCompletedCount,
+    monthDaysElapsed,
+    monthTotalDays,
+    monthLoggedDaysCount,
+    overdueDaysCount,
+    daysUntilDue,
+    daysSinceCreation,
+    cells,
+  };
+}
+
+export interface JournalAllotmentCell {
+  dayKey: string;
+  dayNumber: number;
+  inCurrentMonth: boolean;
+  isToday: boolean;
+  isSelected: boolean;
+  reflectionsCount: number;
+  taskLogsCount: number;
+  dailyDoneCount: number;
+  dailyTotalCount: number;
+  dailyNotesCount: number;
+  blocksCount: number;
+  blocksDoneCount: number;
+  blockMinutes: number;
+  totalActivity: number;
+  accessibilityLabel: string;
+}
+
+export interface JournalAllotmentMonthData {
+  monthAnchorKey: string;
+  monthLabel: string;
+  monthReflectionsCount: number;
+  monthDailyCheckInsCount: number;
+  monthTaskLogsCount: number;
+  monthBlocksCount: number;
+  monthBlockMinutes: number;
+  cells: JournalAllotmentCell[];
+}
+
+export function buildJournalAllotmentMonthData(params: {
+  entries: JournalEntryItem[];
+  tasks: TaskItem[];
+  blocks: TimeBlockItem[];
+  monthAnchorKey: string;
+  selectedDayKey: string;
+  nowMillis?: number;
+}): JournalAllotmentMonthData {
+  const { entries, tasks, blocks, monthAnchorKey, selectedDayKey } = params;
+  const nowMillis = params.nowMillis ?? Date.now();
+  const todayKey = formatDayKey(new Date(nowMillis));
+
+  const anchorDate = parseDayKey(monthAnchorKey) ?? parseDayKey(todayKey) ?? new Date(nowMillis);
+  const year = anchorDate.getFullYear();
+  const monthIndex = anchorDate.getMonth();
+  const firstOfMonth = new Date(year, monthIndex, 1);
+  const monthTotalDays = new Date(year, monthIndex + 1, 0).getDate();
+  const monthLabel = firstOfMonth.toLocaleDateString('en-US', {
+    month: 'long',
+    year: 'numeric',
+  });
+
+  const reflectionsByDay = new Map<string, number>();
+  const taskLogsByDay = new Map<string, number>();
+  for (const e of entries) {
+    if (e.taskId || e.milestoneId || e.aimId) {
+      taskLogsByDay.set(e.dayKey, (taskLogsByDay.get(e.dayKey) ?? 0) + 1);
+    } else {
+      reflectionsByDay.set(e.dayKey, (reflectionsByDay.get(e.dayKey) ?? 0) + 1);
+    }
+  }
+
+  const dailyTasksList = tasks.filter((t) => isGeneralTask(t));
+  const dailyDoneByDay = new Map<string, number>();
+  const dailyNotesByDay = new Map<string, number>();
+  for (const t of dailyTasksList) {
+    for (const lg of t.dailyLogs ?? []) {
+      if (lg.completed) {
+        dailyDoneByDay.set(lg.dayKey, (dailyDoneByDay.get(lg.dayKey) ?? 0) + 1);
+      }
+      if (lg.note?.trim()) {
+        dailyNotesByDay.set(lg.dayKey, (dailyNotesByDay.get(lg.dayKey) ?? 0) + 1);
+      }
+    }
+  }
+
+  const blocksByDay = new Map<string, { total: number; done: number; minutes: number }>();
+  for (const b of blocks) {
+    const prev = blocksByDay.get(b.dayKey) ?? { total: 0, done: 0, minutes: 0 };
+    prev.total += 1;
+    if (b.completed) prev.done += 1;
+    prev.minutes += Math.max(CADENCE_LIMITS.DURATION_MIN, b.durationMinutes);
+    blocksByDay.set(b.dayKey, prev);
+  }
+
+  const startDow = firstOfMonth.getDay();
+  const totalGridCells = startDow + monthTotalDays > 35 ? 42 : 35;
+
+  let monthReflectionsCount = 0;
+  let monthDailyCheckInsCount = 0;
+  let monthTaskLogsCount = 0;
+  let monthBlocksCount = 0;
+  let monthBlockMinutes = 0;
+
+  const cells: JournalAllotmentCell[] = [];
+  for (let i = 0; i < totalGridCells; i++) {
+    const cellDate = new Date(year, monthIndex, 1 - startDow + i);
+    const dayKey = formatDayKey(cellDate);
+    const inCurrentMonth = cellDate.getMonth() === monthIndex;
+    const isToday = dayKey === todayKey;
+    const isSelected = dayKey === selectedDayKey;
+
+    const reflectionsCount = reflectionsByDay.get(dayKey) ?? 0;
+    const taskLogsCount = taskLogsByDay.get(dayKey) ?? 0;
+    const dailyDoneCount = dailyDoneByDay.get(dayKey) ?? 0;
+    const dailyNotesCount = dailyNotesByDay.get(dayKey) ?? 0;
+    const blockStat = blocksByDay.get(dayKey) ?? { total: 0, done: 0, minutes: 0 };
+
+    if (inCurrentMonth) {
+      monthReflectionsCount += reflectionsCount;
+      monthDailyCheckInsCount += dailyDoneCount;
+      monthTaskLogsCount += taskLogsCount;
+      monthBlocksCount += blockStat.total;
+      monthBlockMinutes += blockStat.minutes;
+    }
+
+    const totalActivity =
+      reflectionsCount + taskLogsCount + dailyDoneCount + dailyNotesCount + blockStat.total;
+
+    const readable = cellDate.toLocaleDateString('en-US', {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    const parts: string[] = [];
+    if (isSelected) parts.push('Selected day');
+    if (isToday) parts.push('Today');
+    if (reflectionsCount > 0) parts.push(`${reflectionsCount} reflection${reflectionsCount === 1 ? '' : 's'}`);
+    if (dailyDoneCount > 0) parts.push(`${dailyDoneCount}/${dailyTasksList.length} daily done`);
+    if (blockStat.total > 0) parts.push(`${blockStat.total} time block${blockStat.total === 1 ? '' : 's'}`);
+    if (taskLogsCount > 0) parts.push(`${taskLogsCount} task/milestone log${taskLogsCount === 1 ? '' : 's'}`);
+
+    cells.push({
+      dayKey,
+      dayNumber: cellDate.getDate(),
+      inCurrentMonth,
+      isToday,
+      isSelected,
+      reflectionsCount,
+      taskLogsCount,
+      dailyDoneCount,
+      dailyTotalCount: dailyTasksList.length,
+      dailyNotesCount,
+      blocksCount: blockStat.total,
+      blocksDoneCount: blockStat.done,
+      blockMinutes: blockStat.minutes,
+      totalActivity,
+      accessibilityLabel: `${readable}${parts.length > 0 ? ` — ${parts.join(', ')}` : ' — No entries'}`,
+    });
+  }
+
+  return {
+    monthAnchorKey: formatDayKey(firstOfMonth),
+    monthLabel,
+    monthReflectionsCount,
+    monthDailyCheckInsCount,
+    monthTaskLogsCount,
+    monthBlocksCount,
+    monthBlockMinutes,
+    cells,
+  };
+}
+
+
 

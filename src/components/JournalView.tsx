@@ -3,10 +3,12 @@ import { useDoubleTapList } from '../lib/useDoubleTap';
 import {
   ArrowUpRight,
   BookOpen,
+  CalendarDays,
   Check,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Flame,
   Lock,
   Pencil,
@@ -19,11 +21,15 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildJournalAllotmentMonthData,
   capitalizeLeadingLetter,
   computeGeneralTaskStreak,
   computeJournalMetrics,
   countTaskSubtaskSteps,
   filterAndSortJournalEntries,
+  formatDayChipLabel,
+  formatDurationShort,
+  formatRange,
   formatTaskCategoryDisplay,
   getDailyLogForDay,
   getSubtaskChildProgress,
@@ -57,6 +63,7 @@ import {
   type WeeklyProgressSnapshot,
 } from '../types/cadence';
 import type { JournalEntryInput, LedgerEntryInput } from '../lib/cadenceFirestore';
+import { JournalAllotmentCalendar } from './JournalAllotmentCalendar';
 import { LendingRentalsSection } from './LendingRentalsSection';
 import { WeeklyProgressSection } from './WeeklyProgressSection';
 import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
@@ -170,6 +177,8 @@ export function JournalView({
   const [expandedDailyIds, setExpandedDailyIds] = useState<Record<string, boolean>>({});
   const [dailyNoteDrafts, setDailyNoteDrafts] = useState<Record<string, string>>({});
   const [savingDailyNoteKey, setSavingDailyNoteKey] = useState<string | null>(null);
+  const [allotmentDayKey, setAllotmentDayKey] = useState(todayKey);
+  const [allotmentMonthKey, setAllotmentMonthKey] = useState(todayKey);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<JournalEntryItem | null>(null);
@@ -393,11 +402,59 @@ export function JournalView({
       });
   }, [tasks, todayKey]);
 
-  const hasTodayReflection = useMemo(
-    () => entries.some((e) => e.dayKey === todayKey),
-    [entries, todayKey],
+  const hasSelectedDayReflection = useMemo(
+    () => entries.some((e) => e.dayKey === allotmentDayKey),
+    [entries, allotmentDayKey],
   );
-  const showStandaloneTodayDailyCard = !hasTodayReflection || !activeEntry;
+  const showStandaloneDailyCard =
+    !hasSelectedDayReflection || !activeEntry || activeEntry.dayKey !== allotmentDayKey;
+
+  const allotmentMonthData = useMemo(
+    () =>
+      buildJournalAllotmentMonthData({
+        entries,
+        tasks,
+        blocks,
+        monthAnchorKey: allotmentMonthKey,
+        selectedDayKey: allotmentDayKey,
+      }),
+    [entries, tasks, blocks, allotmentMonthKey, allotmentDayKey],
+  );
+
+  const selectedDayAllotment = useMemo(() => {
+    const dayReflections = entries.filter(
+      (e) => e.dayKey === allotmentDayKey && !e.taskId && !e.milestoneId && !e.aimId,
+    );
+    const dayProgressLogs = entries.filter(
+      (e) => e.dayKey === allotmentDayKey && Boolean(e.taskId || e.milestoneId || e.aimId),
+    );
+    const dayBlocks = [...blocks]
+      .filter((b) => b.dayKey === allotmentDayKey)
+      .sort((a, b) => a.startMinuteOfDay - b.startMinuteOfDay);
+    const dayBlocksDone = dayBlocks.filter((b) => b.completed).length;
+    const dayBlockMinutes = dayBlocks.reduce(
+      (acc, b) => acc + Math.max(5, b.durationMinutes),
+      0,
+    );
+    const dailyDoneCount = dailyTasks.filter((t) =>
+      isTaskCompletedForDay(t, allotmentDayKey),
+    ).length;
+    return {
+      dayReflections,
+      dayProgressLogs,
+      dayBlocks,
+      dayBlocksDone,
+      dayBlockMinutes,
+      dailyDoneCount,
+      dailyTotalCount: dailyTasks.length,
+    };
+  }, [entries, blocks, dailyTasks, allotmentDayKey]);
+
+  const aimTitleLookup = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of aims) map.set(a.id, a.title);
+    return map;
+  }, [aims]);
 
   async function handleSaveDailyProgress(task: TaskItem, targetDayKey: string) {
     if (!onSaveDailyLogNote) return;
@@ -892,9 +949,10 @@ export function JournalView({
     });
   }
 
-  function openNewEntry() {
+  function openNewEntry(dayKeyOverride?: string) {
+    const targetDay = dayKeyOverride ?? allotmentDayKey ?? todayKey;
     setEditingEntry(null);
-    setFormDayKey(todayKey);
+    setFormDayKey(targetDay);
     setFormTitle('');
     setFormMood('CALM');
     setFormEnergy(4);
@@ -907,7 +965,7 @@ export function JournalView({
     setFormPinned(false);
     setInitialModalSnapshot(
       buildJournalSnapshot({
-        dayKey: todayKey,
+        dayKey: targetDay,
         title: '',
         mood: 'CALM',
         energy: 4,
@@ -1171,7 +1229,7 @@ export function JournalView({
 
           <button
             type="button"
-            onClick={openNewEntry}
+            onClick={() => openNewEntry()}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4772FA] hover:bg-[#3860DF] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -1180,8 +1238,237 @@ export function JournalView({
         </div>
       </div>
 
-      {/* Standalone Today's Daily Tasks Card when today has no reflection yet */}
-      {showStandaloneTodayDailyCard && renderDailyTasksSection(todayKey, true)}
+      {/* Journal Allotment Calendar Monitor + Selected-Day Summary */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <div className="lg:col-span-7">
+          <JournalAllotmentCalendar
+            data={allotmentMonthData}
+            selectedDayKey={allotmentDayKey}
+            todayKey={todayKey}
+            onSelectDay={(dk) => {
+              setAllotmentDayKey(dk);
+              if (dk.slice(0, 7) !== allotmentMonthKey.slice(0, 7)) {
+                setAllotmentMonthKey(`${dk.slice(0, 7)}-01`);
+              }
+            }}
+            onChangeMonth={(nextMonth) => setAllotmentMonthKey(nextMonth)}
+            onJumpToday={() => {
+              setAllotmentDayKey(todayKey);
+              setAllotmentMonthKey(todayKey);
+            }}
+            onCreateReflectionForDay={(dk) => openNewEntry(dk)}
+          />
+        </div>
+
+        <section
+          aria-label={`Allotment summary for ${allotmentDayKey}`}
+          className="lg:col-span-5 bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-5 space-y-4"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <CalendarDays className="w-4 h-4 text-[#149E73] dark:text-[#34D399] shrink-0" />
+                <h2 className="font-display text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8] truncate">
+                  {allotmentDayKey === todayKey
+                    ? 'Today’s Allotment'
+                    : formatDayChipLabel(allotmentDayKey)}
+                </h2>
+              </div>
+              <p className="text-[11px] font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9] mt-0.5">
+                {allotmentDayKey} · {selectedDayAllotment.dayReflections.length} refl ·{' '}
+                {selectedDayAllotment.dailyDoneCount}/{selectedDayAllotment.dailyTotalCount} daily ·{' '}
+                {selectedDayAllotment.dayBlocks.length} blocks ·{' '}
+                {selectedDayAllotment.dayProgressLogs.length} logs
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openNewEntry(allotmentDayKey)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] hover:border-[#4772FA] text-[11px] font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <Plus className="w-3 h-3 text-[#4772FA] dark:text-[#6C92FF]" />
+              <span>Reflect</span>
+            </button>
+          </div>
+
+          <div className="space-y-3 text-xs">
+            {/* Reflections */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <span className="w-2 h-2 rounded-full bg-[#4772FA]" />
+                  Reflections
+                </span>
+                <span className="font-mono tabular-nums">
+                  {selectedDayAllotment.dayReflections.length}
+                </span>
+              </div>
+              {selectedDayAllotment.dayReflections.length === 0 ? (
+                <p className="text-[11px] text-[#8E97A6]">No reflections logged on this day.</p>
+              ) : (
+                <div className="divide-y divide-[#EEF1F6] dark:divide-[#272C38] rounded-xl bg-[#F6F7FB] dark:bg-[#171A22] px-3">
+                  {selectedDayAllotment.dayReflections.map((refl) => (
+                    <button
+                      key={refl.id}
+                      type="button"
+                      onClick={() => {
+                        setEntryScope('ALL');
+                        setSelectedMood(null);
+                        setPinnedOnly(false);
+                        setSearchQuery('');
+                        setSelectedEntryId(refl.id);
+                      }}
+                      className="w-full py-2 flex items-center justify-between gap-2 text-left hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-colors cursor-pointer"
+                    >
+                      <span className="truncate font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                        {refl.title}
+                      </span>
+                      <span className={`shrink-0 text-[11px] ${JOURNAL_MOOD_META[refl.mood].toneClass}`}>
+                        {JOURNAL_MOOD_META[refl.mood].label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Time Blocks */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <span className="w-2 h-2 rounded-full bg-[#D97706]" />
+                  Time Blocks
+                </span>
+                <span className="font-mono tabular-nums">
+                  {selectedDayAllotment.dayBlocksDone}/{selectedDayAllotment.dayBlocks.length}
+                  {selectedDayAllotment.dayBlockMinutes > 0
+                    ? ` · ${formatDurationShort(selectedDayAllotment.dayBlockMinutes)}`
+                    : ''}
+                </span>
+              </div>
+              {selectedDayAllotment.dayBlocks.length === 0 ? (
+                <p className="text-[11px] text-[#8E97A6]">No time blocks scheduled on this day.</p>
+              ) : (
+                <div className="divide-y divide-[#EEF1F6] dark:divide-[#272C38] rounded-xl bg-[#F6F7FB] dark:bg-[#171A22] px-3 max-h-36 overflow-y-auto">
+                  {selectedDayAllotment.dayBlocks.map((b) => (
+                    <div
+                      key={b.id}
+                      className="py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {b.completed ? (
+                          <Check className="w-3 h-3 text-[#149E73] shrink-0" />
+                        ) : (
+                          <Clock className="w-3 h-3 text-[#D97706] shrink-0" />
+                        )}
+                        <span
+                          className={`truncate ${
+                            b.completed
+                              ? 'line-through text-[#8E97A6]'
+                              : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                          }`}
+                        >
+                          {b.title}
+                        </span>
+                      </div>
+                      <span className="font-mono tabular-nums text-[10px] text-[#5E6678] dark:text-[#A2ABB9] shrink-0 whitespace-nowrap">
+                        {formatRange(b.startMinuteOfDay, b.durationMinutes)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Task / Milestone / Aim Logs */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <span className="w-2 h-2 rounded-full bg-[#7C3AED]" />
+                  Task, Milestone &amp; Aim Logs
+                </span>
+                <span className="font-mono tabular-nums">
+                  {selectedDayAllotment.dayProgressLogs.length}
+                </span>
+              </div>
+              {selectedDayAllotment.dayProgressLogs.length === 0 ? (
+                <p className="text-[11px] text-[#8E97A6]">No progress logs recorded on this day.</p>
+              ) : (
+                <div className="divide-y divide-[#EEF1F6] dark:divide-[#272C38] rounded-xl bg-[#F6F7FB] dark:bg-[#171A22] px-3 max-h-36 overflow-y-auto">
+                  {selectedDayAllotment.dayProgressLogs.map((log) => {
+                    const taskInfo = log.taskId
+                      ? log.subtaskId
+                        ? taskLookup.get(`${log.taskId}::${log.subtaskId}`)
+                        : taskLookup.get(log.taskId)
+                      : null;
+                    const msInfo =
+                      log.aimId && log.milestoneId
+                        ? milestoneLookup.get(`${log.aimId}::${log.milestoneId}`)
+                        : null;
+                    const aimTitle = log.aimId ? aimTitleLookup.get(log.aimId) : null;
+                    const contextLabel = taskInfo
+                      ? taskInfo.subtask
+                        ? `${taskInfo.task.title} / ${taskInfo.subtask.title}`
+                        : taskInfo.task.title
+                      : msInfo
+                        ? `${msInfo.aimTitle} / ${msInfo.milestoneTitle}`
+                        : aimTitle ?? '';
+                    return (
+                      <div key={log.id} className="py-2 flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEntryScope('ALL');
+                            setSelectedMood(null);
+                            setPinnedOnly(false);
+                            setSearchQuery('');
+                            setSelectedEntryId(log.id);
+                          }}
+                          className="min-w-0 text-left cursor-pointer group"
+                        >
+                          <p className="truncate font-medium text-[#1A1D24] dark:text-[#F2F4F8] group-hover:text-[#4772FA] dark:group-hover:text-[#6C92FF]">
+                            {log.title}
+                          </p>
+                          {contextLabel && (
+                            <p className="truncate text-[10px] text-[#5E6678] dark:text-[#A2ABB9]">
+                              {contextLabel}
+                              {log.progressPercent !== undefined && log.progressPercent !== null
+                                ? ` · ${Math.round(log.progressPercent)}%`
+                                : ''}
+                            </p>
+                          )}
+                        </button>
+                        {log.taskId && onOpenTaskJournalById ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenTaskJournalById(log.taskId!, log.subtaskId ?? null)}
+                            title="Open Task Progress Journal"
+                            className="p-1 text-[#5E6678] hover:text-[#4772FA] dark:hover:text-[#6C92FF] shrink-0 cursor-pointer"
+                          >
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </button>
+                        ) : log.aimId && log.milestoneId && onOpenMilestone ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenMilestone(log.aimId!, log.milestoneId!)}
+                            title="Open Milestone"
+                            className="p-1 text-[#5E6678] hover:text-[#4772FA] dark:hover:text-[#6C92FF] shrink-0 cursor-pointer"
+                          >
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Daily Tasks Card synced to selected calendar day when no reflection matches that day */}
+      {showStandaloneDailyCard && renderDailyTasksSection(allotmentDayKey, true)}
 
       {/* Journal Page View */}
       {filteredEntries.length === 0 ? (
@@ -1200,7 +1487,7 @@ export function JournalView({
           {entries.length === 0 ? (
             <button
               type="button"
-              onClick={openNewEntry}
+              onClick={() => openNewEntry()}
               className="px-4 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-semibold cursor-pointer"
             >
               Write First Page

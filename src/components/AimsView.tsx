@@ -63,6 +63,7 @@ interface AimsViewProps {
   onCreateTaskForAim: (aim: AimItem) => void;
   onScheduleTaskAsBlock: (task: TaskItem) => void;
   onFilterTasksByAim?: (aim: AimItem) => void;
+  onOpenAim?: (aim: AimItem) => void;
   onOpenMilestone?: (aim: AimItem, milestone: SubtaskItem) => void;
 }
 
@@ -116,6 +117,7 @@ export function AimsView({
   onCreateTaskForAim,
   onScheduleTaskAsBlock,
   onFilterTasksByAim,
+  onOpenAim,
   onOpenMilestone,
 }: AimsViewProps) {
   const [statusFilter, setStatusFilter] = useState<AimStatus | 'ALL'>('ACTIVE');
@@ -473,7 +475,8 @@ export function AimsView({
       <div
         key={aim.id}
         onClick={() => setInspectedAimId(aim.id)}
-        onDoubleClick={() => openEditModal(aim)}
+        onDoubleClick={() => (onOpenAim ? onOpenAim(aim) : openEditModal(aim))}
+        title={onOpenAim ? 'Click to inspect · Double-click to open full Aim page' : undefined}
         className={`rounded-2xl border p-5 space-y-3.5 transition-colors cursor-pointer select-none ${
           isInspected
             ? 'bg-[#EDF0F7]/75 dark:bg-[#232732] border-[#4772FA]'
@@ -560,6 +563,18 @@ export function AimsView({
             onClick={(e) => e.stopPropagation()}
             onDoubleClick={(e) => e.stopPropagation()}
           >
+            {onOpenAim && (
+              <button
+                type="button"
+                onClick={() => onOpenAim(aim)}
+                aria-label={`Open "${aim.title}" workspace`}
+                title="Open Aim workspace"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA] text-[11px] font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <span>Open</span>
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => openEditModal(aim)}
@@ -960,14 +975,26 @@ export function AimsView({
                   </p>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setInspectedAimId(null)}
-                aria-label="Close aim inspector"
-                className="p-1.5 rounded-lg text-[#5E6678] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onOpenAim && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAim(inspectedAim)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    <span>Open</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setInspectedAimId(null)}
+                  aria-label="Close aim inspector"
+                  className="p-1.5 rounded-lg text-[#5E6678] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {inspectedAim.description && (
