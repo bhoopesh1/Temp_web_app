@@ -141,13 +141,6 @@ export function TaskEditorModal({
   const [formAimId, setFormAimId] = useState<string>(
     mode === 'edit' && editingTask ? (editingTask.aimId ?? '') : (initialAimId ?? ''),
   );
-  const [formMilestoneId, setFormMilestoneId] = useState<string>(
-    mode === 'edit' && editingTask ? (editingTask.milestoneId ?? '') : '',
-  );
-  const selectedAimMilestones = useMemo(() => {
-    if (!formAimId) return [];
-    return aims.find((a) => a.id === formAimId)?.milestones ?? [];
-  }, [aims, formAimId]);
   const [formDueDate, setFormDueDate] = useState(
     mode === 'edit' && editingTask ? toDateInput(editingTask.dueAtMillis) : initialDueDate,
   );
@@ -230,7 +223,6 @@ export function TaskEditorModal({
         formPriority,
         formCategory,
         formAimId,
-        formMilestoneId,
         formDueDate,
         formDueTime,
         formManualActive,
@@ -254,7 +246,6 @@ export function TaskEditorModal({
       formPriority,
       formCategory,
       formAimId,
-      formMilestoneId,
       formDueDate,
       formDueTime,
       formManualActive,
@@ -356,8 +347,8 @@ export function TaskEditorModal({
           dailyLogs: nextDailyLogs,
           subtasks: formSubtasks,
           aimId: formAimId || null,
-          milestoneId: formAimId ? (formMilestoneId || null) : null,
-          aimOnly: formAimId ? Boolean(editingTask.aimOnly) : false,
+          milestoneId: editingTask.milestoneId ?? null,
+          aimOnly: Boolean(editingTask.aimOnly),
           manualActive: formTaskType === 'STANDARD' && !dueAtMillis ? formManualActive : false,
           completed: nextCompleted,
           completedAtMillis: nextCompleted ? (editingTask.completedAtMillis ?? Date.now()) : null,
@@ -383,7 +374,6 @@ export function TaskEditorModal({
             dailyLogs: nextDailyLogs,
             subtasks: formSubtasks,
             aimId: formAimId || null,
-            milestoneId: formAimId ? (formMilestoneId || null) : null,
             manualActive: formTaskType === 'STANDARD' && !dueAtMillis ? formManualActive : false,
           },
           { alsoCreateTimeBlock: createSeparateBlock },
@@ -843,57 +833,32 @@ export function TaskEditorModal({
           </div>
 
           {aims.length > 0 && (
-            <div className="space-y-3">
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
-                  Aim (Long-Term Goal)
-                </span>
-                <select
-                  value={formAimId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    if (nextId !== formAimId) {
-                      setFormMilestoneId('');
-                    }
-                    setFormAimId(nextId);
-                    if (mode === 'create' && !categoryTouched && nextId) {
-                      const matched = aims.find((a) => a.id === nextId);
-                      if (matched?.category) setFormCategory(matched.category);
-                    }
-                  }}
-                  className="w-full text-xs bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
-                >
-                  <option value="">No linked aim</option>
-                  {aims
-                    .filter((a) => a.status !== 'ACHIEVED' || a.id === formAimId)
-                    .map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.title} ({a.category} · {formatAimHorizonShort(a.horizon, a.horizonYears)})
-                      </option>
-                    ))}
-                </select>
-              </label>
-
-              {formAimId && selectedAimMilestones.length > 0 && (
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
-                    Milestone
-                  </span>
-                  <select
-                    value={formMilestoneId}
-                    onChange={(e) => setFormMilestoneId(e.target.value)}
-                    className="w-full text-xs bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
-                  >
-                    <option value="">No milestone (Aim-level linked task)</option>
-                    {selectedAimMilestones.map((ms) => (
-                      <option key={ms.id} value={ms.id}>
-                        {ms.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-            </div>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
+                Aim (Long-Term Goal)
+              </span>
+              <select
+                value={formAimId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setFormAimId(nextId);
+                  if (mode === 'create' && !categoryTouched && nextId) {
+                    const matched = aims.find((a) => a.id === nextId);
+                    if (matched?.category) setFormCategory(matched.category);
+                  }
+                }}
+                className="w-full text-xs bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
+              >
+                <option value="">No linked aim</option>
+                {aims
+                  .filter((a) => a.status !== 'ACHIEVED' || a.id === formAimId)
+                  .map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.title} ({a.category} · {formatAimHorizonShort(a.horizon, a.horizonYears)})
+                    </option>
+                  ))}
+              </select>
+            </label>
           )}
 
           <div className="grid grid-cols-2 gap-3">

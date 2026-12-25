@@ -1210,25 +1210,10 @@ export async function importCadenceTasksBatch(
       category: cleanCategory(typeof t.category === 'string' ? t.category : 'Personal'),
       reminderEnabled: Boolean(t.reminderEnabled),
       completed: Boolean(t.completed),
-      taskType: t.taskType === 'GENERAL' ? 'GENERAL' : 'STANDARD',
-      priorityBySubtasks: Boolean(t.priorityBySubtasks),
-      dailyLogs: cleanDailyLogs(Array.isArray(t.dailyLogs) ? t.dailyLogs : []),
       subtasks: cleanSubtasks(Array.isArray(t.subtasks) ? t.subtasks : []),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (typeof t.aimId === 'string' && t.aimId.trim()) {
-      docData.aimId = t.aimId.trim().slice(0, 128);
-    }
-    if (typeof t.milestoneId === 'string' && t.milestoneId.trim()) {
-      docData.milestoneId = t.milestoneId.trim().slice(0, 128);
-    }
-    if (t.aimOnly !== undefined) {
-      docData.aimOnly = Boolean(t.aimOnly);
-    }
-    if (t.manualActive !== undefined) {
-      docData.manualActive = Boolean(t.manualActive);
-    }
     if (typeof t.dueAtMillis === 'number' && t.dueAtMillis >= 0) {
       docData.dueAtMillis = Math.round(t.dueAtMillis);
     }
@@ -1313,9 +1298,6 @@ export async function applyMergedLanPayloadToFirestore(
         dailyLogs: cleanDailyLogs(t.dailyLogs),
         subtasks: cleanSubtasks(t.subtasks),
         aimId: t.aimId ? t.aimId.slice(0, 128) : null,
-        milestoneId: t.milestoneId ? t.milestoneId.slice(0, 128) : null,
-        ...(t.aimOnly !== undefined ? { aimOnly: Boolean(t.aimOnly) } : {}),
-        ...(t.manualActive !== undefined ? { manualActive: Boolean(t.manualActive) } : {}),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -1353,9 +1335,6 @@ export async function applyMergedLanPayloadToFirestore(
       if (t.dueAtMillis != null) data.dueAtMillis = t.dueAtMillis;
       if (t.completed && t.completedAtMillis != null) data.completedAtMillis = t.completedAtMillis;
       if (t.aimId) data.aimId = t.aimId.slice(0, 128);
-      if (t.milestoneId) data.milestoneId = t.milestoneId.slice(0, 128);
-      if (t.aimOnly !== undefined) data.aimOnly = Boolean(t.aimOnly);
-      if (t.manualActive !== undefined) data.manualActive = Boolean(t.manualActive);
       batch.set(ref, data);
     }
     opCount += 1;
@@ -1448,18 +1427,10 @@ export async function applyMergedLanPayloadToFirestore(
         promptAnswer: cleanStr(j.promptAnswer, CADENCE_LIMITS.PROMPT_A_MAX),
         tags: cleanTags(j.tags),
         pinned: Boolean(j.pinned),
-        aimId: j.aimId ? j.aimId.slice(0, 128) : null,
-        milestoneId: j.milestoneId ? j.milestoneId.slice(0, 128) : null,
-        taskId: j.taskId ? j.taskId.slice(0, 128) : null,
-        subtaskId: j.subtaskId ? j.subtaskId.slice(0, 64) : null,
-        progressPercent:
-          typeof j.progressPercent === 'number' && Number.isFinite(j.progressPercent)
-            ? Math.max(0, Math.min(100, Math.round(j.progressPercent)))
-            : null,
         updatedAt: serverTimestamp(),
       });
     } else {
-      const journalData: Record<string, unknown> = {
+      batch.set(ref, {
         userId,
         dayKey: j.dayKey,
         title: cleanStr(j.title, CADENCE_LIMITS.TITLE_MAX),
@@ -1473,15 +1444,7 @@ export async function applyMergedLanPayloadToFirestore(
         pinned: Boolean(j.pinned),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      };
-      if (j.aimId) journalData.aimId = j.aimId.slice(0, 128);
-      if (j.milestoneId) journalData.milestoneId = j.milestoneId.slice(0, 128);
-      if (j.taskId) journalData.taskId = j.taskId.slice(0, 128);
-      if (j.subtaskId) journalData.subtaskId = j.subtaskId.slice(0, 64);
-      if (typeof j.progressPercent === 'number' && Number.isFinite(j.progressPercent)) {
-        journalData.progressPercent = Math.max(0, Math.min(100, Math.round(j.progressPercent)));
-      }
-      batch.set(ref, journalData);
+      });
     }
     opCount += 1;
     totalMutations += 1;

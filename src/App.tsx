@@ -2246,9 +2246,6 @@ function CadenceWorkspace() {
           priority: task.priority,
           category: task.category,
           aimId: task.aimId ?? null,
-          milestoneId: task.milestoneId ?? null,
-          aimOnly: Boolean(task.aimOnly),
-          manualActive: Boolean(task.manualActive),
           dueAtMillis: task.dueAtMillis ?? null,
           reminderEnabled: task.reminderEnabled,
           dailyReminderEnabled: task.dailyReminderEnabled,
@@ -2447,19 +2444,6 @@ function CadenceWorkspace() {
         completed: blk.completed,
       });
     }
-  }
-
-  async function handleDeleteSubtaskChild(task: TaskItem, subtaskId: string, childId: string) {
-    const freshTask = latestDataRef.current.tasks.find((t) => t.id === task.id) ?? task;
-    const next = (freshTask.subtasks ?? []).map((s) =>
-      s.id === subtaskId
-        ? {
-            ...s,
-            children: (s.children ?? []).filter((ch) => ch.id !== childId),
-          }
-        : s,
-    );
-    await handleUpdateSubtasksList(freshTask, next);
   }
 
   async function handleMoveOverdueSubtaskToActive(
@@ -3432,21 +3416,6 @@ function CadenceWorkspace() {
     [uid, isLocalMode, tasks],
   );
 
-  const confirmDeleteSubtaskChild = useCallback(
-    async (task: TaskItem, subtaskId: string, childId: string): Promise<void> => {
-      const sub = (task.subtasks ?? []).find((s) => s.id === subtaskId);
-      const childTitle = (sub?.children ?? []).find((ch) => ch.id === childId)?.title ?? 'this sub-step';
-      setPendingDeleteConfirm({
-        title: 'Delete sub-step?',
-        message: `Are you sure you want to delete "${childTitle}"?`,
-        confirmLabel: 'Delete sub-step',
-        onConfirm: () => handleDeleteSubtaskChild(task, subtaskId, childId),
-      });
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [uid, isLocalMode, tasks],
-  );
-
   const confirmDeleteBlock = useCallback(
     (block: TimeBlockItem) => {
       setPendingDeleteConfirm({
@@ -3556,12 +3525,6 @@ function CadenceWorkspace() {
           priority: p,
           category: typeof t.category === 'string' && t.category.trim() ? t.category.trim() : 'Personal',
           aimId: typeof t.aimId === 'string' && t.aimId.trim() ? t.aimId.trim() : null,
-          milestoneId:
-            typeof t.milestoneId === 'string' && t.milestoneId.trim()
-              ? t.milestoneId.trim()
-              : null,
-          aimOnly: Boolean(t.aimOnly),
-          manualActive: Boolean(t.manualActive),
           dueAtMillis: typeof t.dueAtMillis === 'number' ? t.dueAtMillis : null,
           reminderEnabled: Boolean(t.reminderEnabled),
           dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
@@ -3846,9 +3809,6 @@ function CadenceWorkspace() {
                     setActiveTab('journal');
                   }}
                   onSaveDailyLogNote={handleSaveDailyLogNote}
-                  onDeleteTask={confirmDeleteTask}
-                  onDeleteSubtask={confirmDeleteSubtask}
-                  onDeleteSubtaskChild={confirmDeleteSubtaskChild}
                 />
               ) : dayJournalTarget ? (
                 <DayJournalView
@@ -3961,7 +3921,6 @@ function CadenceWorkspace() {
                     onToggleSubtaskChild={handleToggleSubtaskChild}
                     onAddSubtask={handleAddSubtask}
                     onDeleteSubtask={confirmDeleteSubtask}
-                    onDeleteSubtaskChild={confirmDeleteSubtaskChild}
                     onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                     onOpenSubtaskEditor={(task, subtask) =>
                       setEditingSubtaskTarget({ task, subtask })
@@ -4008,7 +3967,6 @@ function CadenceWorkspace() {
                     }}
                     onCreateTaskForAim={handleCreateTaskForAimInline}
                     onLinkTaskToAim={handleLinkTaskToAim}
-                    onLinkTaskToMilestone={handleLinkTaskToMilestone}
                     onToggleTask={handleToggleTask}
                     onDeleteTask={confirmDeleteTask}
                     onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}

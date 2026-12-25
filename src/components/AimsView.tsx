@@ -1236,18 +1236,9 @@ export function AimsView({
             {/* Linked Tasks */}
             <div className="space-y-2.5 pt-2 border-t border-[#E7ECF3] dark:border-[#272C38]">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                  <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8] tabular-nums">
-                    Linked Tasks (
-                    {inspectedLinkedTasks.filter((t) => t.completed).length}/
-                    {inspectedLinkedTasks.length})
-                  </span>
-                  {inspectedProgress.totalTasks > inspectedLinkedTasks.length && (
-                    <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
-                      · {inspectedProgress.totalTasks - inspectedLinkedTasks.length} in milestones
-                    </span>
-                  )}
-                </div>
+                <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                  Linked Tasks ({inspectedLinkedTasks.length})
+                </span>
                 <div className="flex items-center gap-2">
                   {onFilterTasksByAim && inspectedLinkedTasks.length > 0 && (
                     <button
