@@ -14,6 +14,7 @@ import {
   cleanDailyLogs,
   cleanMilestones,
   cleanSubtasks,
+  commitMoveTaskBatch,
   createCadenceAim,
   createCadenceTask,
   createJournalEntry,
@@ -81,6 +82,10 @@ import {
   resolveSubtaskPriority,
   upsertDailyLogEntry,
 } from './lib/cadenceLogic';
+import {
+  buildMoveTaskExecutionPlan,
+  type MoveTaskDestination,
+} from './lib/moveTaskLogic';
 import {
   mergeSyncPayloads,
   type LanHostStatusDto,
@@ -2246,6 +2251,9 @@ function CadenceWorkspace() {
           priority: task.priority,
           category: task.category,
           aimId: task.aimId ?? null,
+          milestoneId: task.milestoneId ?? null,
+          aimOnly: Boolean(task.aimOnly),
+          manualActive: Boolean(task.manualActive),
           dueAtMillis: task.dueAtMillis ?? null,
           reminderEnabled: task.reminderEnabled,
           dailyReminderEnabled: task.dailyReminderEnabled,
@@ -2444,6 +2452,16 @@ function CadenceWorkspace() {
         completed: blk.completed,
       });
     }
+  }
+
+  async function handleDeleteSubtaskChild(task: TaskItem, subtaskId: string, childId: string) {
+    const freshTask = latestDataRef.current.tasks.find((t) => t.id === task.id) ?? task;
+    const next = (freshTask.subtasks ?? []).map((s) =>
+      s.id === subtaskId
+        ? { ...s, children: (s.children ?? []).filter((ch) => ch.id !== childId) }
+        : s,
+    );
+    await handleUpdateSubtasksList(freshTask, next);
   }
 
   async function handleMoveOverdueSubtaskToActive(
@@ -3287,6 +3305,104 @@ function CadenceWorkspace() {
     });
   }
 
+  async function handleMoveTaskWithHierarchy(
+    sourceTask: TaskItem,
+    destination: MoveTaskDestination,
+  ) {
+    if (!uid) return;
+    const cur = latestDataRef.current;
+    const freshSource = cur.tasks.find((t) => t.id === sourceTask.id) ?? sourceTask;
+    const now = Date.now();
+    const plan = buildMoveTaskExecutionPlan(
+      freshSource,
+      destination,
+      cur.tasks,
+      cur.journalEntries,
+      cur.blocks,
+      now,
+    );
+
+    const aim = aims.find((a) => a.id === destination.aimId);
+    const msTitle =
+      aim?.milestones?.find((m) => m.id === destination.milestoneId)?.title ?? 'milestone';
+
+    if (!isLocalMode) {
+      await commitMoveTaskBatch(uid, plan);
+    }
+
+    if (plan.deletedSourceTaskId) {
+      setTombstones((prev) => ({
+        ...prev,
+        deletedTasks: { ...prev.deletedTasks, [plan.deletedSourceTaskId!]: now },
+      }));
+    }
+
+    setTasks((prev) =>
+      prev
+        .filter((t) => t.id !== plan.deletedSourceTaskId)
+        .map((t) => (t.id === plan.updatedTargetTask.id ? plan.updatedTargetTask : t)),
+    );
+
+    if (plan.journalUpdates.length > 0) {
+      const journalMap = new Map(plan.journalUpdates.map((u) => [u.entryId, u]));
+      setJournalEntries((prev) =>
+        prev.map((j) => {
+          const upd = journalMap.get(j.id);
+          if (!upd) return j;
+          return {
+            ...j,
+            aimId: upd.aimId,
+            milestoneId: upd.milestoneId,
+            taskId: upd.taskId,
+            subtaskId: upd.subtaskId,
+            localUpdatedAtMillis: now,
+          };
+        }),
+      );
+    }
+
+    if (plan.blockUpdates.length > 0) {
+      const blockMap = new Map(plan.blockUpdates.map((u) => [u.blockId, u]));
+      setBlocks((prev) =>
+        prev.map((b) => {
+          const upd = blockMap.get(b.id);
+          if (!upd) return b;
+          return {
+            ...b,
+            aimId: upd.aimId,
+            linkedTaskId: upd.linkedTaskId,
+            linkedSubtaskId: upd.linkedSubtaskId,
+            localUpdatedAtMillis: now,
+          };
+        }),
+      );
+    }
+
+    if (plan.deletedSourceTaskId && activeTaskJournalTarget?.taskId === plan.deletedSourceTaskId) {
+      const redirectedSubId =
+        destination.kind === 'SUBSTEP'
+          ? destination.targetSubtaskId
+          : destination.kind === 'SUBTASK'
+            ? plan.journalUpdates[0]?.subtaskId ?? null
+            : null;
+      setActiveTaskJournalTarget({
+        ...activeTaskJournalTarget,
+        taskId: plan.updatedTargetTask.id,
+        subtaskId: redirectedSubId,
+      });
+    }
+
+    recordAimVisit(destination.aimId);
+
+    const toastMessage =
+      destination.kind === 'MAIN'
+        ? `Moved "${freshSource.title}" to ${msTitle}`
+        : destination.kind === 'SUBTASK'
+          ? `Moved "${freshSource.title}" into "${plan.updatedTargetTask.title}" as a subtask`
+          : `Moved "${freshSource.title}" into a subtask of "${plan.updatedTargetTask.title}"`;
+    setToast({ message: toastMessage });
+  }
+
   async function handleCreateMilestoneJournalLog(input: JournalEntryInput) {
     if (input.aimId) recordAimVisit(input.aimId);
     await handleCreateJournalEntry(input);
@@ -3416,6 +3532,22 @@ function CadenceWorkspace() {
     [uid, isLocalMode, tasks],
   );
 
+  const confirmDeleteSubtaskChild = useCallback(
+    async (task: TaskItem, subtaskId: string, childId: string): Promise<void> => {
+      const parentSub = (task.subtasks ?? []).find((s) => s.id === subtaskId);
+      const childTitle =
+        (parentSub?.children ?? []).find((ch) => ch.id === childId)?.title ?? 'this sub-step';
+      setPendingDeleteConfirm({
+        title: 'Delete sub-step?',
+        message: `Are you sure you want to delete "${childTitle}" from "${parentSub?.title ?? task.title}"?`,
+        confirmLabel: 'Delete sub-step',
+        onConfirm: () => handleDeleteSubtaskChild(task, subtaskId, childId),
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [uid, isLocalMode, tasks],
+  );
+
   const confirmDeleteBlock = useCallback(
     (block: TimeBlockItem) => {
       setPendingDeleteConfirm({
@@ -3525,6 +3657,12 @@ function CadenceWorkspace() {
           priority: p,
           category: typeof t.category === 'string' && t.category.trim() ? t.category.trim() : 'Personal',
           aimId: typeof t.aimId === 'string' && t.aimId.trim() ? t.aimId.trim() : null,
+          milestoneId:
+            typeof t.milestoneId === 'string' && t.milestoneId.trim()
+              ? t.milestoneId.trim()
+              : null,
+          aimOnly: Boolean(t.aimOnly),
+          manualActive: Boolean(t.manualActive),
           dueAtMillis: typeof t.dueAtMillis === 'number' ? t.dueAtMillis : null,
           reminderEnabled: Boolean(t.reminderEnabled),
           dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
@@ -3771,6 +3909,9 @@ function CadenceWorkspace() {
                   onToggleSubtask={handleToggleSubtask}
                   onToggleSubtaskChild={handleToggleSubtaskChild}
                   onAddSubtask={handleAddSubtask}
+                  onDeleteTask={confirmDeleteTask}
+                  onDeleteSubtask={confirmDeleteSubtask}
+                  onDeleteSubtaskChild={confirmDeleteSubtaskChild}
                   onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                   onOpenSubtaskEditor={(task, subtask) =>
                     setEditingSubtaskTarget({ task, subtask })
@@ -3915,12 +4056,14 @@ function CadenceWorkspace() {
                     onUpdateMilestone={handleUpdateAimMilestone}
                     onCreateTaskForMilestone={handleCreateTaskForMilestone}
                     onLinkTaskToMilestone={handleLinkTaskToMilestone}
+                    onMoveTask={handleMoveTaskWithHierarchy}
                     onToggleTask={handleToggleTask}
                     onDeleteTask={confirmDeleteTask}
                     onToggleSubtask={handleToggleSubtask}
                     onToggleSubtaskChild={handleToggleSubtaskChild}
                     onAddSubtask={handleAddSubtask}
                     onDeleteSubtask={confirmDeleteSubtask}
+                    onDeleteSubtaskChild={confirmDeleteSubtaskChild}
                     onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                     onOpenSubtaskEditor={(task, subtask) =>
                       setEditingSubtaskTarget({ task, subtask })
@@ -3967,6 +4110,8 @@ function CadenceWorkspace() {
                     }}
                     onCreateTaskForAim={handleCreateTaskForAimInline}
                     onLinkTaskToAim={handleLinkTaskToAim}
+                    onLinkTaskToMilestone={handleLinkTaskToMilestone}
+                    onMoveTask={handleMoveTaskWithHierarchy}
                     onToggleTask={handleToggleTask}
                     onDeleteTask={confirmDeleteTask}
                     onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}

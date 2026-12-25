@@ -309,6 +309,9 @@ export function toSyncPayload(
       priority: t.priority,
       category: t.category,
       aimId: t.aimId ?? null,
+      milestoneId: t.milestoneId ?? null,
+      ...(t.aimOnly !== undefined ? { aimOnly: Boolean(t.aimOnly) } : {}),
+      ...(t.manualActive !== undefined ? { manualActive: Boolean(t.manualActive) } : {}),
       dueAtMillis: t.dueAtMillis ?? null,
       reminderEnabled: t.reminderEnabled,
       dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
@@ -383,6 +386,14 @@ export function toSyncPayload(
       promptAnswer: j.promptAnswer,
       tags: j.tags,
       pinned: j.pinned,
+      aimId: j.aimId ?? null,
+      milestoneId: j.milestoneId ?? null,
+      taskId: j.taskId ?? null,
+      subtaskId: j.subtaskId ?? null,
+      progressPercent:
+        typeof j.progressPercent === 'number' && Number.isFinite(j.progressPercent)
+          ? Math.max(0, Math.min(100, Math.round(j.progressPercent)))
+          : null,
       createdAtMillis,
       updatedAtMillis,
     };
@@ -409,6 +420,9 @@ export function toSyncPayload(
         id: m.id,
         title: m.title,
         completed: m.completed,
+        ...(m.notes !== undefined ? { notes: m.notes } : {}),
+        ...(m.targetDateKey !== undefined ? { targetDateKey: m.targetDateKey } : {}),
+        ...(m.completedAtMillis !== undefined ? { completedAtMillis: m.completedAtMillis } : {}),
       })),
       createdAtMillis,
       updatedAtMillis,
@@ -473,6 +487,9 @@ export function fromSyncPayload(payload: SyncPayloadDto, userId = 'guest'): Loca
       priority: t.priority,
       category: t.category,
       aimId: t.aimId ?? null,
+      milestoneId: t.milestoneId ?? null,
+      aimOnly: Boolean(t.aimOnly),
+      manualActive: Boolean(t.manualActive),
       dueAtMillis: t.dueAtMillis ?? null,
       reminderEnabled: t.reminderEnabled,
       dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
@@ -525,6 +542,14 @@ export function fromSyncPayload(payload: SyncPayloadDto, userId = 'guest'): Loca
       promptAnswer: j.promptAnswer,
       tags: j.tags,
       pinned: j.pinned,
+      aimId: j.aimId ?? null,
+      milestoneId: j.milestoneId ?? null,
+      taskId: j.taskId ?? null,
+      subtaskId: j.subtaskId ?? null,
+      progressPercent:
+        typeof j.progressPercent === 'number' && Number.isFinite(j.progressPercent)
+          ? Math.max(0, Math.min(100, Math.round(j.progressPercent)))
+          : null,
       createdAt: null,
       updatedAt: null,
       localCreatedAtMillis: j.createdAtMillis,

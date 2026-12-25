@@ -1181,6 +1181,117 @@ export async function deleteCadenceTasksBatch(userId: string, taskIds: string[])
   }
 }
 
+export async function commitMoveTaskBatch(
+  userId: string,
+  plan: {
+    updatedTargetTask: TaskItem;
+    deletedSourceTaskId: string | null;
+    journalUpdates: Array<{
+      entryId: string;
+      aimId: string;
+      milestoneId: string;
+      taskId: string;
+      subtaskId: string | null;
+    }>;
+    blockUpdates: Array<{
+      blockId: string;
+      aimId: string;
+      linkedTaskId: string;
+      linkedSubtaskId: string | null;
+    }>;
+  },
+): Promise<void> {
+  const totalWrites =
+    1 +
+    plan.journalUpdates.length +
+    plan.blockUpdates.length +
+    (plan.deletedSourceTaskId ? 1 : 0);
+  if (totalWrites > 450) {
+    throw new Error(
+      `This task has too many linked items (${totalWrites}) to move in a single update.`,
+    );
+  }
+
+  const target = plan.updatedTargetTask;
+  const targetTitle = cleanStr(target.title, CADENCE_LIMITS.TITLE_MAX);
+  if (!targetTitle) {
+    throw new Error('Target task title cannot be empty.');
+  }
+
+  const path = `users/${userId}/tasks/${target.id}`;
+  const batch = writeBatch(db);
+
+  batch.update(doc(db, 'users', userId, 'tasks', target.id), {
+    title: targetTitle,
+    notes: cleanStr(target.notes ?? '', CADENCE_LIMITS.NOTES_MAX),
+    priority: target.priority,
+    category: cleanCategory(target.category),
+    dueAtMillis:
+      target.dueAtMillis != null && target.dueAtMillis >= 0
+        ? Math.round(target.dueAtMillis)
+        : null,
+    reminderEnabled: Boolean(target.reminderEnabled),
+    dailyReminderEnabled: Boolean(target.dailyReminderEnabled),
+    dailyReminderHour: Math.max(0, Math.min(23, Math.round(target.dailyReminderHour ?? 9))),
+    dailyReminderMinute: Math.max(0, Math.min(59, Math.round(target.dailyReminderMinute ?? 0))),
+    dailyReminderRandomEnabled: Boolean(target.dailyReminderRandomEnabled),
+    dailyReminderRandomCount: Math.max(
+      1,
+      Math.min(6, Math.round(target.dailyReminderRandomCount ?? 2)),
+    ),
+    dailyReminderRandomStartHour: Math.max(
+      0,
+      Math.min(23, Math.round(target.dailyReminderRandomStartHour ?? 9)),
+    ),
+    dailyReminderRandomEndHour: Math.max(
+      Math.max(0, Math.min(23, Math.round(target.dailyReminderRandomStartHour ?? 9))),
+      Math.min(23, Math.round(target.dailyReminderRandomEndHour ?? 21)),
+    ),
+    completed: Boolean(target.completed),
+    completedAtMillis: target.completed ? (target.completedAtMillis ?? Date.now()) : null,
+    taskType: target.taskType === 'GENERAL' ? 'GENERAL' : 'STANDARD',
+    priorityBySubtasks: Boolean(target.priorityBySubtasks),
+    dailyLogs: cleanDailyLogs(target.dailyLogs),
+    subtasks: cleanSubtasks(target.subtasks),
+    aimId: target.aimId ? target.aimId.slice(0, 128) : null,
+    milestoneId: target.milestoneId ? target.milestoneId.slice(0, 128) : null,
+    ...(target.aimOnly !== undefined ? { aimOnly: Boolean(target.aimOnly) } : {}),
+    ...(target.manualActive !== undefined ? { manualActive: Boolean(target.manualActive) } : {}),
+    updatedAt: serverTimestamp(),
+  });
+
+  for (const j of plan.journalUpdates) {
+    batch.update(doc(db, 'users', userId, 'journalEntries', j.entryId), {
+      aimId: j.aimId.slice(0, 128),
+      milestoneId: j.milestoneId.slice(0, 128),
+      taskId: j.taskId.slice(0, 128),
+      subtaskId: j.subtaskId ? j.subtaskId.slice(0, CADENCE_LIMITS.SUBTASK_ID_MAX) : null,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  for (const b of plan.blockUpdates) {
+    batch.update(doc(db, 'users', userId, 'timeBlocks', b.blockId), {
+      aimId: b.aimId.slice(0, 128),
+      linkedTaskId: b.linkedTaskId.slice(0, 128),
+      linkedSubtaskId: b.linkedSubtaskId
+        ? b.linkedSubtaskId.slice(0, CADENCE_LIMITS.SUBTASK_ID_MAX)
+        : null,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  if (plan.deletedSourceTaskId) {
+    batch.delete(doc(db, 'users', userId, 'tasks', plan.deletedSourceTaskId));
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function importCadenceTasksBatch(
   userId: string,
   rawTasks: Array<Partial<TaskItem> & { title?: string }>,
@@ -1210,10 +1321,25 @@ export async function importCadenceTasksBatch(
       category: cleanCategory(typeof t.category === 'string' ? t.category : 'Personal'),
       reminderEnabled: Boolean(t.reminderEnabled),
       completed: Boolean(t.completed),
+      taskType: t.taskType === 'GENERAL' ? 'GENERAL' : 'STANDARD',
+      priorityBySubtasks: Boolean(t.priorityBySubtasks),
+      dailyLogs: cleanDailyLogs(Array.isArray(t.dailyLogs) ? t.dailyLogs : []),
       subtasks: cleanSubtasks(Array.isArray(t.subtasks) ? t.subtasks : []),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (typeof t.aimId === 'string' && t.aimId.trim()) {
+      docData.aimId = t.aimId.trim().slice(0, 128);
+    }
+    if (typeof t.milestoneId === 'string' && t.milestoneId.trim()) {
+      docData.milestoneId = t.milestoneId.trim().slice(0, 128);
+    }
+    if (t.aimOnly !== undefined) {
+      docData.aimOnly = Boolean(t.aimOnly);
+    }
+    if (t.manualActive !== undefined) {
+      docData.manualActive = Boolean(t.manualActive);
+    }
     if (typeof t.dueAtMillis === 'number' && t.dueAtMillis >= 0) {
       docData.dueAtMillis = Math.round(t.dueAtMillis);
     }
@@ -1298,6 +1424,9 @@ export async function applyMergedLanPayloadToFirestore(
         dailyLogs: cleanDailyLogs(t.dailyLogs),
         subtasks: cleanSubtasks(t.subtasks),
         aimId: t.aimId ? t.aimId.slice(0, 128) : null,
+        milestoneId: t.milestoneId ? t.milestoneId.slice(0, 128) : null,
+        ...(t.aimOnly !== undefined ? { aimOnly: Boolean(t.aimOnly) } : {}),
+        ...(t.manualActive !== undefined ? { manualActive: Boolean(t.manualActive) } : {}),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -1335,6 +1464,9 @@ export async function applyMergedLanPayloadToFirestore(
       if (t.dueAtMillis != null) data.dueAtMillis = t.dueAtMillis;
       if (t.completed && t.completedAtMillis != null) data.completedAtMillis = t.completedAtMillis;
       if (t.aimId) data.aimId = t.aimId.slice(0, 128);
+      if (t.milestoneId) data.milestoneId = t.milestoneId.slice(0, 128);
+      if (t.aimOnly !== undefined) data.aimOnly = Boolean(t.aimOnly);
+      if (t.manualActive !== undefined) data.manualActive = Boolean(t.manualActive);
       batch.set(ref, data);
     }
     opCount += 1;
@@ -1427,10 +1559,18 @@ export async function applyMergedLanPayloadToFirestore(
         promptAnswer: cleanStr(j.promptAnswer, CADENCE_LIMITS.PROMPT_A_MAX),
         tags: cleanTags(j.tags),
         pinned: Boolean(j.pinned),
+        aimId: j.aimId ? j.aimId.slice(0, 128) : null,
+        milestoneId: j.milestoneId ? j.milestoneId.slice(0, 128) : null,
+        taskId: j.taskId ? j.taskId.slice(0, 128) : null,
+        subtaskId: j.subtaskId ? j.subtaskId.slice(0, CADENCE_LIMITS.SUBTASK_ID_MAX) : null,
+        progressPercent:
+          typeof j.progressPercent === 'number' && Number.isFinite(j.progressPercent)
+            ? Math.max(0, Math.min(100, Math.round(j.progressPercent)))
+            : null,
         updatedAt: serverTimestamp(),
       });
     } else {
-      batch.set(ref, {
+      const journalData: Record<string, unknown> = {
         userId,
         dayKey: j.dayKey,
         title: cleanStr(j.title, CADENCE_LIMITS.TITLE_MAX),
@@ -1444,7 +1584,17 @@ export async function applyMergedLanPayloadToFirestore(
         pinned: Boolean(j.pinned),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (j.aimId) journalData.aimId = j.aimId.slice(0, 128);
+      if (j.milestoneId) journalData.milestoneId = j.milestoneId.slice(0, 128);
+      if (j.taskId) journalData.taskId = j.taskId.slice(0, 128);
+      if (j.subtaskId) {
+        journalData.subtaskId = j.subtaskId.slice(0, CADENCE_LIMITS.SUBTASK_ID_MAX);
+      }
+      if (typeof j.progressPercent === 'number' && Number.isFinite(j.progressPercent)) {
+        journalData.progressPercent = Math.max(0, Math.min(100, Math.round(j.progressPercent)));
+      }
+      batch.set(ref, journalData);
     }
     opCount += 1;
     totalMutations += 1;

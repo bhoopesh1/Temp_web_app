@@ -70,6 +70,13 @@ interface TaskProgressJournalViewProps {
     dayKey?: string,
   ) => Promise<void> | void;
   onAddSubtask: (task: TaskItem, title: string) => Promise<void> | void;
+  onDeleteTask?: (task: TaskItem) => void;
+  onDeleteSubtask?: (task: TaskItem, subtaskId: string) => Promise<void> | void;
+  onDeleteSubtaskChild?: (
+    task: TaskItem,
+    subtaskId: string,
+    childId: string,
+  ) => Promise<void> | void;
   onOpenTaskEditor: (task: TaskItem) => void;
   onOpenSubtaskEditor: (task: TaskItem, subtask: SubtaskItem) => void;
   onScheduleTaskBlock: (task: TaskItem) => void;
@@ -283,6 +290,9 @@ export function TaskProgressJournalView({
   onToggleSubtask,
   onToggleSubtaskChild,
   onAddSubtask,
+  onDeleteTask,
+  onDeleteSubtask,
+  onDeleteSubtaskChild,
   onOpenTaskEditor,
   onOpenSubtaskEditor,
   onScheduleTaskBlock,
@@ -657,6 +667,24 @@ export function TaskProgressJournalView({
             <Pencil className="w-3.5 h-3.5" />
             <span>Edit</span>
           </button>
+          {(subtask ? onDeleteSubtask : onDeleteTask) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (subtask && onDeleteSubtask) {
+                  void onDeleteSubtask(task, subtask.id);
+                } else if (!subtask && onDeleteTask) {
+                  onDeleteTask(task);
+                }
+              }}
+              aria-label={subtask ? `Delete subtask "${subtask.title}"` : `Delete task "${task.title}"`}
+              title={subtask ? 'Delete subtask' : 'Delete task'}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9] hover:border-[#E13B44] hover:text-[#E13B44] dark:hover:text-[#FF6B72] whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={toggleDisabled && !metrics.isCompleted}
@@ -926,6 +954,17 @@ export function TaskProgressJournalView({
                             </p>
                           )}
                         </div>
+                        {onDeleteSubtaskChild && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteSubtaskChild(task, subtask.id, ch.id)}
+                            aria-label={`Delete sub-step "${ch.title}"`}
+                            title="Delete sub-step"
+                            className="p-1 rounded-lg text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] shrink-0 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
                       </li>
                     );
                   })}
@@ -1025,6 +1064,17 @@ export function TaskProgressJournalView({
                             >
                               <Pencil className="w-3 h-3" />
                             </button>
+                            {onDeleteSubtask && (
+                              <button
+                                type="button"
+                                onClick={() => void onDeleteSubtask(task, sub.id)}
+                                aria-label={`Delete subtask "${sub.title}"`}
+                                title="Delete subtask"
+                                className="p-1 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#E13B44] dark:hover:text-[#FF6B72] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -1056,7 +1106,7 @@ export function TaskProgressJournalView({
                                     {chDone && <Check className="w-2.5 h-2.5" />}
                                   </button>
                                   <span
-                                    className={`text-[11px] break-words ${
+                                    className={`text-[11px] break-words flex-1 min-w-0 ${
                                       chDone
                                         ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
                                         : 'text-[#1A1D24] dark:text-[#E5E9F0]'
@@ -1067,6 +1117,19 @@ export function TaskProgressJournalView({
                                     </span>
                                     {ch.title}
                                   </span>
+                                  {onDeleteSubtaskChild && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void onDeleteSubtaskChild(task, sub.id, ch.id)
+                                      }
+                                      aria-label={`Delete sub-step "${ch.title}"`}
+                                      title="Delete sub-step"
+                                      className="p-0.5 text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] shrink-0 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-2.5 h-2.5" />
+                                    </button>
+                                  )}
                                 </li>
                               );
                             })}

@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  FolderInput,
   Link2,
   Lock,
   Pencil,
@@ -43,6 +44,8 @@ import {
 } from '../lib/cadenceLogic';
 import { TaskProgressCalendar } from './TaskProgressCalendar';
 import { DiscardConfirmDialog } from './ModalDismissGuard';
+import { MoveTaskModal } from './MoveTaskModal';
+import type { MoveTaskDestination } from '../lib/moveTaskLogic';
 import {
   CADENCE_LIMITS,
   JOURNAL_MOOD_META,
@@ -79,6 +82,7 @@ interface MilestoneDetailViewProps {
     aimId: string | null,
     milestoneId: string | null,
   ) => Promise<void> | void;
+  onMoveTask?: (sourceTask: TaskItem, destination: MoveTaskDestination) => Promise<void>;
   onToggleTask: (task: TaskItem) => void;
   onDeleteTask?: (task: TaskItem) => void;
   onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void> | void;
@@ -89,6 +93,11 @@ interface MilestoneDetailViewProps {
   ) => Promise<void> | void;
   onAddSubtask: (task: TaskItem, title: string) => Promise<void> | void;
   onDeleteSubtask?: (task: TaskItem, subtaskId: string) => Promise<void>;
+  onDeleteSubtaskChild?: (
+    task: TaskItem,
+    subtaskId: string,
+    childId: string,
+  ) => Promise<void> | void;
   onOpenTaskEditor: (task: TaskItem) => void;
   onOpenSubtaskEditor: (task: TaskItem, subtask: SubtaskItem) => void;
   onScheduleTaskBlock: (task: TaskItem) => void;
@@ -255,12 +264,14 @@ export function MilestoneDetailView({
   onUpdateMilestone,
   onCreateTaskForMilestone,
   onLinkTaskToMilestone,
+  onMoveTask,
   onToggleTask,
   onDeleteTask,
   onToggleSubtask,
   onToggleSubtaskChild,
   onAddSubtask,
   onDeleteSubtask,
+  onDeleteSubtaskChild,
   onOpenTaskEditor,
   onOpenSubtaskEditor,
   onScheduleTaskBlock,
@@ -285,6 +296,7 @@ export function MilestoneDetailView({
   const [linkSearch, setLinkSearch] = useState('');
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
   const [subtaskDrafts, setSubtaskDrafts] = useState<Record<string, string>>({});
+  const [movingTask, setMovingTask] = useState<TaskItem | null>(null);
 
   // Progress Journal composer
   const [logDayKey, setLogDayKey] = useState(todayKey);
@@ -327,7 +339,7 @@ export function MilestoneDetailView({
           !isGeneralTask(t) &&
           t.milestoneId !== milestone.id &&
           !t.milestoneId &&
-          !t.aimOnly &&
+          (!t.aimOnly || t.aimId === aim.id) &&
           !t.completed,
       )
       .filter((t) => (!q ? true : t.title.toLowerCase().includes(q) || t.category.toLowerCase().includes(q)))
@@ -993,6 +1005,22 @@ export function MilestoneDetailView({
                             <Clock className="w-3.5 h-3.5" />
                           </button>
                         )}
+                        {onMoveTask && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMovingTask(task);
+                            }}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            aria-label={`Move "${task.title}"`}
+                            title="Move task"
+                            className="p-1.5 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-colors cursor-pointer"
+                          >
+                            <FolderInput className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onOpenTaskEditor(task)}
@@ -1155,7 +1183,7 @@ export function MilestoneDetailView({
                                             {ch.completed && <Check className="w-2.5 h-2.5" />}
                                           </button>
                                           <span
-                                            className={`text-[11px] break-words ${
+                                            className={`text-[11px] break-words flex-1 min-w-0 ${
                                               ch.completed
                                                 ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
                                                 : 'text-[#1A1D24] dark:text-[#E5E9F0]'
@@ -1166,6 +1194,19 @@ export function MilestoneDetailView({
                                             </span>
                                             {ch.title}
                                           </span>
+                                          {onDeleteSubtaskChild && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void onDeleteSubtaskChild(task, sub.id, ch.id)
+                                              }
+                                              aria-label={`Delete sub-step "${ch.title}"`}
+                                              title="Delete sub-step"
+                                              className="p-0.5 text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] shrink-0 cursor-pointer"
+                                            >
+                                              <Trash2 className="w-2.5 h-2.5" />
+                                            </button>
+                                          )}
                                         </li>
                                       ))}
                                     </ul>
@@ -1500,6 +1541,19 @@ export function MilestoneDetailView({
           onBack();
         }}
       />
+
+      {onMoveTask && (
+        <MoveTaskModal
+          open={Boolean(movingTask)}
+          aim={aim}
+          sourceTask={movingTask}
+          tasks={tasks}
+          journalEntries={journalEntries}
+          blocks={blocks}
+          onClose={() => setMovingTask(null)}
+          onConfirmMove={onMoveTask}
+        />
+      )}
     </div>
   );
 }

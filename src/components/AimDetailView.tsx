@@ -6,7 +6,10 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
+  FolderInput,
   Link2,
   Lock,
   PauseCircle,
@@ -56,6 +59,8 @@ import {
 import type { AimPayloadInput, JournalEntryInput } from '../lib/cadenceFirestore';
 import { TaskProgressCalendar } from './TaskProgressCalendar';
 import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
+import { MoveTaskModal } from './MoveTaskModal';
+import type { MoveTaskDestination } from '../lib/moveTaskLogic';
 
 interface AimDetailViewProps {
   aim: AimItem;
@@ -72,6 +77,12 @@ interface AimDetailViewProps {
   onOpenMilestone: (aim: AimItem, milestone: SubtaskItem) => void;
   onCreateTaskForAim: (aim: AimItem, title: string) => Promise<void>;
   onLinkTaskToAim: (task: TaskItem, aimId: string | null) => Promise<void>;
+  onLinkTaskToMilestone?: (
+    task: TaskItem,
+    aimId: string | null,
+    milestoneId: string | null,
+  ) => Promise<void>;
+  onMoveTask?: (sourceTask: TaskItem, destination: MoveTaskDestination) => Promise<void>;
   onToggleTask: (task: TaskItem) => void;
   onDeleteTask?: (task: TaskItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
@@ -284,6 +295,8 @@ export function AimDetailView({
   onOpenMilestone,
   onCreateTaskForAim,
   onLinkTaskToAim,
+  onLinkTaskToMilestone,
+  onMoveTask,
   onToggleTask,
   onDeleteTask,
   onOpenTaskEditor,
@@ -309,6 +322,8 @@ export function AimDetailView({
   const [addingTask, setAddingTask] = useState(false);
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [linkSearch, setLinkSearch] = useState('');
+  const [expandedMilestoneIds, setExpandedMilestoneIds] = useState<Record<string, boolean>>({});
+  const [movingTask, setMovingTask] = useState<TaskItem | null>(null);
 
   // Inline Edit Aim modal
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -749,7 +764,7 @@ export function AimDetailView({
             </p>
           </div>
           <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-3.5">
-            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">Linked Tasks</p>
+            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">All Tasks</p>
             <p className="mt-1 font-display text-xl font-bold font-mono tabular-nums text-[#1A1D24] dark:text-[#F2F4F8]">
               {progress.completedTasks}/{progress.totalTasks}
             </p>
@@ -847,6 +862,8 @@ export function AimDetailView({
               <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
                 {milestones.map((ms) => {
                   const mp = computeMilestoneProgress(ms, allAimTasks, blocks, journalEntries);
+                  const msTasks = allAimTasks.filter((t) => t.milestoneId === ms.id);
+                  const isExpanded = Boolean(expandedMilestoneIds[ms.id]);
                   return (
                     <li
                       key={ms.id}
@@ -878,10 +895,36 @@ export function AimDetailView({
                             >
                               {ms.title}
                             </p>
-                            <p className="mt-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] font-mono tabular-nums">
-                              {mp.completedTasks}/{mp.totalTasks} tasks · {mp.logCount}{' '}
-                              {mp.logCount === 1 ? 'log' : 'logs'}
-                              {ms.targetDateKey ? ` · Target ${ms.targetDateKey}` : ''}
+                            <p className="mt-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] font-mono tabular-nums flex flex-wrap items-center gap-x-1">
+                              {msTasks.length > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedMilestoneIds((prev) => ({
+                                      ...prev,
+                                      [ms.id]: !isExpanded,
+                                    }))
+                                  }
+                                  className="inline-flex items-center gap-0.5 hover:text-[#4772FA] dark:hover:text-[#6C92FF] cursor-pointer"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronRight className="w-3 h-3" />
+                                  )}
+                                  <span>
+                                    {mp.completedTasks}/{mp.totalTasks} tasks
+                                  </span>
+                                </button>
+                              ) : (
+                                <span>
+                                  {mp.completedTasks}/{mp.totalTasks} tasks
+                                </span>
+                              )}
+                              <span>
+                                · {mp.logCount} {mp.logCount === 1 ? 'log' : 'logs'}
+                                {ms.targetDateKey ? ` · Target ${ms.targetDateKey}` : ''}
+                              </span>
                             </p>
                           </div>
                         </div>
@@ -921,6 +964,94 @@ export function AimDetailView({
                           {mp.progressPercent}%
                         </span>
                       </div>
+
+                      {isExpanded && msTasks.length > 0 && (
+                        <ul className="pl-6 pt-1 space-y-1">
+                          {msTasks.map((mt) => {
+                            const mtLocked = !mt.completed && hasIncompleteSubtasks(mt);
+                            const mtSub = getSubtaskProgress(mt);
+                            return (
+                              <li
+                                key={mt.id}
+                                className="flex items-center justify-between gap-2 rounded-lg bg-[#F6F7FB]/80 dark:bg-[#171A22] px-2.5 py-1.5"
+                              >
+                                <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => onToggleTask(mt)}
+                                    aria-label={`Toggle "${mt.title}"`}
+                                    className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
+                                      mt.completed
+                                        ? 'bg-[#149E73] border-[#149E73] text-white'
+                                        : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                                    }`}
+                                  >
+                                    {mt.completed ? (
+                                      <Check className="w-2.5 h-2.5" />
+                                    ) : mtLocked ? (
+                                      <Lock className="w-2 h-2 text-[#5E6678]" />
+                                    ) : null}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenTaskJournal(mt, null)}
+                                    className={`text-left text-[11px] truncate cursor-pointer hover:text-[#4772FA] ${
+                                      mt.completed
+                                        ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
+                                        : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                    }`}
+                                  >
+                                    {mt.title}
+                                  </button>
+                                  {mtSub.total > 0 && (
+                                    <span className="text-[10px] font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF] shrink-0">
+                                      {mtSub.done}/{mtSub.total}
+                                    </span>
+                                  )}
+                                </div>
+                                <div
+                                  className="flex items-center gap-0.5 shrink-0"
+                                  onClick={(e) => e.stopPropagation()}
+                                  onDoubleClick={(e) => e.stopPropagation()}
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                >
+                                  {onMoveTask && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setMovingTask(mt)}
+                                      aria-label={`Move "${mt.title}"`}
+                                      title="Move task"
+                                      className="p-1 rounded text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
+                                    >
+                                      <FolderInput className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenTaskEditor(mt)}
+                                    aria-label={`Edit "${mt.title}"`}
+                                    title="Edit task"
+                                    className="p-1 rounded text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                  {onDeleteTask && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onDeleteTask(mt)}
+                                      aria-label={`Delete "${mt.title}"`}
+                                      title="Delete task"
+                                      className="p-1 rounded text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
                     </li>
                   );
                 })}
@@ -956,13 +1087,18 @@ export function AimDetailView({
           {/* Linked Tasks Card */}
           <section className="bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <h2 className="font-display text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
                   Linked Tasks
                 </h2>
                 <span className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
                   {linkedTasksCompleted}/{linkedTasks.length}
                 </span>
+                {allAimTasks.length > linkedTasks.length && (
+                  <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
+                    · {allAimTasks.length - linkedTasks.length} in milestones
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -1074,6 +1210,50 @@ export function AimDetailView({
                               </>
                             )}
                           </p>
+                          {milestones.length > 0 && onMoveTask && (
+                            <div
+                              className="mt-1.5"
+                              onClick={(e) => e.stopPropagation()}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setMovingTask(task)}
+                                aria-label={`Move "${task.title}" to a milestone`}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA] rounded-lg px-2 py-0.5 text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] whitespace-nowrap cursor-pointer transition-colors"
+                              >
+                                <FolderInput className="w-3 h-3" />
+                                <span>Move to milestone…</span>
+                              </button>
+                            </div>
+                          )}
+                          {milestones.length > 0 && !onMoveTask && onLinkTaskToMilestone && (
+                            <div
+                              className="mt-1.5"
+                              onClick={(e) => e.stopPropagation()}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                            >
+                              <select
+                                value=""
+                                aria-label={`Move "${task.title}" to a milestone`}
+                                onChange={(e) => {
+                                  const nextMsId = e.target.value;
+                                  if (!nextMsId) return;
+                                  void onLinkTaskToMilestone(task, aim.id, nextMsId);
+                                }}
+                                className="max-w-full text-[11px] bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA] rounded-lg px-2 py-0.5 text-[#5E6678] dark:text-[#A2ABB9] cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[#4772FA]"
+                              >
+                                <option value="">Move to milestone…</option>
+                                {milestones.map((ms) => (
+                                  <option key={ms.id} value={ms.id}>
+                                    {ms.title}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1593,6 +1773,19 @@ export function AimDetailView({
           onBack();
         }}
       />
+
+      {onMoveTask && (
+        <MoveTaskModal
+          open={Boolean(movingTask)}
+          aim={aim}
+          sourceTask={movingTask}
+          tasks={tasks}
+          journalEntries={journalEntries}
+          blocks={blocks}
+          onClose={() => setMovingTask(null)}
+          onConfirmMove={onMoveTask}
+        />
+      )}
     </div>
   );
 }

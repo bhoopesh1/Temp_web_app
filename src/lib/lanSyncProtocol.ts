@@ -48,6 +48,9 @@ export interface SyncTaskDto {
   priority: 'HIGH' | 'MEDIUM' | 'LOW';
   category: string;
   aimId?: string | null;
+  milestoneId?: string | null;
+  aimOnly?: boolean;
+  manualActive?: boolean;
   dueAtMillis?: number | null;
   reminderEnabled: boolean;
   dailyReminderEnabled?: boolean;
@@ -95,7 +98,7 @@ export interface SyncAimDto {
   targetDateKey?: string | null;
   status: 'ACTIVE' | 'PAUSED' | 'ACHIEVED';
   achievedAtMillis?: number | null;
-  milestones?: SyncSubtaskDto[];
+  milestones?: Array<SyncSubtaskDto & { targetDateKey?: string | null }>;
   createdAtMillis: number;
   updatedAtMillis: number;
 }
@@ -112,6 +115,11 @@ export interface SyncJournalEntryDto {
   promptAnswer: string;
   tags: string[];
   pinned: boolean;
+  aimId?: string | null;
+  milestoneId?: string | null;
+  taskId?: string | null;
+  subtaskId?: string | null;
+  progressPercent?: number | null;
   createdAtMillis: number;
   updatedAtMillis: number;
 }
@@ -625,6 +633,9 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
         category:
           (typeof t.category === 'string' ? t.category.trim().slice(0, 40) : '') || 'Personal',
         aimId: sanitizeSyncId(t.aimId),
+        milestoneId: sanitizeSyncId(t.milestoneId),
+        ...(t.aimOnly !== undefined ? { aimOnly: Boolean(t.aimOnly) } : {}),
+        ...(t.manualActive !== undefined ? { manualActive: Boolean(t.manualActive) } : {}),
         dueAtMillis,
         reminderEnabled: Boolean(t.reminderEnabled) && dueAtMillis !== null && !completed,
         dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
@@ -763,6 +774,14 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
         promptAnswer: typeof j.promptAnswer === 'string' ? j.promptAnswer.trim().slice(0, 1500) : '',
         tags,
         pinned: Boolean(j.pinned),
+        aimId: sanitizeSyncId(j.aimId),
+        milestoneId: sanitizeSyncId(j.milestoneId),
+        taskId: sanitizeSyncId(j.taskId),
+        subtaskId: sanitizeSyncId(j.subtaskId)?.slice(0, 64) ?? null,
+        progressPercent:
+          typeof j.progressPercent === 'number' && Number.isFinite(j.progressPercent)
+            ? Math.max(0, Math.min(100, Math.round(j.progressPercent)))
+            : null,
         createdAtMillis,
         updatedAtMillis,
       });
@@ -785,7 +804,7 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
           ? Math.round(a.updatedAtMillis)
           : createdAtMillis;
 
-      const milestones: SyncSubtaskDto[] = [];
+      const milestones: Array<SyncSubtaskDto & { targetDateKey?: string | null }> = [];
       if (Array.isArray(a.milestones)) {
         for (let i = 0; i < a.milestones.length && milestones.length < 30; i++) {
           const rawM = a.milestones[i];
@@ -794,11 +813,25 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
           const mTitle = typeof m.title === 'string' ? m.title.trim().slice(0, 120) : '';
           if (!mTitle) continue;
           const mId = sanitizeSyncId(m.id)?.slice(0, 64) ?? `ms_${i + 1}`;
-          milestones.push({
+          const msDto: SyncSubtaskDto & { targetDateKey?: string | null } = {
             id: mId,
             title: mTitle,
             completed: Boolean(m.completed),
-          });
+          };
+          if (typeof m.notes === 'string' && m.notes.trim()) {
+            msDto.notes = m.notes.trim().slice(0, 600);
+          }
+          if (typeof m.targetDateKey === 'string' && DAY_KEY_RE.test(m.targetDateKey.trim())) {
+            msDto.targetDateKey = m.targetDateKey.trim();
+          }
+          if (
+            typeof m.completedAtMillis === 'number' &&
+            Number.isFinite(m.completedAtMillis) &&
+            m.completedAtMillis >= 0
+          ) {
+            msDto.completedAtMillis = Math.round(m.completedAtMillis);
+          }
+          milestones.push(msDto);
         }
       }
 
@@ -1088,8 +1121,19 @@ export function mergeSyncPayloads(
     remotePayload.deletedLedgerIds ?? {},
   );
 
-  const localTaskAimById = new Map<string, string | null>(
-    localPayload.tasks.map((t) => [t.id, t.aimId ?? null]),
+  const localTaskMetaById = new Map<
+    string,
+    { aimId: string | null; milestoneId: string | null; aimOnly?: boolean; manualActive?: boolean }
+  >(
+    localPayload.tasks.map((t) => [
+      t.id,
+      {
+        aimId: t.aimId ?? null,
+        milestoneId: t.milestoneId ?? null,
+        aimOnly: t.aimOnly,
+        manualActive: t.manualActive,
+      },
+    ]),
   );
   const localBlockAimById = new Map<string, string | null>(
     localPayload.timeBlocks.map((b) => [b.id, b.aimId ?? null]),
@@ -1099,10 +1143,26 @@ export function mergeSyncPayloads(
     localPayload.timeBlocks.map((b) => [b.id, b.linkedSubtaskId ?? null]),
   );
 
-  const preservedTasks = taskPlan.mergedItems.map((t) => ({
-    ...t,
-    aimId: t.aimId ?? localTaskAimById.get(t.id) ?? null,
-  }));
+  const preservedTasks = taskPlan.mergedItems.map((t) => {
+    const fallback = localTaskMetaById.get(t.id);
+    const nextAimId = t.aimId ?? fallback?.aimId ?? null;
+    return {
+      ...t,
+      aimId: nextAimId,
+      milestoneId:
+        t.milestoneId ?? (nextAimId === fallback?.aimId ? (fallback?.milestoneId ?? null) : null),
+      ...(t.aimOnly !== undefined
+        ? { aimOnly: Boolean(t.aimOnly) }
+        : fallback?.aimOnly !== undefined
+          ? { aimOnly: Boolean(fallback.aimOnly) }
+          : {}),
+      ...(t.manualActive !== undefined
+        ? { manualActive: Boolean(t.manualActive) }
+        : fallback?.manualActive !== undefined
+          ? { manualActive: Boolean(fallback.manualActive) }
+          : {}),
+    };
+  });
   const preservedBlocks = blockPlan.mergedItems.map((b) => ({
     ...b,
     aimId: b.aimId ?? localBlockAimById.get(b.id) ?? null,
@@ -1202,6 +1262,10 @@ function getTaskChangedFields(a: SyncTaskDto, b: SyncTaskDto): string[] {
   if (a.priority !== b.priority) changed.push('Priority');
   if (a.category.trim() !== b.category.trim()) changed.push('Category');
   if ((a.dueAtMillis ?? null) !== (b.dueAtMillis ?? null)) changed.push('Due date');
+  if ((a.aimId ?? null) !== (b.aimId ?? null)) changed.push('Aim');
+  if ((a.milestoneId ?? null) !== (b.milestoneId ?? null)) changed.push('Milestone');
+  if (Boolean(a.aimOnly) !== Boolean(b.aimOnly)) changed.push('Aim visibility');
+  if (Boolean(a.manualActive) !== Boolean(b.manualActive)) changed.push('Active flag');
   if (Boolean(a.completed) !== Boolean(b.completed)) changed.push('Status');
   if ((a.taskType ?? 'STANDARD') !== (b.taskType ?? 'STANDARD')) changed.push('Task type');
   if (Boolean(a.priorityBySubtasks) !== Boolean(b.priorityBySubtasks)) {
@@ -1568,9 +1632,24 @@ export function commitMasterChoices(
     const authoritativeTs = Math.max(now, dUpd + 1000, mUpd + 1000);
 
     if (chosenTask) {
+      const nextAimId = chosenTask.aimId ?? dt?.aimId ?? null;
+      const nextMilestoneId =
+        chosenTask.milestoneId ??
+        (nextAimId && nextAimId === dt?.aimId ? (dt?.milestoneId ?? null) : null);
       resolvedTasks.push({
         ...chosenTask,
-        aimId: chosenTask.aimId ?? dt?.aimId ?? null,
+        aimId: nextAimId,
+        milestoneId: nextMilestoneId,
+        ...(chosenTask.aimOnly !== undefined
+          ? { aimOnly: Boolean(chosenTask.aimOnly) }
+          : dt?.aimOnly !== undefined
+            ? { aimOnly: Boolean(dt.aimOnly) }
+            : {}),
+        ...(chosenTask.manualActive !== undefined
+          ? { manualActive: Boolean(chosenTask.manualActive) }
+          : dt?.manualActive !== undefined
+            ? { manualActive: Boolean(dt.manualActive) }
+            : {}),
         updatedAtMillis: authoritativeTs,
       });
     } else {
