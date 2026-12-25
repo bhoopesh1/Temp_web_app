@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Clock,
   FileText,
+  FolderInput,
   ListChecks,
   Lock,
   Pencil,
@@ -23,6 +24,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { TaskRowActionsMenu, type TaskRowActionItem } from './TaskRowActionsMenu';
+import { MoveTaskModal } from './MoveTaskModal';
+import {
+  buildChildrenMap,
+  buildTaskByIdMap,
+  getTaskTreeProgress,
+  type ReparentTarget,
+} from '../lib/taskTreeLogic';
 import {
   capitalizeLeadingLetter,
   combineDateTimeDefaultEndOfDay,
@@ -58,14 +67,17 @@ import {
   type TaskFilterScope,
   type TaskItem,
   type TaskPriority,
+  type TimeBlockItem,
 } from '../types/cadence';
 import type { TaskPayloadInput } from '../lib/cadenceFirestore';
 import { TaskEditorModal } from './TaskEditorModal';
 
 interface TasksViewProps {
   tasks: TaskItem[];
+  allTasks?: TaskItem[];
   aims?: AimItem[];
   journalEntries?: JournalEntryItem[];
+  blocks?: TimeBlockItem[];
   scheduledBlockTaskIds: Set<string>;
   scope?: TaskFilterScope;
   onScopeChange?: (scope: TaskFilterScope) => void;
@@ -79,6 +91,8 @@ interface TasksViewProps {
     input: TaskPayloadInput,
     options?: { alsoCreateTimeBlock?: boolean },
   ) => Promise<void>;
+  onCreateChildTask?: (parentTask: TaskItem, title: string) => Promise<void> | void;
+  onReparentTask?: (sourceTask: TaskItem, target: ReparentTarget) => Promise<void>;
   onToggleTask: (task: TaskItem) => void;
   onUpdateTask: (
     taskId: string,
@@ -123,8 +137,10 @@ const PRIORITY_LABEL_CLASS: Record<TaskPriority, string> = {
 
 export function TasksView({
   tasks,
+  allTasks,
   aims = [],
   journalEntries = [],
+  blocks = [],
   scheduledBlockTaskIds,
   scope: controlledScope,
   onScopeChange,
@@ -135,6 +151,8 @@ export function TasksView({
   onConsumeExternalAimFilter,
   onConsumeOpenCreate,
   onCreateTask,
+  onCreateChildTask,
+  onReparentTask,
   onToggleTask,
   onUpdateTask,
   onToggleSubtask,
@@ -172,6 +190,7 @@ export function TasksView({
   const [inlineSubtaskDrafts, setInlineSubtaskDrafts] = useState<Record<string, string>>({});
   const [dailyNoteDrafts, setDailyNoteDrafts] = useState<Record<string, string>>({});
   const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
+  const [movingTask, setMovingTask] = useState<TaskItem | null>(null);
 
   // Quick-add bar state
   const [quickTitle, setQuickTitle] = useState('');
@@ -260,6 +279,10 @@ export function TasksView({
     return Array.from(set);
   }, [tasks, aims]);
 
+  const treeSourceTasks = allTasks ?? tasks;
+  const taskById = useMemo(() => buildTaskByIdMap(treeSourceTasks), [treeSourceTasks]);
+  const childrenMap = useMemo(() => buildChildrenMap(treeSourceTasks), [treeSourceTasks]);
+
   const filteredEntries = useMemo(
     () =>
       filterAndSortTaskEntries(
@@ -272,6 +295,25 @@ export function TasksView({
         selectedAimId,
       ),
     [tasks, scope, selectedPriority, selectedCategory, searchQuery, nowMillis, selectedAimId],
+  );
+
+  // Only suppress a child task from root rows if its parent is also visible in this scope list.
+  const visibleRootTaskIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of filteredEntries) {
+      if (entry.kind === 'task') ids.add(entry.task.id);
+    }
+    return ids;
+  }, [filteredEntries]);
+
+  const visibleEntries = useMemo(
+    () =>
+      filteredEntries.filter((entry) => {
+        if (entry.kind !== 'task') return true;
+        const pId = entry.task.parentTaskId ?? null;
+        return !pId || !visibleRootTaskIds.has(pId);
+      }),
+    [filteredEntries, visibleRootTaskIds],
   );
 
   const inspectedTask = useMemo(
@@ -614,7 +656,7 @@ export function TasksView({
             </div>
           ) : (
             <div className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl divide-y divide-[#E7ECF3] dark:divide-[#272C38] overflow-hidden">
-              {filteredEntries.map((item) => {
+              {visibleEntries.map((item) => {
                 if (item.kind === 'subtask') {
                   const entry: ProjectedSubtaskEntry = item;
                   const subOverdue = isProjectedSubtaskOverdue(entry, nowMillis);
@@ -904,8 +946,15 @@ export function TasksView({
                   task,
                   todayKey,
                 );
-                const lockedBySubtasks = !doneToday && hasIncompleteSubtasksForDay(task, todayKey);
+                const treeProg = getTaskTreeProgress(task, childrenMap);
+                const lockedBySubtasks =
+                  !doneToday &&
+                  (hasIncompleteSubtasksForDay(task, todayKey) || treeProg.hasIncompleteChildren);
                 const isExpanded = Boolean(expandedTaskIds[task.id]);
+                const orphanParent =
+                  task.parentTaskId && !visibleRootTaskIds.has(task.parentTaskId)
+                    ? taskById.get(task.parentTaskId) ?? null
+                    : null;
                 const inBlocks = scheduledBlockTaskIds.has(task.id);
                 const isInspected = inspectedTaskId === task.id;
 
@@ -978,6 +1027,11 @@ export function TasksView({
                           >
                             {task.title}
                           </p>
+                          {orphanParent && (
+                            <p className="mt-0.5 text-[11px] text-[#4772FA] dark:text-[#6C92FF] truncate">
+                              ↳ {orphanParent.title}
+                            </p>
+                          )}
                           {task.notes && (
                             <p className="mt-0.5 text-xs text-[#5E6678] dark:text-[#A2ABB9] line-clamp-1">
                               {task.notes}
@@ -1096,7 +1150,9 @@ export function TasksView({
                               )}
                               <CheckSquare className="w-3 h-3 text-[#4772FA] dark:text-[#6C92FF]" />
                               <span className="font-mono tabular-nums">
-                                {totalSubtasks > 0 ? `${doneSubtasks}/${totalSubtasks}` : 'Subtasks'}
+                                {treeProg.directTotal + totalSubtasks > 0
+                                  ? `${treeProg.directDone + doneSubtasks}/${treeProg.directTotal + totalSubtasks}`
+                                  : 'Subtasks'}
                               </span>
                             </button>
                           </div>
@@ -1128,42 +1184,51 @@ export function TasksView({
                             <span>Move to Active</span>
                           </button>
                         )}
-                        {onOpenTaskJournal && (() => {
+                        {(() => {
                           const taskLogCount = getTaskJournalLogCount(journalEntries, task.id);
+                          const actionItems: TaskRowActionItem[] = [
+                            ...(onOpenTaskJournal
+                              ? [
+                                  {
+                                    key: 'journal',
+                                    label: 'Progress journal',
+                                    icon: <BookOpen className="w-3.5 h-3.5" />,
+                                    badge: taskLogCount > 0 ? taskLogCount : null,
+                                    tone: 'accent' as const,
+                                    onSelect: () => onOpenTaskJournal(task, null),
+                                  },
+                                ]
+                              : []),
+                            {
+                              key: 'schedule',
+                              label: 'Schedule time block',
+                              icon: <Clock className="w-3.5 h-3.5" />,
+                              onSelect: () => onScheduleTaskAsBlock(task),
+                            },
+                            ...(onReparentTask
+                              ? [
+                                  {
+                                    key: 'move',
+                                    label: 'Move task…',
+                                    icon: <FolderInput className="w-3.5 h-3.5" />,
+                                    onSelect: () => setMovingTask(task),
+                                  },
+                                ]
+                              : []),
+                            {
+                              key: 'edit',
+                              label: 'Edit task',
+                              icon: <Pencil className="w-3.5 h-3.5" />,
+                              onSelect: () => onOpenTaskEditor(task),
+                            },
+                          ];
                           return (
-                            <button
-                              type="button"
-                              onClick={() => onOpenTaskJournal(task, null)}
-                              title="Open Task Progress Journal"
-                              aria-label={`Open progress journal for "${task.title}"`}
-                              className="inline-flex items-center gap-1 p-2 rounded-lg text-[#5E6678] dark:text-[#9CA5B4] hover:bg-[#E5E9F2] dark:hover:bg-[#2E3442] hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-colors cursor-pointer"
-                            >
-                              <BookOpen className="w-4 h-4" />
-                              {taskLogCount > 0 && (
-                                <span className="text-[11px] font-mono tabular-nums">
-                                  {taskLogCount}
-                                </span>
-                              )}
-                            </button>
+                            <TaskRowActionsMenu
+                              items={actionItems}
+                              ariaLabel={`Options for "${task.title}"`}
+                            />
                           );
                         })()}
-                        <button
-                          type="button"
-                          onClick={() => onScheduleTaskAsBlock(task)}
-                          title="Schedule in Time Blocking"
-                          aria-label={`Schedule "${task.title}" as time block`}
-                          className="p-2 rounded-lg text-[#5E6678] dark:text-[#9CA5B4] hover:bg-[#E5E9F2] dark:hover:bg-[#2E3442] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] transition-colors cursor-pointer"
-                        >
-                          <Clock className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onOpenTaskEditor(task)}
-                          aria-label={`Edit "${task.title}"`}
-                          className="p-2 rounded-lg text-[#5E6678] dark:text-[#9CA5B4] hover:bg-[#E5E9F2] dark:hover:bg-[#2E3442] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] transition-colors cursor-pointer"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
                         <button
                           type="button"
                           onClick={() => onDeleteTask(task)}
@@ -1417,56 +1482,60 @@ export function TasksView({
                                           </button>
                                         </>
                                       )}
-                                      {onOpenTaskJournal && (() => {
+                                      {(() => {
                                         const subLogs = getTaskJournalLogCount(
                                           journalEntries,
                                           task.id,
                                           sub.id,
                                         );
+                                        const subItems: TaskRowActionItem[] = [
+                                          ...(onOpenTaskJournal
+                                            ? [
+                                                {
+                                                  key: 'journal',
+                                                  label: 'Progress journal',
+                                                  icon: <BookOpen className="w-3.5 h-3.5" />,
+                                                  badge: subLogs > 0 ? subLogs : null,
+                                                  tone: 'accent' as const,
+                                                  onSelect: () => onOpenTaskJournal(task, sub),
+                                                },
+                                              ]
+                                            : []),
+                                          ...(onScheduleSubtaskAsBlock
+                                            ? [
+                                                {
+                                                  key: 'schedule',
+                                                  label: 'Schedule time block',
+                                                  icon: <Clock className="w-3.5 h-3.5" />,
+                                                  onSelect: () =>
+                                                    onScheduleSubtaskAsBlock(task, sub),
+                                                },
+                                              ]
+                                            : []),
+                                          ...(onOpenSubtaskEditor
+                                            ? [
+                                                {
+                                                  key: 'edit',
+                                                  label: 'Edit subtask',
+                                                  icon: <Pencil className="w-3.5 h-3.5" />,
+                                                  onSelect: () => onOpenSubtaskEditor(task, sub),
+                                                },
+                                              ]
+                                            : []),
+                                        ];
                                         return (
-                                          <button
-                                            type="button"
-                                            onClick={() => onOpenTaskJournal(task, sub)}
-                                            aria-label={`Open progress journal for subtask "${sub.title}"`}
-                                            title="Open Subtask Progress Journal"
-                                            className="inline-flex items-center gap-0.5 p-0.5 rounded text-[#5E6678] hover:text-[#4772FA] dark:text-[#A2ABB9] dark:hover:text-[#6C92FF] cursor-pointer"
-                                          >
-                                            <BookOpen className="w-3 h-3" />
-                                            {subLogs > 0 && (
-                                              <span className="text-[10px] font-mono tabular-nums">
-                                                {subLogs}
-                                              </span>
-                                            )}
-                                          </button>
+                                          <TaskRowActionsMenu
+                                            items={subItems}
+                                            ariaLabel={`Options for subtask "${sub.title}"`}
+                                            size="sm"
+                                          />
                                         );
                                       })()}
-                                      {onScheduleSubtaskAsBlock && (
-                                        <button
-                                          type="button"
-                                          onClick={() => onScheduleSubtaskAsBlock(task, sub)}
-                                          aria-label={`Schedule subtask "${sub.title}"`}
-                                          title="Block time for subtask"
-                                          className="p-0.5 rounded text-[#5E6678] hover:text-[#149E73] cursor-pointer"
-                                        >
-                                          <Clock className="w-3 h-3" />
-                                        </button>
-                                      )}
-                                      {onOpenSubtaskEditor && (
-                                        <button
-                                          type="button"
-                                          onClick={() => onOpenSubtaskEditor(task, sub)}
-                                          aria-label={`Edit details for "${sub.title}"`}
-                                          title="Edit subtask details"
-                                          className="p-0.5 rounded text-[#5E6678] hover:text-[#4772FA] dark:text-[#A2ABB9] dark:hover:text-[#6C92FF] cursor-pointer"
-                                        >
-                                          <Pencil className="w-3 h-3" />
-                                        </button>
-                                      )}
                                       <button
                                         type="button"
                                         onClick={() => void onDeleteSubtask(task, sub.id)}
                                         aria-label={`Remove subtask "${sub.title}"`}
-                                        className="text-[#5E6678] hover:text-[#E13B44] p-0.5 cursor-pointer"
+                                        className="text-[#5E6678] hover:text-[#E13B44] p-1 cursor-pointer"
                                       >
                                         <X className="w-3.5 h-3.5" />
                                       </button>
@@ -1915,6 +1984,20 @@ export function TasksView({
           onCreateTask={onCreateTask}
           onUpdateTask={onUpdateTask}
           onScheduleSubtaskAsBlock={onScheduleSubtaskAsBlock}
+        />
+      )}
+
+      {/* Recursive Move / Nest Task Modal */}
+      {onReparentTask && (
+        <MoveTaskModal
+          open={Boolean(movingTask)}
+          aims={aims}
+          sourceTask={movingTask}
+          tasks={treeSourceTasks}
+          journalEntries={journalEntries}
+          blocks={blocks}
+          onClose={() => setMovingTask(null)}
+          onConfirmReparent={onReparentTask}
         />
       )}
     </div>

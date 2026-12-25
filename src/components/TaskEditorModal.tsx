@@ -47,6 +47,7 @@ const SUBTASK_PRIORITY_TEXT: Record<TaskPriority, string> = {
 interface TaskEditorModalProps {
   mode: 'create' | 'edit';
   editingTask?: TaskItem | null;
+  parentTaskTitle?: string | null;
   initialDueDate?: string;
   initialAimId?: string | null;
   initialTaskType?: TaskType;
@@ -90,6 +91,7 @@ function formatHourChoice(hour: number): string {
 export function TaskEditorModal({
   mode,
   editingTask = null,
+  parentTaskTitle = null,
   initialDueDate = '',
   initialAimId = null,
   initialTaskType = 'STANDARD',
@@ -359,6 +361,7 @@ export function TaskEditorModal({
           milestoneId: formAimId ? (formMilestoneId || null) : null,
           aimOnly: formAimId ? Boolean(editingTask.aimOnly) : false,
           manualActive: formTaskType === 'STANDARD' && !dueAtMillis ? formManualActive : false,
+          parentTaskId: editingTask.parentTaskId ?? null,
           completed: nextCompleted,
           completedAtMillis: nextCompleted ? (editingTask.completedAtMillis ?? Date.now()) : null,
         });
@@ -406,9 +409,16 @@ export function TaskEditorModal({
     >
       <div className="cadence-modal w-full max-w-lg bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2E3442] rounded-2xl shadow-xl max-h-[88vh] flex flex-col overflow-hidden">
         <div className="px-6 py-4 flex items-center justify-between border-b border-[#E3E8F0] dark:border-[#272D3B] shrink-0">
-          <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-            {mode === 'edit' ? 'Edit Task' : 'Create Task'}
-          </h2>
+          <div className="min-w-0">
+            <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+              {mode === 'edit' ? 'Edit Task' : 'Create Task'}
+            </h2>
+            {mode === 'edit' && parentTaskTitle && (
+              <p className="text-[11px] text-[#5E6678] dark:text-[#9CA5B4] truncate mt-0.5">
+                Nested subtask of <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">{parentTaskTitle}</span>
+              </p>
+            )}
+          </div>
           <button
             type="button"
             onClick={dismissGuard.handleRequestClose}

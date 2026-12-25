@@ -196,6 +196,7 @@ service cloud.firestore {
                'milestoneId',
                'aimOnly',
                'manualActive',
+               'parentTaskId',
                'createdAt',
                'updatedAt'
              ]) &&
@@ -231,6 +232,7 @@ service cloud.firestore {
              (!('milestoneId' in data) || data.milestoneId == null || (data.milestoneId is string && data.milestoneId.size() <= 128)) &&
              (!('aimOnly' in data) || data.aimOnly is bool) &&
              (!('manualActive' in data) || data.manualActive is bool) &&
+             (!('parentTaskId' in data) || data.parentTaskId == null || (data.parentTaskId is string && data.parentTaskId.size() <= 128)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -292,6 +294,7 @@ service cloud.firestore {
                            'milestoneId',
                            'aimOnly',
                            'manualActive',
+                           'parentTaskId',
                            'updatedAt'
                          ])
                        );

@@ -49,6 +49,7 @@ export interface SyncTaskDto {
   category: string;
   aimId?: string | null;
   milestoneId?: string | null;
+  parentTaskId?: string | null;
   aimOnly?: boolean;
   manualActive?: boolean;
   dueAtMillis?: number | null;
@@ -634,6 +635,7 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
           (typeof t.category === 'string' ? t.category.trim().slice(0, 40) : '') || 'Personal',
         aimId: sanitizeSyncId(t.aimId),
         milestoneId: sanitizeSyncId(t.milestoneId),
+        parentTaskId: sanitizeSyncId(t.parentTaskId),
         ...(t.aimOnly !== undefined ? { aimOnly: Boolean(t.aimOnly) } : {}),
         ...(t.manualActive !== undefined ? { manualActive: Boolean(t.manualActive) } : {}),
         dueAtMillis,
@@ -1123,13 +1125,20 @@ export function mergeSyncPayloads(
 
   const localTaskMetaById = new Map<
     string,
-    { aimId: string | null; milestoneId: string | null; aimOnly?: boolean; manualActive?: boolean }
+    {
+      aimId: string | null;
+      milestoneId: string | null;
+      parentTaskId: string | null;
+      aimOnly?: boolean;
+      manualActive?: boolean;
+    }
   >(
     localPayload.tasks.map((t) => [
       t.id,
       {
         aimId: t.aimId ?? null,
         milestoneId: t.milestoneId ?? null,
+        parentTaskId: t.parentTaskId ?? null,
         aimOnly: t.aimOnly,
         manualActive: t.manualActive,
       },
@@ -1151,6 +1160,7 @@ export function mergeSyncPayloads(
       aimId: nextAimId,
       milestoneId:
         t.milestoneId ?? (nextAimId === fallback?.aimId ? (fallback?.milestoneId ?? null) : null),
+      parentTaskId: t.parentTaskId !== undefined ? t.parentTaskId : (fallback?.parentTaskId ?? null),
       ...(t.aimOnly !== undefined
         ? { aimOnly: Boolean(t.aimOnly) }
         : fallback?.aimOnly !== undefined
@@ -1264,6 +1274,7 @@ function getTaskChangedFields(a: SyncTaskDto, b: SyncTaskDto): string[] {
   if ((a.dueAtMillis ?? null) !== (b.dueAtMillis ?? null)) changed.push('Due date');
   if ((a.aimId ?? null) !== (b.aimId ?? null)) changed.push('Aim');
   if ((a.milestoneId ?? null) !== (b.milestoneId ?? null)) changed.push('Milestone');
+  if ((a.parentTaskId ?? null) !== (b.parentTaskId ?? null)) changed.push('Parent task');
   if (Boolean(a.aimOnly) !== Boolean(b.aimOnly)) changed.push('Aim visibility');
   if (Boolean(a.manualActive) !== Boolean(b.manualActive)) changed.push('Active flag');
   if (Boolean(a.completed) !== Boolean(b.completed)) changed.push('Status');
@@ -1640,6 +1651,7 @@ export function commitMasterChoices(
         ...chosenTask,
         aimId: nextAimId,
         milestoneId: nextMilestoneId,
+        parentTaskId: chosenTask.parentTaskId !== undefined ? chosenTask.parentTaskId : (dt?.parentTaskId ?? null),
         ...(chosenTask.aimOnly !== undefined
           ? { aimOnly: Boolean(chosenTask.aimOnly) }
           : dt?.aimOnly !== undefined

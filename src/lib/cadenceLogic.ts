@@ -197,6 +197,7 @@ export function timeInputToMinutes(timeStr?: string | null): number | null {
 }
 
 export function isAimInternalTask(task: TaskItem): boolean {
+  if (task.manualActive || task.dueAtMillis != null) return false;
   return Boolean(task.aimOnly || task.milestoneId);
 }
 

@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  FolderInput,
   Lock,
   Pencil,
   Pin,
@@ -32,12 +33,23 @@ import {
   isChildCompletedForDay,
   isGeneralTask,
   isSubtaskCompletedForDay,
+  isTaskCompletedForDay,
   resolveEffectiveTaskPriority,
   resolveSubtaskCategory,
   resolveSubtaskPriority,
 } from '../lib/cadenceLogic';
+import {
+  buildChildrenMap,
+  buildTaskByIdMap,
+  getAncestorIds,
+  getTaskTreeProgress,
+  type ReparentTarget,
+} from '../lib/taskTreeLogic';
 import { TaskProgressCalendar } from './TaskProgressCalendar';
 import { DiscardConfirmDialog } from './ModalDismissGuard';
+import { TaskRowActionsMenu } from './TaskRowActionsMenu';
+import { NestedTaskTree } from './NestedTaskTree';
+import { MoveTaskModal } from './MoveTaskModal';
 import {
   CADENCE_LIMITS,
   GUIDED_PROMPTS,
@@ -55,6 +67,7 @@ import type { JournalEntryInput } from '../lib/cadenceFirestore';
 interface TaskProgressJournalViewProps {
   task: TaskItem;
   subtask: SubtaskItem | null;
+  allTasks?: TaskItem[];
   aims: AimItem[];
   blocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
@@ -70,6 +83,8 @@ interface TaskProgressJournalViewProps {
     dayKey?: string,
   ) => Promise<void> | void;
   onAddSubtask: (task: TaskItem, title: string) => Promise<void> | void;
+  onCreateChildTask?: (parentTask: TaskItem, title: string) => Promise<void> | void;
+  onReparentTask?: (sourceTask: TaskItem, target: ReparentTarget) => Promise<void>;
   onDeleteTask?: (task: TaskItem) => void;
   onDeleteSubtask?: (task: TaskItem, subtaskId: string) => Promise<void> | void;
   onDeleteSubtaskChild?: (
@@ -280,6 +295,7 @@ function ProgressTrendChart({
 export function TaskProgressJournalView({
   task,
   subtask,
+  allTasks = [],
   aims,
   blocks,
   journalEntries,
@@ -290,6 +306,8 @@ export function TaskProgressJournalView({
   onToggleSubtask,
   onToggleSubtaskChild,
   onAddSubtask,
+  onCreateChildTask,
+  onReparentTask,
   onDeleteTask,
   onDeleteSubtask,
   onDeleteSubtaskChild,
@@ -306,6 +324,34 @@ export function TaskProgressJournalView({
 }: TaskProgressJournalViewProps) {
   const todayKey = getTodayDayKey();
   const daily = isGeneralTask(task);
+  const taskListForTree = useMemo(
+    () => (allTasks.length > 0 ? allTasks : [task]),
+    [allTasks, task],
+  );
+  const taskById = useMemo(() => buildTaskByIdMap(taskListForTree), [taskListForTree]);
+  const childrenMap = useMemo(() => buildChildrenMap(taskListForTree), [taskListForTree]);
+  const ancestors = useMemo(() => {
+    const ids = getAncestorIds(task, taskById).reverse();
+    return ids.map((id) => taskById.get(id)).filter((t): t is TaskItem => Boolean(t));
+  }, [task, taskById]);
+  const immediateParent = ancestors.length > 0 ? ancestors[ancestors.length - 1] : null;
+  const treeProg = useMemo(() => getTaskTreeProgress(task, childrenMap), [task, childrenMap]);
+  const journalCountByTaskId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const entry of journalEntries) {
+      if (!entry.taskId) continue;
+      map.set(entry.taskId, (map.get(entry.taskId) ?? 0) + 1);
+    }
+    return map;
+  }, [journalEntries]);
+  const blocksCountByTaskId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const b of blocks) {
+      if (!b.linkedTaskId) continue;
+      map.set(b.linkedTaskId, (map.get(b.linkedTaskId) ?? 0) + 1);
+    }
+    return map;
+  }, [blocks]);
   const effectivePriority = resolveEffectiveTaskPriority(task);
   const linkedAim = useMemo(
     () => (task.aimId ? aims.find((a) => a.id === task.aimId) ?? null : null),
@@ -360,6 +406,24 @@ export function TaskProgressJournalView({
       ),
     [task, subtask, blocks, journalEntries, selectedDayKey],
   );
+
+  const directChildren = useMemo(
+    () => (subtask ? [] : (childrenMap.get(task.id) ?? [])),
+    [subtask, childrenMap, task.id],
+  );
+  const directDoneCount = useMemo(() => {
+    if (subtask || directChildren.length === 0) return 0;
+    return directChildren.filter((ch) =>
+      daily ? isTaskCompletedForDay(ch, selectedDayKey) : ch.completed,
+    ).length;
+  }, [subtask, directChildren, daily, selectedDayKey]);
+  const combinedDone = subtask ? metrics.doneSteps : metrics.doneSteps + directDoneCount;
+  const combinedTotal = subtask ? metrics.totalSteps : metrics.totalSteps + directChildren.length;
+  const effectiveProgressPercent = useMemo(() => {
+    if (subtask || directChildren.length === 0) return metrics.progressPercent;
+    if (metrics.isCompleted) return 100;
+    return combinedTotal > 0 ? Math.round((combinedDone / combinedTotal) * 100) : 0;
+  }, [subtask, directChildren.length, metrics.progressPercent, metrics.isCompleted, combinedDone, combinedTotal]);
 
   const calendarData = useMemo(
     () =>
@@ -439,6 +503,7 @@ export function TaskProgressJournalView({
   const [savingLog, setSavingLog] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmBackOpen, setConfirmBackOpen] = useState(false);
+  const [movingTask, setMovingTask] = useState<TaskItem | null>(null);
 
   const displayTitle = subtask ? subtask.title : task.title;
   const displayPriority = subtask
@@ -449,8 +514,15 @@ export function TaskProgressJournalView({
     : task.category;
   const displayDueMillis = subtask ? subtask.dueAtMillis : task.dueAtMillis;
   const displayNotes = subtask ? (subtask.notes ?? '') : task.notes;
+  const hasIncompleteDirectForDay =
+    daily && directChildren.some((ch) => !isTaskCompletedForDay(ch, selectedDayKey));
   const parentLocked =
-    !subtask && (daily ? hasIncompleteSubtasksForDay(task, selectedDayKey) : hasIncompleteSubtasks(task));
+    !subtask &&
+    (daily
+      ? hasIncompleteSubtasksForDay(task, selectedDayKey) ||
+        hasIncompleteDirectForDay ||
+        treeProg.hasIncompleteChildren
+      : hasIncompleteSubtasks(task) || treeProg.hasIncompleteChildren);
   const subtaskLocked =
     Boolean(subtask) &&
     (subtask?.children ?? []).some((ch) =>
@@ -555,8 +627,8 @@ export function TaskProgressJournalView({
         taskId: task.id,
         subtaskId: subtask ? subtask.id : null,
         progressPercent: editingEntry
-          ? (editingEntry.progressPercent ?? metrics.progressPercent)
-          : metrics.progressPercent,
+          ? (editingEntry.progressPercent ?? effectiveProgressPercent)
+          : effectiveProgressPercent,
       };
       if (editingEntry) {
         await onUpdateJournalLog(editingEntry.id, payload);
@@ -571,11 +643,17 @@ export function TaskProgressJournalView({
 
   async function handleAddSubtaskSubmit(e: FormEvent) {
     e.preventDefault();
-    const clean = newSubtaskDraft.trim().slice(0, CADENCE_LIMITS.SUBTASK_TITLE_MAX);
+    const maxLen =
+      !subtask && onCreateChildTask ? CADENCE_LIMITS.TITLE_MAX : CADENCE_LIMITS.SUBTASK_TITLE_MAX;
+    const clean = newSubtaskDraft.trim().slice(0, maxLen);
     if (!clean || addingSubtask) return;
     setAddingSubtask(true);
     try {
-      await onAddSubtask(task, clean);
+      if (!subtask && onCreateChildTask) {
+        await onCreateChildTask(task, clean);
+      } else {
+        await onAddSubtask(task, clean);
+      }
       setNewSubtaskDraft('');
     } finally {
       setAddingSubtask(false);
@@ -612,12 +690,43 @@ export function TaskProgressJournalView({
         <div className="flex flex-wrap items-center gap-2 text-xs text-[#5E6678] dark:text-[#A2ABB9] min-w-0">
           <button
             type="button"
-            onClick={handleRequestBack}
+            onClick={() => {
+              if (subtask) {
+                onSwitchTarget(task, null);
+              } else if (immediateParent) {
+                onSwitchTarget(immediateParent, null);
+              } else {
+                handleRequestBack();
+              }
+            }}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#1A1D24] dark:text-[#F2F4F8] hover:border-[#4772FA] font-medium whitespace-nowrap cursor-pointer transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to {backLabel}</span>
+            <span className="max-w-[200px] truncate">
+              Back to {subtask ? task.title : immediateParent ? immediateParent.title : backLabel}
+            </span>
           </button>
+          <span aria-hidden="true">/</span>
+          <button
+            type="button"
+            onClick={handleRequestBack}
+            className="hover:text-[#4772FA] dark:hover:text-[#6C92FF] cursor-pointer whitespace-nowrap"
+          >
+            {backLabel}
+          </button>
+          {ancestors.map((anc) => (
+            <span key={anc.id} className="inline-flex items-center gap-2 min-w-0">
+              <span aria-hidden="true">/</span>
+              <button
+                type="button"
+                onClick={() => onSwitchTarget(anc, null)}
+                className="truncate max-w-[160px] hover:text-[#4772FA] dark:hover:text-[#6C92FF] cursor-pointer"
+                title={anc.title}
+              >
+                {anc.title}
+              </button>
+            </span>
+          ))}
           <span aria-hidden="true">/</span>
           {subtask ? (
             <>
@@ -657,6 +766,16 @@ export function TaskProgressJournalView({
             <Clock className="w-3.5 h-3.5" />
             <span>Block Time</span>
           </button>
+          {!subtask && onReparentTask && (
+            <button
+              type="button"
+              onClick={() => setMovingTask(task)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] hover:border-[#4772FA] whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <FolderInput className="w-3.5 h-3.5" />
+              <span>Move</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -772,20 +891,20 @@ export function TaskProgressJournalView({
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-              {subtask ? 'Subtask Progress' : 'Task Progress'}
+              {subtask ? 'Subtask Progress' : immediateParent ? 'Subtask Progress' : 'Task Progress'}
             </span>
             <span className="font-mono font-semibold tabular-nums text-[#149E73] dark:text-[#34D399]">
-              {metrics.progressPercent}%
+              {effectiveProgressPercent}%
             </span>
           </div>
           <div className="w-full h-2.5 rounded-full bg-[#EDF0F7] dark:bg-[#181B22] overflow-hidden">
             <div
               className={`h-full rounded-full transition-all duration-300 ${
-                metrics.progressPercent >= 100
+                effectiveProgressPercent >= 100
                   ? 'bg-[#149E73] dark:bg-[#34D399]'
                   : 'bg-[#4772FA] dark:bg-[#6C92FF]'
               }`}
-              style={{ width: `${metrics.progressPercent}%` }}
+              style={{ width: `${effectiveProgressPercent}%` }}
             />
           </div>
         </div>
@@ -795,7 +914,7 @@ export function TaskProgressJournalView({
           <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-3.5">
             <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">Current Progress</p>
             <p className="mt-1 font-display text-xl font-bold font-mono tabular-nums text-[#1A1D24] dark:text-[#F2F4F8]">
-              {metrics.progressPercent}%
+              {effectiveProgressPercent}%
             </p>
           </div>
           <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-3.5">
@@ -803,7 +922,7 @@ export function TaskProgressJournalView({
               {subtask ? 'Sub-steps Done' : 'Subtasks Done'}
             </p>
             <p className="mt-1 font-display text-xl font-bold font-mono tabular-nums text-[#1A1D24] dark:text-[#F2F4F8]">
-              {metrics.doneSteps}/{metrics.totalSteps}
+              {combinedDone}/{combinedTotal}
             </p>
           </div>
           <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-3.5">
@@ -842,7 +961,7 @@ export function TaskProgressJournalView({
         <div className="pt-3 border-t border-[#E7ECF3] dark:border-[#272C38]">
           <ProgressTrendChart
             points={trendPoints}
-            livePercent={metrics.progressPercent}
+            livePercent={effectiveProgressPercent}
             todayKey={todayKey}
             selectedDayKey={selectedDayKey}
           />
@@ -870,7 +989,7 @@ export function TaskProgressJournalView({
               : 'text-[#5E6678] dark:text-[#A2ABB9]'
           }`}
         >
-          {subtask ? `Sub-steps (${childrenList.length})` : `Subtasks (${subtasksList.length})`}
+          {subtask ? `Sub-steps (${childrenList.length})` : `Subtasks (${combinedTotal})`}
         </button>
         <button
           type="button"
@@ -895,10 +1014,10 @@ export function TaskProgressJournalView({
         >
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-              {subtask ? 'Nested Sub-steps' : 'Subtasks & Steps'}
+              {subtask ? 'Sub-steps' : 'Subtasks'}
             </h2>
             <span className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
-              {metrics.doneSteps}/{metrics.totalSteps}
+              {combinedDone}/{combinedTotal}
             </span>
           </div>
 
@@ -982,14 +1101,38 @@ export function TaskProgressJournalView({
             </div>
           ) : (
             <div className="space-y-4">
-              {subtasksList.length === 0 ? (
+              {directChildren.length === 0 && subtasksList.length === 0 ? (
                 <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed">
-                  Add subtasks below to track step-by-step progress automatically in the rollup bar
-                  and trend chart.
+                  Add subtasks below. Single-click any subtask to expand inside it, or double-tap
+                  it to open its own full window.
                 </p>
               ) : (
-                <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
-                  {subtasksList.map((sub, idx) => {
+                <div className="space-y-3">
+                  {directChildren.length > 0 && onCreateChildTask && (
+                    <NestedTaskTree
+                      isRoot
+                      parentTask={task}
+                      childrenMap={childrenMap}
+                      depth={1}
+                      todayKey={todayKey}
+                      journalCountByTaskId={journalCountByTaskId}
+                      blocksCountByTaskId={blocksCountByTaskId}
+                      onToggleTask={(ch) => onToggleTask(ch, isGeneralTask(ch) ? selectedDayKey : undefined)}
+                      onCreateChildTask={onCreateChildTask}
+                      onOpenEditTask={onOpenTaskEditor}
+                      onDeleteTask={(ch) => onDeleteTask?.(ch)}
+                      onOpenTaskJournal={(ch) => onSwitchTarget(ch, null)}
+                      onScheduleTask={onScheduleTaskBlock}
+                      onMoveTask={onReparentTask ? (ch) => setMovingTask(ch) : undefined}
+                    />
+                  )}
+                  {subtasksList.length > 0 && (
+                    <ul
+                      className={`divide-y divide-[#E7ECF3] dark:divide-[#272C38] ${
+                        directChildren.length > 0 ? 'pt-2 border-t border-[#E7ECF3] dark:border-[#272C38]' : ''
+                      }`}
+                    >
+                      {subtasksList.map((sub, idx) => {
                     const subDone = daily
                       ? isSubtaskCompletedForDay(task, sub, selectedDayKey)
                       : sub.completed;
@@ -1046,31 +1189,33 @@ export function TaskProgressJournalView({
                           </div>
 
                           <div className="flex items-center gap-0.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => onSwitchTarget(task, sub)}
-                              title="Open Subtask Progress Journal"
-                              aria-label={`Open progress journal for subtask "${sub.title}"`}
-                              className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] transition-colors cursor-pointer"
-                            >
-                              <BookOpen className="w-3.5 h-3.5" />
-                              {subLogs > 0 && <span className="font-mono tabular-nums">{subLogs}</span>}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onOpenSubtaskEditor(task, sub)}
-                              aria-label={`Edit subtask "${sub.title}"`}
-                              className="p-1 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] transition-colors cursor-pointer"
-                            >
-                              <Pencil className="w-3 h-3" />
-                            </button>
+                            <TaskRowActionsMenu
+                              size="sm"
+                              ariaLabel={`Options for subtask "${sub.title}"`}
+                              items={[
+                                {
+                                  key: 'journal',
+                                  label: 'Progress journal',
+                                  icon: <BookOpen className="w-3.5 h-3.5" />,
+                                  badge: subLogs > 0 ? subLogs : null,
+                                  tone: 'accent',
+                                  onSelect: () => onSwitchTarget(task, sub),
+                                },
+                                {
+                                  key: 'edit',
+                                  label: 'Edit subtask',
+                                  icon: <Pencil className="w-3.5 h-3.5" />,
+                                  onSelect: () => onOpenSubtaskEditor(task, sub),
+                                },
+                              ]}
+                            />
                             {onDeleteSubtask && (
                               <button
                                 type="button"
                                 onClick={() => void onDeleteSubtask(task, sub.id)}
                                 aria-label={`Delete subtask "${sub.title}"`}
                                 title="Delete subtask"
-                                className="p-1 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#E13B44] dark:hover:text-[#FF6B72] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] transition-colors cursor-pointer"
+                                className="p-1.5 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#E13B44] dark:hover:text-[#FF6B72] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] transition-colors cursor-pointer"
                               >
                                 <Trash2 className="w-3 h-3" />
                               </button>
@@ -1138,16 +1283,18 @@ export function TaskProgressJournalView({
                       </li>
                     );
                   })}
-                </ul>
+                    </ul>
+                  )}
+                </div>
               )}
 
-              {subtasksList.length < CADENCE_LIMITS.SUBTASKS_MAX && (
+              {(Boolean(onCreateChildTask) || subtasksList.length < CADENCE_LIMITS.SUBTASKS_MAX) && (
                 <form onSubmit={(e) => void handleAddSubtaskSubmit(e)} className="flex items-center gap-2">
                   <input
                     type="text"
                     autoCapitalize="sentences"
                     value={newSubtaskDraft}
-                    maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
+                    maxLength={onCreateChildTask ? CADENCE_LIMITS.TITLE_MAX : CADENCE_LIMITS.SUBTASK_TITLE_MAX}
                     onChange={(e) => setNewSubtaskDraft(capitalizeLeadingLetter(e.target.value))}
                     placeholder="Add subtask..."
                     className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
@@ -1218,7 +1365,7 @@ export function TaskProgressJournalView({
                   <span>{editingEntry ? 'Edit Progress Entry' : 'New Progress Entry'}</span>
                 </h2>
                 <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
-                  Synced with main Journal · {selectedDayShort} · Snapshot {editingEntry?.progressPercent ?? metrics.progressPercent}%
+                  Synced with main Journal · {selectedDayShort} · Snapshot {editingEntry?.progressPercent ?? effectiveProgressPercent}%
                 </p>
               </div>
               {editingEntry && (
@@ -1640,6 +1787,23 @@ export function TaskProgressJournalView({
           onBack();
         }}
       />
+
+      {onReparentTask && (
+        <MoveTaskModal
+          open={Boolean(movingTask)}
+          aim={linkedAim}
+          aims={aims}
+          sourceTask={movingTask}
+          tasks={taskListForTree}
+          journalEntries={journalEntries}
+          blocks={blocks}
+          onClose={() => setMovingTask(null)}
+          onConfirmReparent={async (src, target) => {
+            await onReparentTask(src, target);
+            setMovingTask(null);
+          }}
+        />
+      )}
     </div>
   );
 }

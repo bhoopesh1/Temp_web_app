@@ -45,7 +45,13 @@ import {
 import { TaskProgressCalendar } from './TaskProgressCalendar';
 import { DiscardConfirmDialog } from './ModalDismissGuard';
 import { MoveTaskModal } from './MoveTaskModal';
+import { TaskRowActionsMenu, type TaskRowActionItem } from './TaskRowActionsMenu';
 import type { MoveTaskDestination } from '../lib/moveTaskLogic';
+import {
+  buildChildrenMap,
+  getTaskTreeProgress,
+  type ReparentTarget,
+} from '../lib/taskTreeLogic';
 import {
   CADENCE_LIMITS,
   JOURNAL_MOOD_META,
@@ -77,12 +83,14 @@ interface MilestoneDetailViewProps {
     milestone: SubtaskItem,
     title: string,
   ) => Promise<void> | void;
+  onCreateChildTask?: (parentTask: TaskItem, title: string) => Promise<void> | void;
   onLinkTaskToMilestone: (
     task: TaskItem,
     aimId: string | null,
     milestoneId: string | null,
   ) => Promise<void> | void;
   onMoveTask?: (sourceTask: TaskItem, destination: MoveTaskDestination) => Promise<void>;
+  onReparentTask?: (sourceTask: TaskItem, target: ReparentTarget) => Promise<void>;
   onToggleTask: (task: TaskItem) => void;
   onDeleteTask?: (task: TaskItem) => void;
   onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void> | void;
@@ -263,8 +271,10 @@ export function MilestoneDetailView({
   backLabel = 'Back to Aims',
   onUpdateMilestone,
   onCreateTaskForMilestone,
+  onCreateChildTask,
   onLinkTaskToMilestone,
   onMoveTask,
+  onReparentTask,
   onToggleTask,
   onDeleteTask,
   onToggleSubtask,
@@ -318,10 +328,14 @@ export function MilestoneDetailView({
     [milestone, tasks, blocks, journalEntries],
   );
 
+  const childrenMap = useMemo(() => buildChildrenMap(tasks), [tasks]);
+
   const milestoneTasks = useMemo(() => {
     const prioOrder: Record<TaskPriority, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
-    return tasks
-      .filter((t) => t.milestoneId === milestone.id)
+    const inMilestone = tasks.filter((t) => t.milestoneId === milestone.id);
+    const inMilestoneIds = new Set(inMilestone.map((t) => t.id));
+    return inMilestone
+      .filter((t) => !t.parentTaskId || !inMilestoneIds.has(t.parentTaskId))
       .sort((a, b) => {
         if (a.completed !== b.completed) return a.completed ? 1 : -1;
         const pa = prioOrder[resolveEffectiveTaskPriority(a)];
@@ -880,7 +894,8 @@ export function MilestoneDetailView({
             <div className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
               {milestoneTasks.map((task) => {
                 const subProg = getSubtaskProgress(task);
-                const locked = !task.completed && hasIncompleteSubtasks(task);
+                const treeProg = getTaskTreeProgress(task, childrenMap);
+                const locked = !task.completed && (hasIncompleteSubtasks(task) || treeProg.hasIncompleteChildren);
                 const expanded = expandedTaskIds[task.id] ?? (task.subtasks ?? []).length > 0;
                 const effPrio = resolveEffectiveTaskPriority(task);
                 const effectiveParent = { ...task, priority: effPrio };
@@ -958,11 +973,11 @@ export function MilestoneDetailView({
                             <span className={PRIORITY_TEXT_CLASS[effPrio]}>{effPrio}</span>
                             <span>·</span>
                             <span>{task.category}</span>
-                            {subProg.total > 0 && (
+                            {treeProg.directTotal + subProg.total > 0 && (
                               <>
                                 <span>·</span>
                                 <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
-                                  {subProg.done}/{subProg.total} subtasks
+                                  {treeProg.directDone + subProg.done}/{treeProg.directTotal + subProg.total} subtasks
                                 </span>
                               </>
                             )}
@@ -977,70 +992,68 @@ export function MilestoneDetailView({
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
-                        {onOpenTaskJournal && (() => {
+                        {(() => {
                           const tLogs = getTaskJournalLogCount(journalEntries, task.id);
+                          const actionItems: TaskRowActionItem[] = [
+                            ...(onOpenTaskJournal
+                              ? [
+                                  {
+                                    key: 'journal',
+                                    label: 'Progress journal',
+                                    icon: <BookOpen className="w-3.5 h-3.5" />,
+                                    badge: tLogs > 0 ? tLogs : null,
+                                    tone: 'accent' as const,
+                                    onSelect: () => onOpenTaskJournal(task, null),
+                                  },
+                                ]
+                              : []),
+                            ...(!task.completed
+                              ? [
+                                  {
+                                    key: 'schedule',
+                                    label: 'Schedule time block',
+                                    icon: <Clock className="w-3.5 h-3.5" />,
+                                    onSelect: () => onScheduleTaskBlock(task),
+                                  },
+                                ]
+                              : []),
+                            ...(onMoveTask || onReparentTask
+                              ? [
+                                  {
+                                    key: 'move',
+                                    label: 'Move task…',
+                                    icon: <FolderInput className="w-3.5 h-3.5" />,
+                                    onSelect: () => setMovingTask(task),
+                                  },
+                                ]
+                              : []),
+                            {
+                              key: 'edit',
+                              label: 'Edit task',
+                              icon: <Pencil className="w-3.5 h-3.5" />,
+                              onSelect: () => onOpenTaskEditor(task),
+                            },
+                            ...(!task.aimOnly
+                              ? [
+                                  {
+                                    key: 'unlink',
+                                    label: 'Unlink from milestone',
+                                    icon: <Unlink className="w-3.5 h-3.5" />,
+                                    tone: 'warning' as const,
+                                    onSelect: () =>
+                                      void onLinkTaskToMilestone(task, task.aimId ?? aim.id, null),
+                                  },
+                                ]
+                              : []),
+                          ];
                           return (
-                            <button
-                              type="button"
-                              onClick={() => onOpenTaskJournal(task, null)}
-                              aria-label={`Open progress journal for "${task.title}"`}
-                              title="Open Task Progress Journal"
-                              className="inline-flex items-center gap-0.5 p-1.5 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-colors cursor-pointer"
-                            >
-                              <BookOpen className="w-3.5 h-3.5" />
-                              {tLogs > 0 && (
-                                <span className="text-[10px] font-mono tabular-nums">{tLogs}</span>
-                              )}
-                            </button>
+                            <TaskRowActionsMenu
+                              items={actionItems}
+                              ariaLabel={`Options for "${task.title}"`}
+                              size="sm"
+                            />
                           );
                         })()}
-                        {!task.completed && (
-                          <button
-                            type="button"
-                            onClick={() => onScheduleTaskBlock(task)}
-                            aria-label={`Schedule time block for "${task.title}"`}
-                            title="Schedule time block"
-                            className="p-1.5 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#149E73] dark:hover:text-[#34D399] transition-colors cursor-pointer"
-                          >
-                            <Clock className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        {onMoveTask && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setMovingTask(task);
-                            }}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            aria-label={`Move "${task.title}"`}
-                            title="Move task"
-                            className="p-1.5 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-colors cursor-pointer"
-                          >
-                            <FolderInput className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onOpenTaskEditor(task)}
-                          aria-label={`Edit "${task.title}"`}
-                          title="Edit task"
-                          className="p-1.5 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-colors cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        {!task.aimOnly && (
-                          <button
-                            type="button"
-                            onClick={() => void onLinkTaskToMilestone(task, task.aimId ?? aim.id, null)}
-                            aria-label={`Unlink "${task.title}" from milestone`}
-                            title="Unlink from milestone"
-                            className="p-1.5 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#D97706] dark:hover:text-[#FBBF24] transition-colors cursor-pointer"
-                          >
-                            <Unlink className="w-3.5 h-3.5" />
-                          </button>
-                        )}
                         {onDeleteTask && (
                           <button
                             type="button"
@@ -1119,44 +1132,47 @@ export function MilestoneDetailView({
                                       </div>
                                     </div>
                                     <div className="flex items-center gap-0.5 shrink-0">
-                                      {onOpenTaskJournal && (() => {
+                                      {(() => {
                                         const sLogs = getTaskJournalLogCount(
                                           journalEntries,
                                           task.id,
                                           sub.id,
                                         );
+                                        const subItems: TaskRowActionItem[] = [
+                                          ...(onOpenTaskJournal
+                                            ? [
+                                                {
+                                                  key: 'journal',
+                                                  label: 'Progress journal',
+                                                  icon: <BookOpen className="w-3.5 h-3.5" />,
+                                                  badge: sLogs > 0 ? sLogs : null,
+                                                  tone: 'accent' as const,
+                                                  onSelect: () => onOpenTaskJournal(task, sub),
+                                                },
+                                              ]
+                                            : []),
+                                          {
+                                            key: 'edit',
+                                            label: 'Edit subtask',
+                                            icon: <Pencil className="w-3.5 h-3.5" />,
+                                            onSelect: () => onOpenSubtaskEditor(task, sub),
+                                          },
+                                        ];
                                         return (
-                                          <button
-                                            type="button"
-                                            onClick={() => onOpenTaskJournal(task, sub)}
-                                            aria-label={`Open progress journal for subtask "${sub.title}"`}
-                                            title="Open Subtask Progress Journal"
-                                            className="inline-flex items-center gap-0.5 p-1 text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
-                                          >
-                                            <BookOpen className="w-3 h-3" />
-                                            {sLogs > 0 && (
-                                              <span className="text-[10px] font-mono tabular-nums">
-                                                {sLogs}
-                                              </span>
-                                            )}
-                                          </button>
+                                          <TaskRowActionsMenu
+                                            items={subItems}
+                                            ariaLabel={`Options for subtask "${sub.title}"`}
+                                            size="sm"
+                                          />
                                         );
                                       })()}
-                                      <button
-                                        type="button"
-                                        onClick={() => onOpenSubtaskEditor(task, sub)}
-                                        aria-label={`Edit subtask "${sub.title}"`}
-                                        className="p-1 text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
-                                      >
-                                        <Pencil className="w-3 h-3" />
-                                      </button>
                                       {onDeleteSubtask && (
                                         <button
                                           type="button"
                                           onClick={() => void onDeleteSubtask(task, sub.id)}
                                           aria-label={`Delete subtask "${sub.title}"`}
                                           title="Delete subtask"
-                                          className="p-1 text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] cursor-pointer"
+                                          className="p-1.5 rounded-lg text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] cursor-pointer"
                                         >
                                           <Trash2 className="w-3 h-3" />
                                         </button>
@@ -1542,7 +1558,7 @@ export function MilestoneDetailView({
         }}
       />
 
-      {onMoveTask && (
+      {(onReparentTask || onMoveTask) && (
         <MoveTaskModal
           open={Boolean(movingTask)}
           aim={aim}
@@ -1551,7 +1567,17 @@ export function MilestoneDetailView({
           journalEntries={journalEntries}
           blocks={blocks}
           onClose={() => setMovingTask(null)}
-          onConfirmMove={onMoveTask}
+          onConfirmReparent={async (src, target) => {
+            if (onReparentTask) {
+              await onReparentTask(src, target);
+            } else if (onMoveTask && target.aimId && target.milestoneId) {
+              await onMoveTask(src, {
+                kind: 'MAIN',
+                aimId: target.aimId,
+                milestoneId: target.milestoneId,
+              });
+            }
+          }}
         />
       )}
     </div>

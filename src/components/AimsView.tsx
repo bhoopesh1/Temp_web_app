@@ -32,6 +32,7 @@ import {
   type AimProgressMetrics,
 } from '../lib/cadenceLogic';
 import type { AimPayloadInput } from '../lib/cadenceFirestore';
+import { TaskRowActionsMenu } from './TaskRowActionsMenu';
 import {
   AIM_HORIZONS,
   CADENCE_LIMITS,
@@ -1298,23 +1299,35 @@ export function AimsView({
                         </button>
                       </div>
                       <div className="flex items-center gap-0.5 shrink-0">
-                        {!task.completed && (
-                          <button
-                            type="button"
-                            onClick={() => onScheduleTaskAsBlock(task)}
-                            title="Block time for this task"
-                            className="p-1 rounded text-[#5E6678] hover:text-[#4772FA] cursor-pointer shrink-0"
-                          >
-                            <Clock className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <TaskRowActionsMenu
+                          size="sm"
+                          ariaLabel={`Options for "${task.title}"`}
+                          items={[
+                            ...(!task.completed
+                              ? [
+                                  {
+                                    key: 'schedule',
+                                    label: 'Schedule time block',
+                                    icon: <Clock className="w-3.5 h-3.5" />,
+                                    onSelect: () => onScheduleTaskAsBlock(task),
+                                  },
+                                ]
+                              : []),
+                            {
+                              key: 'edit',
+                              label: 'Edit task',
+                              icon: <Pencil className="w-3.5 h-3.5" />,
+                              onSelect: () => onOpenTaskEditor(task),
+                            },
+                          ]}
+                        />
                         {onDeleteTask && (
                           <button
                             type="button"
                             onClick={() => onDeleteTask(task)}
                             title="Delete task"
                             aria-label={`Delete "${task.title}"`}
-                            className="p-1 rounded text-[#5E6678] hover:text-[#E13B44] cursor-pointer shrink-0"
+                            className="p-1.5 rounded-lg text-[#5E6678] hover:text-[#E13B44] cursor-pointer shrink-0"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>

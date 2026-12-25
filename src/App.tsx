@@ -29,6 +29,7 @@ import {
   deleteWeeklySnapshot,
   importCadenceTasksBatch,
   markLedgerEntryReturned,
+  reparentTasksBatch,
   restoreCadenceTask,
   restoreLedgerEntry,
   setCadenceAimStatus,
@@ -86,6 +87,13 @@ import {
   buildMoveTaskExecutionPlan,
   type MoveTaskDestination,
 } from './lib/moveTaskLogic';
+import {
+  buildChildrenMap,
+  buildReparentPlan,
+  collectDescendantIds,
+  getTaskTreeProgress,
+  type ReparentTarget,
+} from './lib/taskTreeLogic';
 import {
   mergeSyncPayloads,
   type LanHostStatusDto,
@@ -577,7 +585,7 @@ function CadenceWorkspace() {
 
     const tasksPath = `users/${activeUid}/tasks`;
     const unsubTasks = onSnapshot(
-      query(collection(db, 'users', activeUid, 'tasks'), orderBy('createdAt', 'desc'), limit(200)),
+      query(collection(db, 'users', activeUid, 'tasks'), orderBy('createdAt', 'desc'), limit(500)),
       (snap) => {
         setTasks(
           snap.docs.map((d) => ({
@@ -2105,12 +2113,24 @@ function CadenceWorkspace() {
       return;
     }
 
-    if (!freshTask.completed && hasIncompleteSubtasks(freshTask)) {
-      const { done, total } = getSubtaskProgress(freshTask);
-      setToast({
-        message: `Complete all subtasks first (${done}/${total} done) before clearing "${freshTask.title}"`,
-      });
-      return;
+    if (!freshTask.completed) {
+      const treeProgress = getTaskTreeProgress(
+        freshTask,
+        buildChildrenMap(latestDataRef.current.tasks),
+      );
+      if (treeProgress.hasIncompleteChildren) {
+        setToast({
+          message: `Complete all nested subtasks first (${treeProgress.directDone}/${treeProgress.directTotal} done) before clearing "${freshTask.title}"`,
+        });
+        return;
+      }
+      if (hasIncompleteSubtasks(freshTask)) {
+        const { done, total } = getSubtaskProgress(freshTask);
+        setToast({
+          message: `Complete all subtasks first (${done}/${total} done) before clearing "${freshTask.title}"`,
+        });
+        return;
+      }
     }
 
     if (isLocalMode) {
@@ -2167,6 +2187,10 @@ function CadenceWorkspace() {
                   input.manualActive !== undefined
                     ? Boolean(input.manualActive)
                     : Boolean(t.manualActive),
+                parentTaskId:
+                  input.parentTaskId !== undefined
+                    ? input.parentTaskId
+                    : (t.parentTaskId ?? null),
                 dueAtMillis: input.dueAtMillis ?? null,
                 reminderEnabled: Boolean(input.reminderEnabled),
                 dailyReminderEnabled: Boolean(input.dailyReminderEnabled),
@@ -2254,6 +2278,7 @@ function CadenceWorkspace() {
           milestoneId: task.milestoneId ?? null,
           aimOnly: Boolean(task.aimOnly),
           manualActive: Boolean(task.manualActive),
+          parentTaskId: task.parentTaskId ?? null,
           dueAtMillis: task.dueAtMillis ?? null,
           reminderEnabled: task.reminderEnabled,
           dailyReminderEnabled: task.dailyReminderEnabled,
@@ -2487,21 +2512,43 @@ function CadenceWorkspace() {
 
   async function handleDeleteTask(task: TaskItem) {
     if (!uid) return;
+    const curTasks = latestDataRef.current.tasks;
+    const descendantIds = collectDescendantIds(task.id, buildChildrenMap(curTasks));
+    const allIds = [task.id, ...descendantIds];
+    const idSet = new Set(allIds);
     const now = Date.now();
-    setTombstones((prev) => ({
-      ...prev,
-      deletedTasks: { ...prev.deletedTasks, [task.id]: now },
-    }));
+    setTombstones((prev) => {
+      const nextDeleted = { ...prev.deletedTasks };
+      for (const id of allIds) nextDeleted[id] = now;
+      return { ...prev, deletedTasks: nextDeleted };
+    });
+
+    setActiveTaskJournalTarget((prev) => {
+      if (!prev || !idSet.has(prev.taskId)) return prev;
+      if (task.parentTaskId && !idSet.has(task.parentTaskId)) {
+        return { ...prev, taskId: task.parentTaskId, subtaskId: null };
+      }
+      return null;
+    });
+
+    const suffix =
+      descendantIds.length > 0
+        ? ` and ${descendantIds.length} nested ${descendantIds.length === 1 ? 'subtask' : 'subtasks'}`
+        : '';
 
     if (isLocalMode) {
-      setTasks((prev) => prev.filter((t) => t.id !== task.id));
-      setToast({ message: `Deleted "${task.title}"`, undoTask: task });
+      setTasks((prev) => prev.filter((t) => !idSet.has(t.id)));
+      setToast({ message: `Deleted "${task.title}"${suffix}`, undoTask: task });
       return;
     }
 
     try {
-      await deleteCadenceTask(uid, task.id);
-      setToast({ message: `Deleted "${task.title}"`, undoTask: task });
+      if (allIds.length > 1) {
+        await deleteCadenceTasksBatch(uid, allIds);
+      } else {
+        await deleteCadenceTask(uid, task.id);
+      }
+      setToast({ message: `Deleted "${task.title}"${suffix}`, undoTask: task });
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -2517,6 +2564,7 @@ function CadenceWorkspace() {
       milestoneId: task.milestoneId ?? null,
       aimOnly: Boolean(task.aimOnly),
       manualActive: false,
+      parentTaskId: task.parentTaskId ?? null,
       dueAtMillis: newDueAtMillis,
       reminderEnabled: task.reminderEnabled,
       dailyReminderEnabled: task.dailyReminderEnabled,
@@ -3282,6 +3330,7 @@ function CadenceWorkspace() {
       milestoneId,
       aimOnly: Boolean(task.aimOnly),
       manualActive: Boolean(task.manualActive),
+      parentTaskId: task.parentTaskId ?? null,
       dueAtMillis: task.dueAtMillis,
       reminderEnabled: task.reminderEnabled,
       dailyReminderEnabled: task.dailyReminderEnabled,
@@ -3403,6 +3452,154 @@ function CadenceWorkspace() {
     setToast({ message: toastMessage });
   }
 
+  async function handleCreateChildTask(parentTask: TaskItem, title: string) {
+    if (!uid) return;
+    const cleanTitle = title.trim().slice(0, CADENCE_LIMITS.TITLE_MAX);
+    if (!cleanTitle) return;
+    const curTasks = latestDataRef.current.tasks;
+    const freshParent = curTasks.find((t) => t.id === parentTask.id) ?? parentTask;
+    await handleCreateTask({
+      title: cleanTitle,
+      notes: '',
+      priority: freshParent.priority,
+      category: freshParent.category || 'Personal',
+      aimId: freshParent.aimId ?? null,
+      milestoneId: freshParent.aimId ? (freshParent.milestoneId ?? null) : null,
+      aimOnly: freshParent.aimId ? Boolean(freshParent.aimOnly) : false,
+      manualActive: false,
+      parentTaskId: freshParent.id,
+      dueAtMillis: null,
+      reminderEnabled: false,
+      taskType: 'STANDARD',
+      subtasks: [],
+    });
+    // If parent was marked completed, reopen it so completion locks stay consistent
+    if (freshParent.completed && !isGeneralTask(freshParent)) {
+      await handleUpdateTask(freshParent.id, {
+        title: freshParent.title,
+        notes: freshParent.notes,
+        priority: freshParent.priority,
+        category: freshParent.category,
+        aimId: freshParent.aimId ?? null,
+        milestoneId: freshParent.milestoneId ?? null,
+        aimOnly: Boolean(freshParent.aimOnly),
+        manualActive: Boolean(freshParent.manualActive),
+        parentTaskId: freshParent.parentTaskId ?? null,
+        dueAtMillis: freshParent.dueAtMillis,
+        reminderEnabled: freshParent.reminderEnabled,
+        dailyReminderEnabled: freshParent.dailyReminderEnabled,
+        dailyReminderHour: freshParent.dailyReminderHour,
+        dailyReminderMinute: freshParent.dailyReminderMinute,
+        dailyReminderRandomEnabled: freshParent.dailyReminderRandomEnabled,
+        dailyReminderRandomCount: freshParent.dailyReminderRandomCount,
+        dailyReminderRandomStartHour: freshParent.dailyReminderRandomStartHour,
+        dailyReminderRandomEndHour: freshParent.dailyReminderRandomEndHour,
+        taskType: freshParent.taskType,
+        priorityBySubtasks: freshParent.priorityBySubtasks,
+        dailyLogs: freshParent.dailyLogs,
+        subtasks: freshParent.subtasks,
+        completed: false,
+        completedAtMillis: null,
+      });
+    }
+    setToast({ message: `Added "${cleanTitle}" inside "${freshParent.title}"` });
+  }
+
+  async function handleReparentTask(sourceTask: TaskItem, target: ReparentTarget) {
+    if (!uid) return;
+    const cur = latestDataRef.current;
+    const freshSource = cur.tasks.find((t) => t.id === sourceTask.id) ?? sourceTask;
+    const plan = buildReparentPlan(
+      freshSource,
+      target,
+      cur.tasks,
+      cur.journalEntries,
+      cur.blocks,
+    );
+    if (!plan.valid) {
+      throw new Error(plan.errorMessage || 'Cannot move task to the selected destination.');
+    }
+    const now = Date.now();
+
+    if (!isLocalMode) {
+      await reparentTasksBatch(
+        uid,
+        plan.taskUpdates,
+        plan.journalUpdates,
+        plan.blockUpdates,
+      );
+    }
+
+    const taskUpdateMap = new Map(plan.taskUpdates.map((u) => [u.taskId, u]));
+    setTasks((prev) =>
+      prev.map((t) => {
+        const upd = taskUpdateMap.get(t.id);
+        if (!upd) return t;
+        return {
+          ...t,
+          aimId: upd.aimId,
+          milestoneId: upd.milestoneId,
+          parentTaskId: upd.parentTaskId,
+          ...(upd.reopen ? { completed: false, completedAtMillis: null } : {}),
+          localUpdatedAtMillis: now,
+        };
+      }),
+    );
+
+    if (plan.journalUpdates.length > 0) {
+      const journalMap = new Map(plan.journalUpdates.map((u) => [u.entryId, u]));
+      setJournalEntries((prev) =>
+        prev.map((j) => {
+          const upd = journalMap.get(j.id);
+          if (!upd) return j;
+          return {
+            ...j,
+            aimId: upd.aimId,
+            milestoneId: upd.milestoneId,
+            localUpdatedAtMillis: now,
+          };
+        }),
+      );
+    }
+
+    if (plan.blockUpdates.length > 0) {
+      const blockMap = new Map(plan.blockUpdates.map((u) => [u.blockId, u]));
+      setBlocks((prev) =>
+        prev.map((b) => {
+          const upd = blockMap.get(b.id);
+          if (!upd) return b;
+          return {
+            ...b,
+            aimId: upd.aimId,
+            localUpdatedAtMillis: now,
+          };
+        }),
+      );
+    }
+
+    if (target.aimId) {
+      recordAimVisit(target.aimId);
+    }
+
+    const destLabel =
+      target.kind === 'ROOT_TASK'
+        ? 'top-level Tasks'
+        : target.kind === 'ROOT_AIM'
+          ? aims.find((a) => a.id === target.aimId)?.title ?? 'aim'
+          : target.kind === 'ROOT_MILESTONE'
+            ? aims
+                .find((a) => a.id === target.aimId)
+                ?.milestones?.find((m) => m.id === target.milestoneId)?.title ?? 'milestone'
+            : cur.tasks.find((t) => t.id === target.parentTaskId)?.title ?? 'task';
+
+    setToast({
+      message:
+        target.kind === 'CHILD_TASK'
+          ? `Moved "${freshSource.title}" inside "${destLabel}"`
+          : `Moved "${freshSource.title}" to ${destLabel}`,
+    });
+  }
+
   async function handleCreateMilestoneJournalLog(input: JournalEntryInput) {
     if (input.aimId) recordAimVisit(input.aimId);
     await handleCreateJournalEntry(input);
@@ -3447,6 +3644,7 @@ function CadenceWorkspace() {
       milestoneId: keepMilestone,
       aimOnly: aimId ? Boolean(task.aimOnly) : false,
       manualActive: Boolean(task.manualActive),
+      parentTaskId: task.parentTaskId ?? null,
       dueAtMillis: task.dueAtMillis,
       reminderEnabled: task.reminderEnabled,
       dailyReminderEnabled: task.dailyReminderEnabled,
@@ -3507,10 +3705,18 @@ function CadenceWorkspace() {
 
   const confirmDeleteTask = useCallback(
     (task: TaskItem) => {
+      const descendantCount = collectDescendantIds(
+        task.id,
+        buildChildrenMap(latestDataRef.current.tasks),
+      ).length;
+      const extraNote =
+        descendantCount > 0
+          ? ` This will also delete ${descendantCount} nested ${descendantCount === 1 ? 'subtask' : 'subtasks'} underneath it.`
+          : '';
       setPendingDeleteConfirm({
         title: 'Delete task?',
-        message: `Are you sure you want to delete "${task.title}"?`,
-        confirmLabel: 'Delete task',
+        message: `Are you sure you want to delete "${task.title}"?${extraNote}`,
+        confirmLabel: descendantCount > 0 ? `Delete task (${descendantCount + 1})` : 'Delete task',
         onConfirm: () => handleDeleteTask(task),
       });
     },
@@ -3874,6 +4080,7 @@ function CadenceWorkspace() {
                 <TaskProgressJournalView
                   task={resolvedActiveTaskJournal.task}
                   subtask={resolvedActiveTaskJournal.subtask}
+                  allTasks={tasks}
                   aims={aims}
                   blocks={blocks}
                   journalEntries={journalEntries}
@@ -3909,6 +4116,8 @@ function CadenceWorkspace() {
                   onToggleSubtask={handleToggleSubtask}
                   onToggleSubtaskChild={handleToggleSubtaskChild}
                   onAddSubtask={handleAddSubtask}
+                  onCreateChildTask={handleCreateChildTask}
+                  onReparentTask={handleReparentTask}
                   onDeleteTask={confirmDeleteTask}
                   onDeleteSubtask={confirmDeleteSubtask}
                   onDeleteSubtaskChild={confirmDeleteSubtaskChild}
@@ -4055,8 +4264,10 @@ function CadenceWorkspace() {
                     onBack={() => setActiveMilestoneTarget(null)}
                     onUpdateMilestone={handleUpdateAimMilestone}
                     onCreateTaskForMilestone={handleCreateTaskForMilestone}
+                    onCreateChildTask={handleCreateChildTask}
                     onLinkTaskToMilestone={handleLinkTaskToMilestone}
                     onMoveTask={handleMoveTaskWithHierarchy}
+                    onReparentTask={handleReparentTask}
                     onToggleTask={handleToggleTask}
                     onDeleteTask={confirmDeleteTask}
                     onToggleSubtask={handleToggleSubtask}
@@ -4109,9 +4320,11 @@ function CadenceWorkspace() {
                       setActiveMilestoneTarget({ aimId: aim.id, milestoneId: ms.id });
                     }}
                     onCreateTaskForAim={handleCreateTaskForAimInline}
+                    onCreateChildTask={handleCreateChildTask}
                     onLinkTaskToAim={handleLinkTaskToAim}
                     onLinkTaskToMilestone={handleLinkTaskToMilestone}
                     onMoveTask={handleMoveTaskWithHierarchy}
+                    onReparentTask={handleReparentTask}
                     onToggleTask={handleToggleTask}
                     onDeleteTask={confirmDeleteTask}
                     onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
@@ -4185,8 +4398,10 @@ function CadenceWorkspace() {
               {activeTab === 'tasks' && (
                 <TasksView
                   tasks={normalTasks}
+                  allTasks={tasks}
                   aims={aims}
                   journalEntries={journalEntries}
+                  blocks={blocks}
                   scheduledBlockTaskIds={scheduledBlockTaskIds}
                   scope={tasksFilterScope}
                   onScopeChange={setTasksFilterScope}
@@ -4197,6 +4412,8 @@ function CadenceWorkspace() {
                   onConsumeExternalAimFilter={handleConsumeExternalAimFilter}
                   onConsumeOpenCreate={handleConsumeOpenCreate}
                   onCreateTask={handleCreateTask}
+                  onCreateChildTask={handleCreateChildTask}
+                  onReparentTask={handleReparentTask}
                   onToggleTask={handleToggleTask}
                   onUpdateTask={handleUpdateTask}
                   onToggleSubtask={handleToggleSubtask}
@@ -4495,6 +4712,11 @@ function CadenceWorkspace() {
           mode="edit"
           editingTask={
             tasks.find((t) => t.id === editingTaskModalTarget.id) ?? editingTaskModalTarget
+          }
+          parentTaskTitle={
+            editingTaskModalTarget.parentTaskId
+              ? tasks.find((t) => t.id === editingTaskModalTarget.parentTaskId)?.title ?? null
+              : null
           }
           aims={aims}
           categories={allTaskCategories}

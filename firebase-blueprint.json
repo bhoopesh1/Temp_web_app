@@ -103,6 +103,10 @@
           "type": "boolean",
           "description": "When true and no due date is set, includes this task in the Active tasks list."
         },
+        "parentTaskId": {
+          "type": "string",
+          "description": "Optional ID of a parent Task document, enabling unlimited recursive nesting where every subtask has all normal task properties (max 128 chars)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

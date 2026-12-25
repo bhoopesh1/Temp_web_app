@@ -60,7 +60,13 @@ import type { AimPayloadInput, JournalEntryInput } from '../lib/cadenceFirestore
 import { TaskProgressCalendar } from './TaskProgressCalendar';
 import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
 import { MoveTaskModal } from './MoveTaskModal';
+import { TaskRowActionsMenu, type TaskRowActionItem } from './TaskRowActionsMenu';
 import type { MoveTaskDestination } from '../lib/moveTaskLogic';
+import {
+  buildChildrenMap,
+  getTaskTreeProgress,
+  type ReparentTarget,
+} from '../lib/taskTreeLogic';
 
 interface AimDetailViewProps {
   aim: AimItem;
@@ -76,6 +82,7 @@ interface AimDetailViewProps {
   onDeleteMilestone: (aim: AimItem, milestoneId: string) => Promise<void>;
   onOpenMilestone: (aim: AimItem, milestone: SubtaskItem) => void;
   onCreateTaskForAim: (aim: AimItem, title: string) => Promise<void>;
+  onCreateChildTask?: (parentTask: TaskItem, title: string) => Promise<void> | void;
   onLinkTaskToAim: (task: TaskItem, aimId: string | null) => Promise<void>;
   onLinkTaskToMilestone?: (
     task: TaskItem,
@@ -83,6 +90,7 @@ interface AimDetailViewProps {
     milestoneId: string | null,
   ) => Promise<void>;
   onMoveTask?: (sourceTask: TaskItem, destination: MoveTaskDestination) => Promise<void>;
+  onReparentTask?: (sourceTask: TaskItem, target: ReparentTarget) => Promise<void>;
   onToggleTask: (task: TaskItem) => void;
   onDeleteTask?: (task: TaskItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
@@ -294,9 +302,11 @@ export function AimDetailView({
   onDeleteMilestone,
   onOpenMilestone,
   onCreateTaskForAim,
+  onCreateChildTask,
   onLinkTaskToAim,
   onLinkTaskToMilestone,
   onMoveTask,
+  onReparentTask,
   onToggleTask,
   onDeleteTask,
   onOpenTaskEditor,
@@ -442,14 +452,21 @@ export function AimDetailView({
     [aim, tasks, blocks, journalEntries],
   );
 
+  const childrenMap = useMemo(() => buildChildrenMap(tasks), [tasks]);
+
   const allAimTasks = useMemo(
     () => tasks.filter((t) => t.aimId === aim.id),
     [tasks, aim.id],
   );
 
+  const allAimTaskIds = useMemo(() => new Set(allAimTasks.map((t) => t.id)), [allAimTasks]);
+
   const linkedTasks = useMemo(
-    () => allAimTasks.filter((t) => !t.milestoneId),
-    [allAimTasks],
+    () =>
+      allAimTasks.filter(
+        (t) => !t.milestoneId && (!t.parentTaskId || !allAimTaskIds.has(t.parentTaskId)),
+      ),
+    [allAimTasks, allAimTaskIds],
   );
 
   const linkedTasksCompleted = useMemo(
@@ -965,16 +982,23 @@ export function AimDetailView({
                         </span>
                       </div>
 
-                      {isExpanded && msTasks.length > 0 && (
-                        <ul className="pl-6 pt-1 space-y-1">
-                          {msTasks.map((mt) => {
-                            const mtLocked = !mt.completed && hasIncompleteSubtasks(mt);
+                      {isExpanded && msTasks.length > 0 && (() => {
+                        const msIds = new Set(msTasks.map((t) => t.id));
+                        const rootMsTasks = msTasks.filter(
+                          (t) => !t.parentTaskId || !msIds.has(t.parentTaskId),
+                        );
+                        return (
+                        <ul className="pl-6 pt-1 space-y-1.5">
+                          {rootMsTasks.map((mt) => {
+                            const mtTree = getTaskTreeProgress(mt, childrenMap);
+                            const mtLocked = !mt.completed && (hasIncompleteSubtasks(mt) || mtTree.hasIncompleteChildren);
                             const mtSub = getSubtaskProgress(mt);
                             return (
                               <li
                                 key={mt.id}
-                                className="flex items-center justify-between gap-2 rounded-lg bg-[#F6F7FB]/80 dark:bg-[#171A22] px-2.5 py-1.5"
+                                className="rounded-lg bg-[#F6F7FB]/80 dark:bg-[#171A22] px-2.5 py-1.5"
                               >
+                                <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
                                   <button
                                     type="button"
@@ -1003,9 +1027,9 @@ export function AimDetailView({
                                   >
                                     {mt.title}
                                   </button>
-                                  {mtSub.total > 0 && (
+                                  {mtTree.directTotal + mtSub.total > 0 && (
                                     <span className="text-[10px] font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF] shrink-0">
-                                      {mtSub.done}/{mtSub.total}
+                                      {mtTree.directDone + mtSub.done}/{mtTree.directTotal + mtSub.total}
                                     </span>
                                   )}
                                 </div>
@@ -1015,43 +1039,54 @@ export function AimDetailView({
                                   onDoubleClick={(e) => e.stopPropagation()}
                                   onPointerDown={(e) => e.stopPropagation()}
                                 >
-                                  {onMoveTask && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setMovingTask(mt)}
-                                      aria-label={`Move "${mt.title}"`}
-                                      title="Move task"
-                                      className="p-1 rounded text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
-                                    >
-                                      <FolderInput className="w-3 h-3" />
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => onOpenTaskEditor(mt)}
-                                    aria-label={`Edit "${mt.title}"`}
-                                    title="Edit task"
-                                    className="p-1 rounded text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
-                                  >
-                                    <Pencil className="w-3 h-3" />
-                                  </button>
+                                  <TaskRowActionsMenu
+                                    size="sm"
+                                    ariaLabel={`Options for "${mt.title}"`}
+                                    items={[
+                                      {
+                                        key: 'journal',
+                                        label: 'Progress journal',
+                                        icon: <BookOpen className="w-3.5 h-3.5" />,
+                                        tone: 'accent',
+                                        onSelect: () => onOpenTaskJournal(mt, null),
+                                      },
+                                      ...(onReparentTask || onMoveTask
+                                        ? [
+                                            {
+                                              key: 'move',
+                                              label: 'Move task…',
+                                              icon: <FolderInput className="w-3.5 h-3.5" />,
+                                              onSelect: () => setMovingTask(mt),
+                                            },
+                                          ]
+                                        : []),
+                                      {
+                                        key: 'edit',
+                                        label: 'Edit task',
+                                        icon: <Pencil className="w-3.5 h-3.5" />,
+                                        onSelect: () => onOpenTaskEditor(mt),
+                                      },
+                                    ]}
+                                  />
                                   {onDeleteTask && (
                                     <button
                                       type="button"
                                       onClick={() => onDeleteTask(mt)}
                                       aria-label={`Delete "${mt.title}"`}
                                       title="Delete task"
-                                      className="p-1 rounded text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
+                                      className="p-1.5 rounded-lg text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
                                     >
                                       <Trash2 className="w-3 h-3" />
                                     </button>
                                   )}
                                 </div>
+                                </div>
                               </li>
                             );
                           })}
                         </ul>
-                      )}
+                        );
+                      })()}
                     </li>
                   );
                 })}
@@ -1153,7 +1188,8 @@ export function AimDetailView({
               <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
                 {linkedTasks.map((task) => {
                   const subProg = getSubtaskProgress(task);
-                  const locked = !task.completed && hasIncompleteSubtasks(task);
+                  const treeProg = getTaskTreeProgress(task, childrenMap);
+                  const locked = !task.completed && (hasIncompleteSubtasks(task) || treeProg.hasIncompleteChildren);
                   const effPrio = resolveEffectiveTaskPriority(task);
                   const dueLabel = formatDueAtMillis(task.dueAtMillis);
                   const tLogs = getTaskJournalLogCount(journalEntries, task.id);
@@ -1162,8 +1198,9 @@ export function AimDetailView({
                       key={task.id}
                       {...getDoubleTap(`aim_task_${task.id}`, () => onOpenTaskJournal(task, null))}
                       title="Double-tap to open Task Progress Journal"
-                      className="py-2.5 flex items-start justify-between gap-2 cursor-pointer"
+                      className="py-2.5 cursor-pointer"
                     >
+                      <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-2.5 min-w-0 flex-1">
                         <button
                           type="button"
@@ -1195,11 +1232,11 @@ export function AimDetailView({
                             <span className={PRIORITY_TEXT_CLASS[effPrio]}>{effPrio}</span>
                             <span aria-hidden="true">·</span>
                             <span>{task.category}</span>
-                            {subProg.total > 0 && (
+                            {treeProg.directTotal + subProg.total > 0 && (
                               <>
                                 <span aria-hidden="true">·</span>
                                 <span className="font-mono text-[#4772FA] dark:text-[#6C92FF]">
-                                  {subProg.done}/{subProg.total}
+                                  {treeProg.directDone + subProg.done}/{treeProg.directTotal + subProg.total}
                                 </span>
                               </>
                             )}
@@ -1210,25 +1247,7 @@ export function AimDetailView({
                               </>
                             )}
                           </p>
-                          {milestones.length > 0 && onMoveTask && (
-                            <div
-                              className="mt-1.5"
-                              onClick={(e) => e.stopPropagation()}
-                              onDoubleClick={(e) => e.stopPropagation()}
-                              onPointerDown={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => setMovingTask(task)}
-                                aria-label={`Move "${task.title}" to a milestone`}
-                                className="inline-flex items-center gap-1 text-[11px] font-medium bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA] rounded-lg px-2 py-0.5 text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] whitespace-nowrap cursor-pointer transition-colors"
-                              >
-                                <FolderInput className="w-3 h-3" />
-                                <span>Move to milestone…</span>
-                              </button>
-                            </div>
-                          )}
-                          {milestones.length > 0 && !onMoveTask && onLinkTaskToMilestone && (
+                          {milestones.length > 0 && !onMoveTask && !onReparentTask && onLinkTaskToMilestone && (
                             <div
                               className="mt-1.5"
                               onClick={(e) => e.stopPropagation()}
@@ -1258,56 +1277,74 @@ export function AimDetailView({
                       </div>
 
                       <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onOpenTaskJournal(task, null)}
-                          title="Open Task Progress Journal"
-                          className="inline-flex items-center gap-0.5 p-1 rounded-lg text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
-                        >
-                          <BookOpen className="w-3.5 h-3.5" />
-                          {tLogs > 0 && <span className="text-[10px] font-mono tabular-nums">{tLogs}</span>}
-                        </button>
-                        {!task.completed && (
-                          <button
-                            type="button"
-                            onClick={() => onScheduleTaskBlock(task)}
-                            title="Block time"
-                            className="p-1 rounded-lg text-[#5E6678] hover:text-[#149E73] cursor-pointer"
-                          >
-                            <Clock className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onOpenTaskEditor(task)}
-                          title="Edit task"
-                          aria-label={`Edit "${task.title}"`}
-                          className="p-1 rounded-lg text-[#5E6678] hover:text-[#4772FA] cursor-pointer"
-                        >
-                          <Pencil className="w-3 h-3" />
-                        </button>
-                        {!task.aimOnly && (
-                          <button
-                            type="button"
-                            onClick={() => void onLinkTaskToAim(task, null)}
-                            title="Unlink from aim"
-                            aria-label={`Unlink "${task.title}" from aim`}
-                            className="p-1 rounded-lg text-[#5E6678] hover:text-[#D97706] cursor-pointer"
-                          >
-                            <Unlink className="w-3 h-3" />
-                          </button>
-                        )}
+                        {(() => {
+                          const actionItems: TaskRowActionItem[] = [
+                            {
+                              key: 'journal',
+                              label: 'Progress journal',
+                              icon: <BookOpen className="w-3.5 h-3.5" />,
+                              badge: tLogs > 0 ? tLogs : null,
+                              tone: 'accent',
+                              onSelect: () => onOpenTaskJournal(task, null),
+                            },
+                            ...(!task.completed
+                              ? [
+                                  {
+                                    key: 'schedule',
+                                    label: 'Schedule time block',
+                                    icon: <Clock className="w-3.5 h-3.5" />,
+                                    onSelect: () => onScheduleTaskBlock(task),
+                                  },
+                                ]
+                              : []),
+                            ...(onReparentTask || (milestones.length > 0 && onMoveTask)
+                              ? [
+                                  {
+                                    key: 'move',
+                                    label: 'Move task…',
+                                    icon: <FolderInput className="w-3.5 h-3.5" />,
+                                    onSelect: () => setMovingTask(task),
+                                  },
+                                ]
+                              : []),
+                            {
+                              key: 'edit',
+                              label: 'Edit task',
+                              icon: <Pencil className="w-3.5 h-3.5" />,
+                              onSelect: () => onOpenTaskEditor(task),
+                            },
+                            ...(!task.aimOnly
+                              ? [
+                                  {
+                                    key: 'unlink',
+                                    label: 'Unlink from aim',
+                                    icon: <Unlink className="w-3.5 h-3.5" />,
+                                    tone: 'warning' as const,
+                                    onSelect: () => void onLinkTaskToAim(task, null),
+                                  },
+                                ]
+                              : []),
+                          ];
+                          return (
+                            <TaskRowActionsMenu
+                              items={actionItems}
+                              ariaLabel={`Options for "${task.title}"`}
+                              size="sm"
+                            />
+                          );
+                        })()}
                         {onDeleteTask && (
                           <button
                             type="button"
                             onClick={() => onDeleteTask(task)}
                             title="Delete task"
                             aria-label={`Delete "${task.title}"`}
-                            className="p-1 rounded-lg text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
+                            className="p-1.5 rounded-lg text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
                           >
-                            <Trash2 className="w-3 h-3" />
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         )}
+                      </div>
                       </div>
                     </li>
                   );
@@ -1774,7 +1811,7 @@ export function AimDetailView({
         }}
       />
 
-      {onMoveTask && (
+      {(onReparentTask || onMoveTask) && (
         <MoveTaskModal
           open={Boolean(movingTask)}
           aim={aim}
@@ -1783,7 +1820,17 @@ export function AimDetailView({
           journalEntries={journalEntries}
           blocks={blocks}
           onClose={() => setMovingTask(null)}
-          onConfirmMove={onMoveTask}
+          onConfirmReparent={async (src, target) => {
+            if (onReparentTask) {
+              await onReparentTask(src, target);
+            } else if (onMoveTask && target.aimId && target.milestoneId) {
+              await onMoveTask(src, {
+                kind: 'MAIN',
+                aimId: target.aimId,
+                milestoneId: target.milestoneId,
+              });
+            }
+          }}
         />
       )}
     </div>

@@ -270,6 +270,7 @@ export interface TaskPayloadInput {
   milestoneId?: string | null;
   aimOnly?: boolean;
   manualActive?: boolean;
+  parentTaskId?: string | null;
 }
 
 export async function createCadenceTask(
@@ -312,6 +313,9 @@ export async function createCadenceTask(
   }
   if (input.manualActive !== undefined) {
     payload.manualActive = Boolean(input.manualActive);
+  }
+  if (input.parentTaskId) {
+    payload.parentTaskId = input.parentTaskId.slice(0, 128);
   }
   if (input.dailyReminderEnabled !== undefined) {
     payload.dailyReminderEnabled = Boolean(input.dailyReminderEnabled);
@@ -437,6 +441,9 @@ export async function updateCadenceTask(
     milestoneId: input.milestoneId ? input.milestoneId.slice(0, 128) : null,
     ...(input.aimOnly !== undefined ? { aimOnly: Boolean(input.aimOnly) } : {}),
     ...(input.manualActive !== undefined ? { manualActive: Boolean(input.manualActive) } : {}),
+    ...(input.parentTaskId !== undefined
+      ? { parentTaskId: input.parentTaskId ? input.parentTaskId.slice(0, 128) : null }
+      : {}),
     updatedAt: serverTimestamp(),
   };
 
@@ -479,6 +486,7 @@ export async function restoreCadenceTask(userId: string, task: TaskItem): Promis
   if (task.milestoneId) payload.milestoneId = task.milestoneId.slice(0, 128);
   if (task.aimOnly !== undefined) payload.aimOnly = Boolean(task.aimOnly);
   if (task.manualActive !== undefined) payload.manualActive = Boolean(task.manualActive);
+  if (task.parentTaskId) payload.parentTaskId = task.parentTaskId.slice(0, 128);
   if (task.dailyReminderEnabled !== undefined) {
     payload.dailyReminderEnabled = task.dailyReminderEnabled;
     payload.dailyReminderHour = task.dailyReminderHour ?? 9;
@@ -1257,6 +1265,9 @@ export async function commitMoveTaskBatch(
     milestoneId: target.milestoneId ? target.milestoneId.slice(0, 128) : null,
     ...(target.aimOnly !== undefined ? { aimOnly: Boolean(target.aimOnly) } : {}),
     ...(target.manualActive !== undefined ? { manualActive: Boolean(target.manualActive) } : {}),
+    ...(target.parentTaskId !== undefined
+      ? { parentTaskId: target.parentTaskId ? target.parentTaskId.slice(0, 128) : null }
+      : {}),
     updatedAt: serverTimestamp(),
   });
 
@@ -1285,6 +1296,61 @@ export async function commitMoveTaskBatch(
     batch.delete(doc(db, 'users', userId, 'tasks', plan.deletedSourceTaskId));
   }
 
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function reparentTasksBatch(
+  userId: string,
+  updates: Array<{
+    taskId: string;
+    aimId: string | null;
+    milestoneId: string | null;
+    parentTaskId: string | null;
+    reopen?: boolean;
+  }>,
+  journalUpdates: Array<{
+    entryId: string;
+    aimId: string | null;
+    milestoneId: string | null;
+  }> = [],
+  blockUpdates: Array<{
+    blockId: string;
+    aimId: string | null;
+  }> = [],
+): Promise<void> {
+  const totalWrites = updates.length + journalUpdates.length + blockUpdates.length;
+  if (totalWrites === 0) return;
+  if (totalWrites > 450) {
+    throw new Error(`Too many linked items (${totalWrites}) to move in a single update.`);
+  }
+  const path = `users/${userId}/tasks`;
+  const batch = writeBatch(db);
+  for (const u of updates) {
+    batch.update(doc(db, 'users', userId, 'tasks', u.taskId), {
+      aimId: u.aimId ? u.aimId.slice(0, 128) : null,
+      milestoneId: u.milestoneId ? u.milestoneId.slice(0, 128) : null,
+      parentTaskId: u.parentTaskId ? u.parentTaskId.slice(0, 128) : null,
+      ...(u.reopen ? { completed: false, completedAtMillis: null } : {}),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  for (const j of journalUpdates) {
+    batch.update(doc(db, 'users', userId, 'journalEntries', j.entryId), {
+      aimId: j.aimId ? j.aimId.slice(0, 128) : null,
+      milestoneId: j.milestoneId ? j.milestoneId.slice(0, 128) : null,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  for (const b of blockUpdates) {
+    batch.update(doc(db, 'users', userId, 'timeBlocks', b.blockId), {
+      aimId: b.aimId ? b.aimId.slice(0, 128) : null,
+      updatedAt: serverTimestamp(),
+    });
+  }
   try {
     await batch.commit();
   } catch (error) {
@@ -1339,6 +1405,9 @@ export async function importCadenceTasksBatch(
     }
     if (t.manualActive !== undefined) {
       docData.manualActive = Boolean(t.manualActive);
+    }
+    if (typeof t.parentTaskId === 'string' && t.parentTaskId.trim()) {
+      docData.parentTaskId = t.parentTaskId.trim().slice(0, 128);
     }
     if (typeof t.dueAtMillis === 'number' && t.dueAtMillis >= 0) {
       docData.dueAtMillis = Math.round(t.dueAtMillis);
@@ -1427,6 +1496,9 @@ export async function applyMergedLanPayloadToFirestore(
         milestoneId: t.milestoneId ? t.milestoneId.slice(0, 128) : null,
         ...(t.aimOnly !== undefined ? { aimOnly: Boolean(t.aimOnly) } : {}),
         ...(t.manualActive !== undefined ? { manualActive: Boolean(t.manualActive) } : {}),
+        ...(t.parentTaskId !== undefined
+          ? { parentTaskId: t.parentTaskId ? t.parentTaskId.slice(0, 128) : null }
+          : {}),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -1467,6 +1539,7 @@ export async function applyMergedLanPayloadToFirestore(
       if (t.milestoneId) data.milestoneId = t.milestoneId.slice(0, 128);
       if (t.aimOnly !== undefined) data.aimOnly = Boolean(t.aimOnly);
       if (t.manualActive !== undefined) data.manualActive = Boolean(t.manualActive);
+      if (t.parentTaskId) data.parentTaskId = t.parentTaskId.slice(0, 128);
       batch.set(ref, data);
     }
     opCount += 1;
