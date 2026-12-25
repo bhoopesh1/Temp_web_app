@@ -4008,6 +4008,7 @@ function CadenceWorkspace() {
                     }}
                     onCreateTaskForAim={handleCreateTaskForAimInline}
                     onLinkTaskToAim={handleLinkTaskToAim}
+                    onLinkTaskToMilestone={handleLinkTaskToMilestone}
                     onToggleTask={handleToggleTask}
                     onDeleteTask={confirmDeleteTask}
                     onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}

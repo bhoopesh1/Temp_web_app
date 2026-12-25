@@ -1210,10 +1210,25 @@ export async function importCadenceTasksBatch(
       category: cleanCategory(typeof t.category === 'string' ? t.category : 'Personal'),
       reminderEnabled: Boolean(t.reminderEnabled),
       completed: Boolean(t.completed),
+      taskType: t.taskType === 'GENERAL' ? 'GENERAL' : 'STANDARD',
+      priorityBySubtasks: Boolean(t.priorityBySubtasks),
+      dailyLogs: cleanDailyLogs(Array.isArray(t.dailyLogs) ? t.dailyLogs : []),
       subtasks: cleanSubtasks(Array.isArray(t.subtasks) ? t.subtasks : []),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (typeof t.aimId === 'string' && t.aimId.trim()) {
+      docData.aimId = t.aimId.trim().slice(0, 128);
+    }
+    if (typeof t.milestoneId === 'string' && t.milestoneId.trim()) {
+      docData.milestoneId = t.milestoneId.trim().slice(0, 128);
+    }
+    if (t.aimOnly !== undefined) {
+      docData.aimOnly = Boolean(t.aimOnly);
+    }
+    if (t.manualActive !== undefined) {
+      docData.manualActive = Boolean(t.manualActive);
+    }
     if (typeof t.dueAtMillis === 'number' && t.dueAtMillis >= 0) {
       docData.dueAtMillis = Math.round(t.dueAtMillis);
     }

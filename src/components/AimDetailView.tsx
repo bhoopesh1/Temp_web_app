@@ -74,6 +74,11 @@ interface AimDetailViewProps {
   onOpenMilestone: (aim: AimItem, milestone: SubtaskItem) => void;
   onCreateTaskForAim: (aim: AimItem, title: string) => Promise<void>;
   onLinkTaskToAim: (task: TaskItem, aimId: string | null) => Promise<void>;
+  onLinkTaskToMilestone?: (
+    task: TaskItem,
+    aimId: string | null,
+    milestoneId: string | null,
+  ) => Promise<void>;
   onToggleTask: (task: TaskItem) => void;
   onDeleteTask?: (task: TaskItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
@@ -286,6 +291,7 @@ export function AimDetailView({
   onOpenMilestone,
   onCreateTaskForAim,
   onLinkTaskToAim,
+  onLinkTaskToMilestone,
   onToggleTask,
   onDeleteTask,
   onOpenTaskEditor,
@@ -1169,6 +1175,32 @@ export function AimDetailView({
                               </>
                             )}
                           </p>
+                          {milestones.length > 0 && onLinkTaskToMilestone && (
+                            <div
+                              className="mt-1.5"
+                              onClick={(e) => e.stopPropagation()}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                            >
+                              <select
+                                value=""
+                                aria-label={`Move "${task.title}" to a milestone`}
+                                onChange={(e) => {
+                                  const nextMsId = e.target.value;
+                                  if (!nextMsId) return;
+                                  void onLinkTaskToMilestone(task, aim.id, nextMsId);
+                                }}
+                                className="max-w-full text-[11px] bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA] rounded-lg px-2 py-0.5 text-[#5E6678] dark:text-[#A2ABB9] cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[#4772FA]"
+                              >
+                                <option value="">Move to milestone…</option>
+                                {milestones.map((ms) => (
+                                  <option key={ms.id} value={ms.id}>
+                                    {ms.title}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
                         </div>
                       </div>
 
