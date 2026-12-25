@@ -67,6 +67,8 @@ interface TasksViewProps {
   aims?: AimItem[];
   journalEntries?: JournalEntryItem[];
   scheduledBlockTaskIds: Set<string>;
+  scope?: TaskFilterScope;
+  onScopeChange?: (scope: TaskFilterScope) => void;
   openCreateNonce?: number;
   prefillCreateDueDate?: string | null;
   prefillCreateAimId?: string | null;
@@ -124,6 +126,8 @@ export function TasksView({
   aims = [],
   journalEntries = [],
   scheduledBlockTaskIds,
+  scope: controlledScope,
+  onScopeChange,
   openCreateNonce,
   prefillCreateDueDate,
   prefillCreateAimId,
@@ -149,7 +153,15 @@ export function TasksView({
   onOpenTaskJournal,
 }: TasksViewProps) {
   const getDoubleTap = useDoubleTapList();
-  const [scope, setScope] = useState<TaskFilterScope>('ALL');
+  const [localScope, setLocalScope] = useState<TaskFilterScope>('TODAY');
+  const scope = controlledScope ?? localScope;
+  const setScope = (next: TaskFilterScope) => {
+    if (onScopeChange) {
+      onScopeChange(next);
+    } else {
+      setLocalScope(next);
+    }
+  };
   const [selectedPriority, setSelectedPriority] = useState<TaskPriority | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [selectedAimId, setSelectedAimId] = useState<string | null>(null);

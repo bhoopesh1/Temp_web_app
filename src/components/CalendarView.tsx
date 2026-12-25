@@ -48,6 +48,7 @@ import {
   type TaskPriority,
   type TimeBlockItem,
 } from '../types/cadence';
+import { useDoubleTapList } from '../lib/useDoubleTap';
 
 const SUBTASK_PRIO_COLOR: Record<TaskPriority, string> = {
   HIGH: 'text-[#E13B44] dark:text-[#FF6B72]',
@@ -69,6 +70,7 @@ interface CalendarViewProps {
   onQuickCreateTaskForDay?: (title: string, dayKey: string) => Promise<void> | void;
   onOpenBlocksForDay: (dayKey: string) => void;
   onOpenJournalForDay: (dayKey: string) => void;
+  onOpenDayJournal?: (dayKey: string) => void;
   onOpenLedgerEntry?: (entryId: string) => void;
 }
 
@@ -148,8 +150,10 @@ export function CalendarView({
   onQuickCreateTaskForDay,
   onOpenBlocksForDay,
   onOpenJournalForDay,
+  onOpenDayJournal,
   onOpenLedgerEntry,
 }: CalendarViewProps) {
+  const getDayDoubleTap = useDoubleTapList({ ignoreInteractiveTargets: false });
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
   const todayKey = getTodayDayKey();
   const [range, setRange] = useState<CalendarRange>('1M');
@@ -867,7 +871,11 @@ export function CalendarView({
                   key={dk}
                   type="button"
                   onClick={() => setSelectedDayKey(dk)}
-                  title={`${formatDayChipLabel(dk)}: ${summary.summaryText}`}
+                  {...getDayDoubleTap<HTMLButtonElement>(
+                    dk,
+                    onOpenDayJournal ? () => onOpenDayJournal(dk) : undefined,
+                  )}
+                  title={`${formatDayChipLabel(dk)}: ${summary.summaryText}${onOpenDayJournal ? ' · Double-click to open Day Journal' : ''}`}
                   aria-label={`${formatDayChipLabel(dk)}, ${summary.summaryText}`}
                   className={`min-h-[96px] p-3 rounded-xl border text-left flex flex-col justify-between transition-colors duration-150 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#4772FA] ${
                     isSelected
@@ -943,9 +951,13 @@ export function CalendarView({
                     key={cell.dayKey}
                     role="button"
                     tabIndex={0}
-                    title={`${formatDayChipLabel(cell.dayKey)}: ${summary.summaryText}`}
+                    title={`${formatDayChipLabel(cell.dayKey)}: ${summary.summaryText}${onOpenDayJournal ? ' · Double-click to open Day Journal' : ''}`}
                     aria-label={`${formatDayChipLabel(cell.dayKey)}, ${summary.summaryText}`}
                     onClick={() => setSelectedDayKey(cell.dayKey)}
+                    {...getDayDoubleTap<HTMLDivElement>(
+                      cell.dayKey,
+                      onOpenDayJournal ? () => onOpenDayJournal(cell.dayKey) : undefined,
+                    )}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
@@ -980,6 +992,8 @@ export function CalendarView({
                           setSelectedDayKey(cell.dayKey);
                           onCreateTaskForDay(cell.dayKey);
                         }}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onTouchEnd={(e) => e.stopPropagation()}
                         aria-label={`Add task on ${cell.dayKey}`}
                         title={`Add task on ${cell.dayKey}`}
                         className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 rounded-md flex items-center justify-center text-[#5E6678] dark:text-[#A2ABB9] hover:bg-[#E7EEFF] dark:hover:bg-[#232F55] hover:text-[#4772FA] dark:hover:text-[#6C92FF] transition-opacity duration-150 cursor-pointer"
@@ -1044,6 +1058,11 @@ export function CalendarView({
                         key={cell.dayKey}
                         type="button"
                         onClick={() => setSelectedDayKey(cell.dayKey)}
+                        {...getDayDoubleTap<HTMLButtonElement>(
+                          `${month.key}-${cell.dayKey}`,
+                          onOpenDayJournal ? () => onOpenDayJournal(cell.dayKey) : undefined,
+                        )}
+                        title={onOpenDayJournal ? `${formatDayChipLabel(cell.dayKey)} · Double-click to open Day Journal` : undefined}
                         className={`h-7 rounded-md text-[10px] font-mono tabular-nums flex flex-col items-center justify-center cursor-pointer ${
                           !cell.inCurrentMonth ? 'opacity-30' : ''
                         } ${

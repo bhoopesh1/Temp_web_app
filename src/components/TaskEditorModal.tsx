@@ -347,8 +347,11 @@ export function TaskEditorModal({
           dailyLogs: nextDailyLogs,
           subtasks: formSubtasks,
           aimId: formAimId || null,
-          milestoneId: editingTask.milestoneId ?? null,
-          aimOnly: Boolean(editingTask.aimOnly),
+          milestoneId:
+            formAimId && formAimId === editingTask.aimId
+              ? (editingTask.milestoneId ?? null)
+              : null,
+          aimOnly: formAimId ? Boolean(editingTask.aimOnly) : false,
           manualActive: formTaskType === 'STANDARD' && !dueAtMillis ? formManualActive : false,
           completed: nextCompleted,
           completedAtMillis: nextCompleted ? (editingTask.completedAtMillis ?? Date.now()) : null,

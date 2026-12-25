@@ -95,6 +95,7 @@ interface JournalViewProps {
   onOpenMilestone?: (aimId: string, milestoneId: string) => void;
   onOpenTaskJournal?: (task: TaskItem, subtask?: SubtaskItem | null) => void;
   onOpenTaskJournalById?: (taskId: string, subtaskId?: string | null) => void;
+  onOpenDayJournal?: (dayKey: string) => void;
   onCreateEntry: (input: JournalEntryInput) => Promise<void>;
   onUpdateEntry: (entryId: string, input: JournalEntryInput) => Promise<void>;
   onTogglePin: (entry: JournalEntryItem) => void;
@@ -147,6 +148,7 @@ export function JournalView({
   onOpenMilestone,
   onOpenTaskJournal,
   onOpenTaskJournalById,
+  onOpenDayJournal,
   onCreateEntry,
   onUpdateEntry,
   onTogglePin,
@@ -1257,6 +1259,7 @@ export function JournalView({
               setAllotmentMonthKey(todayKey);
             }}
             onCreateReflectionForDay={(dk) => openNewEntry(dk)}
+            onOpenDayJournal={onOpenDayJournal}
           />
         </div>
 

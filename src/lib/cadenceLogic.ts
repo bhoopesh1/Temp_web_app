@@ -1478,6 +1478,69 @@ export function formatAimHorizonShort(
   }
 }
 
+function getSafeMillis(
+  ts: { toMillis?: () => number; toDate?: () => Date } | null | undefined,
+  fallback?: number | null,
+): number {
+  if (ts) {
+    if (typeof ts.toMillis === 'function') {
+      const m = ts.toMillis();
+      if (Number.isFinite(m)) return m;
+    }
+    if (typeof ts.toDate === 'function') {
+      const m = ts.toDate().getTime();
+      if (Number.isFinite(m)) return m;
+    }
+  }
+  return typeof fallback === 'number' && Number.isFinite(fallback) ? fallback : 0;
+}
+
+export function computeAimRecencyMap(
+  aims: AimItem[],
+  tasks: TaskItem[],
+  journalEntries: JournalEntryItem[],
+  lastVisitedByAimId: Record<string, number> = {},
+): Record<string, number> {
+  const map: Record<string, number> = {};
+  const taskToAimId = new Map<string, string>();
+
+  for (const aim of aims) {
+    const visited = lastVisitedByAimId[aim.id] ?? 0;
+    const updated = getSafeMillis(aim.updatedAt, aim.localUpdatedAtMillis);
+    const created = getSafeMillis(aim.createdAt, aim.localCreatedAtMillis);
+    const achieved = typeof aim.achievedAtMillis === 'number' ? aim.achievedAtMillis : 0;
+    map[aim.id] = Math.max(visited, updated, created, achieved);
+  }
+
+  for (const task of tasks) {
+    if (!task.aimId) continue;
+    taskToAimId.set(task.id, task.aimId);
+    if (map[task.aimId] === undefined) continue;
+    const taskTime = Math.max(
+      getSafeMillis(task.updatedAt, task.localUpdatedAtMillis),
+      getSafeMillis(task.createdAt, task.localCreatedAtMillis),
+      typeof task.completedAtMillis === 'number' ? task.completedAtMillis : 0,
+    );
+    if (taskTime > map[task.aimId]) {
+      map[task.aimId] = taskTime;
+    }
+  }
+
+  for (const entry of journalEntries) {
+    const targetAimId = entry.aimId || (entry.taskId ? taskToAimId.get(entry.taskId) : undefined);
+    if (!targetAimId || map[targetAimId] === undefined) continue;
+    const entryTime = Math.max(
+      getSafeMillis(entry.updatedAt, entry.localUpdatedAtMillis),
+      getSafeMillis(entry.createdAt, entry.localCreatedAtMillis),
+    );
+    if (entryTime > map[targetAimId]) {
+      map[targetAimId] = entryTime;
+    }
+  }
+
+  return map;
+}
+
 export function filterAndSortAims(
   aims: AimItem[],
   statusFilter: AimStatus | 'ALL' = 'ALL',
@@ -1485,6 +1548,7 @@ export function filterAndSortAims(
   horizonFilter: AimHorizon | 'ALL' = 'ALL',
   searchQuery = '',
   maxHorizonYears: number | null = null,
+  recencyByAimId?: Record<string, number>,
 ): AimItem[] {
   const q = searchQuery.trim().toLowerCase();
   const statusOrder: Record<AimStatus, number> = {
@@ -1532,6 +1596,11 @@ export function filterAndSortAims(
       return true;
     })
     .sort((a, b) => {
+      if (recencyByAimId) {
+        const aRec = recencyByAimId[a.id] ?? 0;
+        const bRec = recencyByAimId[b.id] ?? 0;
+        if (aRec !== bRec) return bRec - aRec;
+      }
       if (statusOrder[a.status] !== statusOrder[b.status]) {
         return statusOrder[a.status] - statusOrder[b.status];
       }
@@ -1559,11 +1628,13 @@ export interface AimCategoryGroup {
   activeCount: number;
   achievedCount: number;
   avgProgressPercent: number;
+  latestActivityMillis: number;
 }
 
 export function groupAimsByCategory(
   aims: AimItem[],
   progressByAimId: Record<string, AimProgressMetrics>,
+  recencyByAimId?: Record<string, number>,
 ): AimCategoryGroup[] {
   const map = new Map<string, { label: string; aims: AimItem[] }>();
   for (const aim of aims) {
@@ -1582,10 +1653,13 @@ export function groupAimsByCategory(
       let activeCount = 0;
       let achievedCount = 0;
       let sumPct = 0;
+      let latestActivityMillis = 0;
       for (const a of groupAims) {
         if (a.status === 'ACTIVE') activeCount += 1;
         if (a.status === 'ACHIEVED') achievedCount += 1;
         sumPct += progressByAimId[a.id]?.overallPercent ?? 0;
+        const rec = recencyByAimId?.[a.id] ?? 0;
+        if (rec > latestActivityMillis) latestActivityMillis = rec;
       }
       return {
         category: label,
@@ -1593,9 +1667,15 @@ export function groupAimsByCategory(
         activeCount,
         achievedCount,
         avgProgressPercent: groupAims.length > 0 ? Math.round(sumPct / groupAims.length) : 0,
+        latestActivityMillis,
       };
     })
-    .sort((a, b) => b.activeCount - a.activeCount || a.category.localeCompare(b.category));
+    .sort((a, b) => {
+      if (recencyByAimId && a.latestActivityMillis !== b.latestActivityMillis) {
+        return b.latestActivityMillis - a.latestActivityMillis;
+      }
+      return b.activeCount - a.activeCount || a.category.localeCompare(b.category);
+    });
 }
 
 // ==========================================
@@ -3906,5 +3986,154 @@ export function buildCompletedItemsForDay(
   };
 }
 
+// ==========================================
+// FULL-PAGE DAY JOURNAL AGGREGATOR
+// ==========================================
 
+export interface DayJournalAimLogItem {
+  entry: JournalEntryItem;
+  aim: AimItem | null;
+  milestone: SubtaskItem | null;
+}
 
+export interface DayJournalTaskLogItem {
+  entry: JournalEntryItem;
+  task: TaskItem | null;
+  aim: AimItem | null;
+}
+
+export interface DayJournalSubtaskLogItem {
+  entry: JournalEntryItem;
+  task: TaskItem | null;
+  subtask: SubtaskItem | null;
+  aim: AimItem | null;
+}
+
+export interface DayJournalDailyTaskItem {
+  task: TaskItem;
+  log: DailyTaskLogEntry | null;
+  completed: boolean;
+  note: string;
+  streak: number;
+  subtaskDoneCount: number;
+  subtaskTotalCount: number;
+}
+
+export interface DayJournalSnapshot {
+  dayKey: string;
+  mainReflections: JournalEntryItem[];
+  aimAndMilestoneLogs: DayJournalAimLogItem[];
+  taskLogs: DayJournalTaskLogItem[];
+  subtaskLogs: DayJournalSubtaskLogItem[];
+  dailyTasks: DayJournalDailyTaskItem[];
+  dailyDoneCount: number;
+  dailyTotalCount: number;
+}
+
+export function buildDayJournalData(
+  dayKey: string,
+  tasks: TaskItem[],
+  journalEntries: JournalEntryItem[],
+  aims: AimItem[],
+): DayJournalSnapshot {
+  const aimMap = new Map<string, AimItem>();
+  for (const a of aims) aimMap.set(a.id, a);
+
+  const taskMap = new Map<string, TaskItem>();
+  for (const t of tasks) taskMap.set(t.id, t);
+
+  const mainReflections: JournalEntryItem[] = [];
+  const aimAndMilestoneLogs: DayJournalAimLogItem[] = [];
+  const taskLogs: DayJournalTaskLogItem[] = [];
+  const subtaskLogs: DayJournalSubtaskLogItem[] = [];
+
+  for (const entry of journalEntries) {
+    if (entry.dayKey !== dayKey) continue;
+
+    if (entry.taskId && entry.subtaskId) {
+      const task = taskMap.get(entry.taskId) ?? null;
+      const subtask = task
+        ? (task.subtasks ?? []).find((s) => s.id === entry.subtaskId) ?? null
+        : null;
+      const aim = entry.aimId
+        ? aimMap.get(entry.aimId) ?? null
+        : task?.aimId
+          ? aimMap.get(task.aimId) ?? null
+          : null;
+      subtaskLogs.push({ entry, task, subtask, aim });
+    } else if (entry.taskId && !entry.subtaskId) {
+      const task = taskMap.get(entry.taskId) ?? null;
+      const aim = entry.aimId
+        ? aimMap.get(entry.aimId) ?? null
+        : task?.aimId
+          ? aimMap.get(task.aimId) ?? null
+          : null;
+      taskLogs.push({ entry, task, aim });
+    } else if (entry.aimId || entry.milestoneId) {
+      const aim = entry.aimId ? aimMap.get(entry.aimId) ?? null : null;
+      const milestone =
+        aim && entry.milestoneId
+          ? (aim.milestones ?? []).find((m) => m.id === entry.milestoneId) ?? null
+          : null;
+      aimAndMilestoneLogs.push({ entry, aim, milestone });
+    } else {
+      mainReflections.push(entry);
+    }
+  }
+
+  const byNewest = (a: JournalEntryItem, b: JournalEntryItem) =>
+    Math.max(getSafeMillis(b.updatedAt, b.localUpdatedAtMillis), getSafeMillis(b.createdAt, b.localCreatedAtMillis)) -
+    Math.max(getSafeMillis(a.updatedAt, a.localUpdatedAtMillis), getSafeMillis(a.createdAt, a.localCreatedAtMillis));
+
+  mainReflections.sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    return byNewest(a, b);
+  });
+  aimAndMilestoneLogs.sort((a, b) => byNewest(a.entry, b.entry));
+  taskLogs.sort((a, b) => byNewest(a.entry, b.entry));
+  subtaskLogs.sort((a, b) => byNewest(a.entry, b.entry));
+
+  const priorityOrder: Record<TaskPriority, number> = {
+    HIGH: 0,
+    MEDIUM: 1,
+    LOW: 2,
+  };
+
+  const dailyTasks: DayJournalDailyTaskItem[] = [];
+  let dailyDoneCount = 0;
+
+  for (const task of tasks) {
+    if (!isGeneralTask(task)) continue;
+    const log = getDailyLogForDay(task, dayKey);
+    const completed = isTaskCompletedForDay(task, dayKey);
+    if (completed) dailyDoneCount += 1;
+    const subProg = getSubtaskProgressForDay(task, dayKey);
+    dailyTasks.push({
+      task,
+      log,
+      completed,
+      note: log?.note ?? '',
+      streak: computeGeneralTaskStreak(task, dayKey),
+      subtaskDoneCount: subProg.done,
+      subtaskTotalCount: subProg.total,
+    });
+  }
+
+  dailyTasks.sort((a, b) => {
+    const aP = priorityOrder[resolveEffectiveTaskPriority(a.task)];
+    const bP = priorityOrder[resolveEffectiveTaskPriority(b.task)];
+    if (aP !== bP) return aP - bP;
+    return a.task.title.localeCompare(b.task.title);
+  });
+
+  return {
+    dayKey,
+    mainReflections,
+    aimAndMilestoneLogs,
+    taskLogs,
+    subtaskLogs,
+    dailyTasks,
+    dailyDoneCount,
+    dailyTotalCount: dailyTasks.length,
+  };
+}

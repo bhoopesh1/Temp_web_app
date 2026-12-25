@@ -89,6 +89,7 @@ interface MilestoneDetailViewProps {
   ) => Promise<void> | void;
   onAddSubtask: (task: TaskItem, title: string) => Promise<void> | void;
   onDeleteSubtask?: (task: TaskItem, subtaskId: string) => Promise<void>;
+  onDeleteSubtaskChild?: (task: TaskItem, subtaskId: string, childId: string) => Promise<void>;
   onOpenTaskEditor: (task: TaskItem) => void;
   onOpenSubtaskEditor: (task: TaskItem, subtask: SubtaskItem) => void;
   onScheduleTaskBlock: (task: TaskItem) => void;
@@ -261,6 +262,7 @@ export function MilestoneDetailView({
   onToggleSubtaskChild,
   onAddSubtask,
   onDeleteSubtask,
+  onDeleteSubtaskChild,
   onOpenTaskEditor,
   onOpenSubtaskEditor,
   onScheduleTaskBlock,
@@ -327,7 +329,7 @@ export function MilestoneDetailView({
           !isGeneralTask(t) &&
           t.milestoneId !== milestone.id &&
           !t.milestoneId &&
-          !t.aimOnly &&
+          (!t.aimOnly || t.aimId === aim.id) &&
           !t.completed,
       )
       .filter((t) => (!q ? true : t.title.toLowerCase().includes(q) || t.category.toLowerCase().includes(q)))
@@ -1139,33 +1141,48 @@ export function MilestoneDetailView({
                                   {children.length > 0 && (
                                     <ul className="pl-5 space-y-1">
                                       {children.map((ch, cIdx) => (
-                                        <li key={ch.id} className="flex items-start gap-2">
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              void onToggleSubtaskChild(task, sub.id, ch.id)
-                                            }
-                                            aria-label={`Toggle sub-step "${ch.title}"`}
-                                            className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                                              ch.completed
-                                                ? 'bg-[#149E73] border-[#149E73] text-white'
-                                                : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                                            }`}
-                                          >
-                                            {ch.completed && <Check className="w-2.5 h-2.5" />}
-                                          </button>
-                                          <span
-                                            className={`text-[11px] break-words ${
-                                              ch.completed
-                                                ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
-                                                : 'text-[#1A1D24] dark:text-[#E5E9F0]'
-                                            }`}
-                                          >
-                                            <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
-                                              #{idx + 1}.{cIdx + 1}
+                                        <li key={ch.id} className="flex items-start justify-between gap-2">
+                                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void onToggleSubtaskChild(task, sub.id, ch.id)
+                                              }
+                                              aria-label={`Toggle sub-step "${ch.title}"`}
+                                              className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                                ch.completed
+                                                  ? 'bg-[#149E73] border-[#149E73] text-white'
+                                                  : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                                              }`}
+                                            >
+                                              {ch.completed && <Check className="w-2.5 h-2.5" />}
+                                            </button>
+                                            <span
+                                              className={`text-[11px] break-words ${
+                                                ch.completed
+                                                  ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
+                                                  : 'text-[#1A1D24] dark:text-[#E5E9F0]'
+                                              }`}
+                                            >
+                                              <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
+                                                #{idx + 1}.{cIdx + 1}
+                                              </span>
+                                              {ch.title}
                                             </span>
-                                            {ch.title}
-                                          </span>
+                                          </div>
+                                          {onDeleteSubtaskChild && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void onDeleteSubtaskChild(task, sub.id, ch.id)
+                                              }
+                                              aria-label={`Delete sub-step "${ch.title}"`}
+                                              title="Delete sub-step"
+                                              className="p-0.5 text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] cursor-pointer shrink-0"
+                                            >
+                                              <Trash2 className="w-3 h-3" />
+                                            </button>
+                                          )}
                                         </li>
                                       ))}
                                     </ul>

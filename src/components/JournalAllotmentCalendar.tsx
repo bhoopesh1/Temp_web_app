@@ -6,6 +6,7 @@ import {
   shiftMonthKey,
   type JournalAllotmentMonthData,
 } from '../lib/cadenceLogic';
+import { useDoubleTapList } from '../lib/useDoubleTap';
 
 interface JournalAllotmentCalendarProps {
   data: JournalAllotmentMonthData;
@@ -15,6 +16,7 @@ interface JournalAllotmentCalendarProps {
   onChangeMonth: (nextMonthAnchorKey: string) => void;
   onJumpToday: () => void;
   onCreateReflectionForDay?: (dayKey: string) => void;
+  onOpenDayJournal?: (dayKey: string) => void;
 }
 
 const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -27,8 +29,10 @@ export function JournalAllotmentCalendar({
   onChangeMonth,
   onJumpToday,
   onCreateReflectionForDay,
+  onOpenDayJournal,
 }: JournalAllotmentCalendarProps) {
   const isViewingToday = selectedDayKey === todayKey;
+  const getDoubleTap = useDoubleTapList({ ignoreInteractiveTargets: false });
 
   return (
     <div className="bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-5 space-y-4">
@@ -128,12 +132,17 @@ export function JournalAllotmentCalendar({
             );
           }
           if (cell.taskLogsCount > 0) tooltipParts.push(`${cell.taskLogsCount} log`);
+          if (onOpenDayJournal) tooltipParts.push('Double-click to open Day Journal');
 
           return (
             <button
               key={cell.dayKey}
               type="button"
               onClick={() => onSelectDay(cell.dayKey)}
+              {...getDoubleTap<HTMLButtonElement>(
+                cell.dayKey,
+                onOpenDayJournal ? () => onOpenDayJournal(cell.dayKey) : undefined,
+              )}
               aria-label={cell.accessibilityLabel}
               aria-pressed={cell.isSelected}
               title={tooltipParts.join(' · ')}

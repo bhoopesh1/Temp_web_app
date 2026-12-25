@@ -21,6 +21,7 @@ import {
 import {
   capitalizeLeadingLetter,
   computeAimProgress,
+  computeAimRecencyMap,
   computeMilestoneProgress,
   filterAndSortAims,
   formatAimHorizonLabel,
@@ -66,6 +67,8 @@ interface AimsViewProps {
   onFilterTasksByAim?: (aim: AimItem) => void;
   onOpenAim?: (aim: AimItem) => void;
   onOpenMilestone?: (aim: AimItem, milestone: SubtaskItem) => void;
+  aimLastVisitedMap?: Record<string, number>;
+  onRecordAimVisit?: (aimId: string) => void;
 }
 
 const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
@@ -121,6 +124,8 @@ export function AimsView({
   onFilterTasksByAim,
   onOpenAim,
   onOpenMilestone,
+  aimLastVisitedMap,
+  onRecordAimVisit,
 }: AimsViewProps) {
   const [statusFilter, setStatusFilter] = useState<AimStatus | 'ALL'>('ACTIVE');
   const [viewMode, setViewMode] = useState<'category' | 'list'>('category');
@@ -257,6 +262,11 @@ export function AimsView({
     return list;
   }, [allCategories, categoryCounts, selectedCategory]);
 
+  const recencyByAimId = useMemo(
+    () => computeAimRecencyMap(aims, tasks, journalEntries, aimLastVisitedMap),
+    [aims, tasks, journalEntries, aimLastVisitedMap],
+  );
+
   const filteredAims = useMemo(
     () =>
       filterAndSortAims(
@@ -266,13 +276,14 @@ export function AimsView({
         selectedHorizon,
         searchQuery,
         selectedHorizon === 'YEARS' ? maxFilterYears : null,
+        recencyByAimId,
       ),
-    [aims, statusFilter, selectedCategory, selectedHorizon, searchQuery, maxFilterYears],
+    [aims, statusFilter, selectedCategory, selectedHorizon, searchQuery, maxFilterYears, recencyByAimId],
   );
 
   const groupedAims = useMemo(
-    () => groupAimsByCategory(filteredAims, progressByAimId),
-    [filteredAims, progressByAimId],
+    () => groupAimsByCategory(filteredAims, progressByAimId, recencyByAimId),
+    [filteredAims, progressByAimId, recencyByAimId],
   );
 
   const summaryStats = useMemo(() => {
@@ -358,6 +369,7 @@ export function AimsView({
   }
 
   function openEditModal(aim: AimItem) {
+    onRecordAimVisit?.(aim.id);
     const horizonYears = normalizeAimHorizonYears('YEARS', aim.horizonYears) ?? 5;
     const targetDate = aim.targetDateKey ?? '';
     const milestones = [...(aim.milestones ?? [])];
@@ -476,7 +488,10 @@ export function AimsView({
     return (
       <div
         key={aim.id}
-        onClick={() => setInspectedAimId(aim.id)}
+        onClick={() => {
+          setInspectedAimId(aim.id);
+          onRecordAimVisit?.(aim.id);
+        }}
         onDoubleClick={() => (onOpenAim ? onOpenAim(aim) : openEditModal(aim))}
         title={onOpenAim ? 'Click to inspect · Double-click to open full Aim page' : undefined}
         className={`rounded-2xl border p-5 space-y-3.5 transition-colors cursor-pointer select-none ${
@@ -1221,9 +1236,18 @@ export function AimsView({
             {/* Linked Tasks */}
             <div className="space-y-2.5 pt-2 border-t border-[#E7ECF3] dark:border-[#272C38]">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-                  Linked Tasks ({inspectedLinkedTasks.length})
-                </span>
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8] tabular-nums">
+                    Linked Tasks (
+                    {inspectedLinkedTasks.filter((t) => t.completed).length}/
+                    {inspectedLinkedTasks.length})
+                  </span>
+                  {inspectedProgress.totalTasks > inspectedLinkedTasks.length && (
+                    <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
+                      · {inspectedProgress.totalTasks - inspectedLinkedTasks.length} in milestones
+                    </span>
+                  )}
+                </div>
                 <div className="flex items-center gap-2">
                   {onFilterTasksByAim && inspectedLinkedTasks.length > 0 && (
                     <button

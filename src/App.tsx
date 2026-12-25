@@ -122,6 +122,7 @@ import {
   type JournalEntryItem,
   type LedgerEntryItem,
   type SubtaskItem,
+  type TaskFilterScope,
   type TaskItem,
   type TaskPriority,
   type TimeBlockItem,
@@ -154,6 +155,11 @@ const MilestoneDetailView = lazy(() =>
 const TaskProgressJournalView = lazy(() =>
   import('./components/TaskProgressJournalView').then((m) => ({
     default: m.TaskProgressJournalView,
+  })),
+);
+const DayJournalView = lazy(() =>
+  import('./components/DayJournalView').then((m) => ({
+    default: m.DayJournalView,
   })),
 );
 const CalendarView = lazy(() =>
@@ -359,6 +365,40 @@ function CadenceWorkspace() {
   const [externalSelectJournalEntryId, setExternalSelectJournalEntryId] = useState<string | null>(
     null,
   );
+  const [tasksFilterScope, setTasksFilterScope] = useState<TaskFilterScope>('TODAY');
+  const [aimLastVisitedMap, setAimLastVisitedMap] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem('cadence_aim_last_visited_v1');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const clean: Record<string, number> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'number' && Number.isFinite(v)) clean[k] = v;
+      }
+      return clean;
+    } catch {
+      return {};
+    }
+  });
+  const recordAimVisit = useCallback((aimId: string) => {
+    if (!aimId) return;
+    const now = Date.now();
+    setAimLastVisitedMap((prev) => {
+      const next = { ...prev, [aimId]: now };
+      try {
+        localStorage.setItem('cadence_aim_last_visited_v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+  const [dayJournalTarget, setDayJournalTarget] = useState<{
+    dayKey: string;
+    returnTab: 'calendar' | 'journal';
+    returnLabel: string;
+  } | null>(null);
   const [activeAimId, setActiveAimId] = useState<string | null>(null);
   const [activeMilestoneTarget, setActiveMilestoneTarget] = useState<{
     aimId: string;
@@ -1640,10 +1680,14 @@ function CadenceWorkspace() {
     setActiveTab('journal');
   }, []);
 
-  const handleOpenMilestoneFromJournal = useCallback((aimId: string, milestoneId: string) => {
-    setActiveMilestoneTarget({ aimId, milestoneId });
-    setActiveTab('aims');
-  }, []);
+  const handleOpenMilestoneFromJournal = useCallback(
+    (aimId: string, milestoneId: string) => {
+      recordAimVisit(aimId);
+      setActiveMilestoneTarget({ aimId, milestoneId });
+      setActiveTab('aims');
+    },
+    [recordAimVisit],
+  );
 
   const resolvedActiveAim = useMemo(() => {
     if (!activeAimId) return null;
@@ -2202,6 +2246,9 @@ function CadenceWorkspace() {
           priority: task.priority,
           category: task.category,
           aimId: task.aimId ?? null,
+          milestoneId: task.milestoneId ?? null,
+          aimOnly: Boolean(task.aimOnly),
+          manualActive: Boolean(task.manualActive),
           dueAtMillis: task.dueAtMillis ?? null,
           reminderEnabled: task.reminderEnabled,
           dailyReminderEnabled: task.dailyReminderEnabled,
@@ -2400,6 +2447,19 @@ function CadenceWorkspace() {
         completed: blk.completed,
       });
     }
+  }
+
+  async function handleDeleteSubtaskChild(task: TaskItem, subtaskId: string, childId: string) {
+    const freshTask = latestDataRef.current.tasks.find((t) => t.id === task.id) ?? task;
+    const next = (freshTask.subtasks ?? []).map((s) =>
+      s.id === subtaskId
+        ? {
+            ...s,
+            children: (s.children ?? []).filter((ch) => ch.id !== childId),
+          }
+        : s,
+    );
+    await handleUpdateSubtasksList(freshTask, next);
   }
 
   async function handleMoveOverdueSubtaskToActive(
@@ -3037,6 +3097,7 @@ function CadenceWorkspace() {
 
   async function handleUpdateAim(aimId: string, input: AimPayloadInput) {
     if (!uid) return;
+    recordAimVisit(aimId);
     const cleanedMilestones = cleanMilestones(input.milestones);
     const status: AimStatus = input.status ?? 'ACTIVE';
 
@@ -3086,6 +3147,7 @@ function CadenceWorkspace() {
 
   async function handleSetAimStatus(aim: AimItem, status: AimStatus) {
     if (!uid) return;
+    recordAimVisit(aim.id);
     if (isLocalMode) {
       const now = Date.now();
       setAims((prev) =>
@@ -3120,6 +3182,7 @@ function CadenceWorkspace() {
 
   async function handleUpdateAimMilestonesList(aim: AimItem, nextMilestones: SubtaskItem[]) {
     if (!uid) return;
+    recordAimVisit(aim.id);
     const cleaned = cleanMilestones(nextMilestones);
     if (isLocalMode) {
       const now = Date.now();
@@ -3241,6 +3304,7 @@ function CadenceWorkspace() {
   }
 
   async function handleCreateMilestoneJournalLog(input: JournalEntryInput) {
+    if (input.aimId) recordAimVisit(input.aimId);
     await handleCreateJournalEntry(input);
     setToast({
       message: 'Saved milestone progress log to Journal',
@@ -3305,6 +3369,7 @@ function CadenceWorkspace() {
   }
 
   async function handleCreateAimJournalLog(input: JournalEntryInput) {
+    if (input.aimId) recordAimVisit(input.aimId);
     await handleCreateJournalEntry(input);
     setToast({
       message: 'Saved aim progress log to Journal',
@@ -3361,6 +3426,21 @@ function CadenceWorkspace() {
         message: `Are you sure you want to delete "${subTitle}" from "${task.title}"?`,
         confirmLabel: 'Delete subtask',
         onConfirm: () => handleDeleteSubtask(task, subtaskId),
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [uid, isLocalMode, tasks],
+  );
+
+  const confirmDeleteSubtaskChild = useCallback(
+    async (task: TaskItem, subtaskId: string, childId: string): Promise<void> => {
+      const sub = (task.subtasks ?? []).find((s) => s.id === subtaskId);
+      const childTitle = (sub?.children ?? []).find((ch) => ch.id === childId)?.title ?? 'this sub-step';
+      setPendingDeleteConfirm({
+        title: 'Delete sub-step?',
+        message: `Are you sure you want to delete "${childTitle}"?`,
+        confirmLabel: 'Delete sub-step',
+        onConfirm: () => handleDeleteSubtaskChild(task, subtaskId, childId),
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3476,6 +3556,12 @@ function CadenceWorkspace() {
           priority: p,
           category: typeof t.category === 'string' && t.category.trim() ? t.category.trim() : 'Personal',
           aimId: typeof t.aimId === 'string' && t.aimId.trim() ? t.aimId.trim() : null,
+          milestoneId:
+            typeof t.milestoneId === 'string' && t.milestoneId.trim()
+              ? t.milestoneId.trim()
+              : null,
+          aimOnly: Boolean(t.aimOnly),
+          manualActive: Boolean(t.manualActive),
           dueAtMillis: typeof t.dueAtMillis === 'number' ? t.dueAtMillis : null,
           reminderEnabled: Boolean(t.reminderEnabled),
           dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
@@ -3567,6 +3653,7 @@ function CadenceWorkspace() {
           activeTab={activeTab}
           onSelectTab={(tab) => {
             setActiveTaskJournalTarget(null);
+            setDayJournalTarget(null);
             if (tab === 'aims') {
               setActiveMilestoneTarget(null);
               setActiveAimId(null);
@@ -3759,6 +3846,58 @@ function CadenceWorkspace() {
                     setActiveTab('journal');
                   }}
                   onSaveDailyLogNote={handleSaveDailyLogNote}
+                  onDeleteTask={confirmDeleteTask}
+                  onDeleteSubtask={confirmDeleteSubtask}
+                  onDeleteSubtaskChild={confirmDeleteSubtaskChild}
+                />
+              ) : dayJournalTarget ? (
+                <DayJournalView
+                  dayKey={dayJournalTarget.dayKey}
+                  backLabel={dayJournalTarget.returnLabel}
+                  aims={aims}
+                  tasks={tasks}
+                  journalEntries={journalEntries}
+                  onBack={() => {
+                    const retTab = dayJournalTarget.returnTab;
+                    setDayJournalTarget(null);
+                    setActiveTab(retTab);
+                  }}
+                  onChangeDayKey={(nextDayKey) =>
+                    setDayJournalTarget((prev) =>
+                      prev ? { ...prev, dayKey: nextDayKey } : null,
+                    )
+                  }
+                  onCreateEntry={handleCreateJournalEntry}
+                  onUpdateEntry={handleUpdateJournalEntry}
+                  onTogglePin={handleToggleJournalPin}
+                  onDeleteEntry={confirmDeleteJournalEntry}
+                  onToggleTask={handleToggleTask}
+                  onToggleSubtask={handleToggleSubtask}
+                  onToggleSubtaskChild={handleToggleSubtaskChild}
+                  onSaveDailyLogNote={handleSaveDailyLogNote}
+                  onOpenAim={(aim) => {
+                    recordAimVisit(aim.id);
+                    setDayJournalTarget(null);
+                    setActiveMilestoneTarget(null);
+                    setActiveAimId(aim.id);
+                    setActiveTab('aims');
+                  }}
+                  onOpenMilestone={(aim, ms) => {
+                    recordAimVisit(aim.id);
+                    setDayJournalTarget(null);
+                    setActiveAimId(aim.id);
+                    setActiveMilestoneTarget({ aimId: aim.id, milestoneId: ms.id });
+                    setActiveTab('aims');
+                  }}
+                  onOpenTaskJournal={(task, subtask) => {
+                    handleOpenTaskJournal(
+                      task,
+                      subtask ?? null,
+                      dayJournalTarget.returnTab,
+                      `Day Journal (${dayJournalTarget.dayKey})`,
+                    );
+                  }}
+                  onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                 />
               ) : (
                 <>
@@ -3822,6 +3961,7 @@ function CadenceWorkspace() {
                     onToggleSubtaskChild={handleToggleSubtaskChild}
                     onAddSubtask={handleAddSubtask}
                     onDeleteSubtask={confirmDeleteSubtask}
+                    onDeleteSubtaskChild={confirmDeleteSubtaskChild}
                     onOpenTaskEditor={(task) => setEditingTaskModalTarget(task)}
                     onOpenSubtaskEditor={(task, subtask) =>
                       setEditingSubtaskTarget({ task, subtask })
@@ -3925,10 +4065,16 @@ function CadenceWorkspace() {
                       setExternalTasksAimFilterId(aim.id);
                       setActiveTab('tasks');
                     }}
-                    onOpenAim={(aim) => setActiveAimId(aim.id)}
-                    onOpenMilestone={(aim, ms) =>
-                      setActiveMilestoneTarget({ aimId: aim.id, milestoneId: ms.id })
-                    }
+                    onOpenAim={(aim) => {
+                      recordAimVisit(aim.id);
+                      setActiveAimId(aim.id);
+                    }}
+                    onOpenMilestone={(aim, ms) => {
+                      recordAimVisit(aim.id);
+                      setActiveMilestoneTarget({ aimId: aim.id, milestoneId: ms.id });
+                    }}
+                    aimLastVisitedMap={aimLastVisitedMap}
+                    onRecordAimVisit={recordAimVisit}
                   />
                 ))}
 
@@ -3938,6 +4084,8 @@ function CadenceWorkspace() {
                   aims={aims}
                   journalEntries={journalEntries}
                   scheduledBlockTaskIds={scheduledBlockTaskIds}
+                  scope={tasksFilterScope}
+                  onScopeChange={setTasksFilterScope}
                   openCreateNonce={openTaskCreateNonce}
                   prefillCreateDueDate={prefillCreateDueDate}
                   prefillCreateAimId={prefillCreateAimId}
@@ -3997,6 +4145,13 @@ function CadenceWorkspace() {
                     setPrefillJournalDayKey(dayKey);
                     setJournalExternalSection('reflections');
                     setActiveTab('journal');
+                  }}
+                  onOpenDayJournal={(dayKey) => {
+                    setDayJournalTarget({
+                      dayKey,
+                      returnTab: 'calendar',
+                      returnLabel: 'Calendar',
+                    });
                   }}
                   onOpenLedgerEntry={handleOpenLedgerEntryFromCalendar}
                 />
@@ -4065,6 +4220,13 @@ function CadenceWorkspace() {
                     handleOpenTaskJournal(task, subtask, 'journal', 'Journal')
                   }
                   onOpenTaskJournalById={handleOpenTaskJournalById}
+                  onOpenDayJournal={(dayKey) => {
+                    setDayJournalTarget({
+                      dayKey,
+                      returnTab: 'journal',
+                      returnLabel: 'Journal',
+                    });
+                  }}
                   onCreateEntry={handleCreateJournalEntry}
                   onUpdateEntry={handleUpdateJournalEntry}
                   onTogglePin={handleToggleJournalPin}

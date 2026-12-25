@@ -80,6 +80,9 @@ interface TaskProgressJournalViewProps {
   onDeleteJournalLog: (entry: JournalEntryItem) => void;
   onOpenJournalEntry: (entry: JournalEntryItem) => void;
   onSaveDailyLogNote?: (task: TaskItem, dayKey: string, note: string) => Promise<void> | void;
+  onDeleteTask?: (task: TaskItem) => void;
+  onDeleteSubtask?: (task: TaskItem, subtaskId: string) => Promise<void>;
+  onDeleteSubtaskChild?: (task: TaskItem, subtaskId: string, childId: string) => Promise<void>;
 }
 
 const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
@@ -293,6 +296,9 @@ export function TaskProgressJournalView({
   onDeleteJournalLog,
   onOpenJournalEntry,
   onSaveDailyLogNote,
+  onDeleteTask,
+  onDeleteSubtask,
+  onDeleteSubtaskChild,
 }: TaskProgressJournalViewProps) {
   const todayKey = getTodayDayKey();
   const daily = isGeneralTask(task);
@@ -657,6 +663,24 @@ export function TaskProgressJournalView({
             <Pencil className="w-3.5 h-3.5" />
             <span>Edit</span>
           </button>
+          {(subtask ? onDeleteSubtask : onDeleteTask) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (subtask && onDeleteSubtask) {
+                  void onDeleteSubtask(task, subtask.id);
+                } else if (!subtask && onDeleteTask) {
+                  onDeleteTask(task);
+                }
+              }}
+              aria-label={subtask ? `Delete subtask "${subtask.title}"` : `Delete "${task.title}"`}
+              title={subtask ? 'Delete subtask' : 'Delete task'}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#E13B44] dark:hover:text-[#FF6B72] hover:border-[#E13B44]/50 whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={toggleDisabled && !metrics.isCompleted}
@@ -887,45 +911,58 @@ export function TaskProgressJournalView({
                       ? isChildCompletedForDay(task, subtask.id, ch, selectedDayKey)
                       : ch.completed;
                     return (
-                      <li key={ch.id} className="py-2.5 flex items-start gap-2.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void onToggleSubtaskChild(
-                              task,
-                              subtask.id,
-                              ch.id,
-                              daily ? selectedDayKey : undefined,
-                            )
-                          }
-                          aria-label={`Toggle sub-step "${ch.title}"`}
-                          className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                            chDone
-                              ? 'bg-[#149E73] border-[#149E73] text-white'
-                              : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                          }`}
-                        >
-                          {chDone && <Check className="w-2.5 h-2.5" />}
-                        </button>
-                        <div className="min-w-0 flex-1">
-                          <p
-                            className={`text-xs break-words ${
+                      <li key={ch.id} className="py-2.5 flex items-start justify-between gap-2.5">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onToggleSubtaskChild(
+                                task,
+                                subtask.id,
+                                ch.id,
+                                daily ? selectedDayKey : undefined,
+                              )
+                            }
+                            aria-label={`Toggle sub-step "${ch.title}"`}
+                            className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                               chDone
-                                ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
-                                : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                                ? 'bg-[#149E73] border-[#149E73] text-white'
+                                : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
                             }`}
                           >
-                            <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
-                              #{idx + 1}
-                            </span>
-                            {ch.title}
-                          </p>
-                          {ch.notes && (
-                            <p className="mt-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] break-words">
-                              {ch.notes}
+                            {chDone && <Check className="w-2.5 h-2.5" />}
+                          </button>
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className={`text-xs break-words ${
+                                chDone
+                                  ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
+                                  : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                              }`}
+                            >
+                              <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
+                                #{idx + 1}
+                              </span>
+                              {ch.title}
                             </p>
-                          )}
+                            {ch.notes && (
+                              <p className="mt-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] break-words">
+                                {ch.notes}
+                              </p>
+                            )}
+                          </div>
                         </div>
+                        {onDeleteSubtaskChild && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteSubtaskChild(task, subtask.id, ch.id)}
+                            aria-label={`Delete sub-step "${ch.title}"`}
+                            title="Delete sub-step"
+                            className="p-1 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#E13B44] dark:hover:text-[#FF6B72] cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
                       </li>
                     );
                   })}
@@ -1025,6 +1062,17 @@ export function TaskProgressJournalView({
                             >
                               <Pencil className="w-3 h-3" />
                             </button>
+                            {onDeleteSubtask && (
+                              <button
+                                type="button"
+                                onClick={() => void onDeleteSubtask(task, sub.id)}
+                                aria-label={`Delete subtask "${sub.title}"`}
+                                title="Delete subtask"
+                                className="p-1 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#E13B44] dark:hover:text-[#FF6B72] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -1035,38 +1083,51 @@ export function TaskProgressJournalView({
                                 ? isChildCompletedForDay(task, sub.id, ch, selectedDayKey)
                                 : ch.completed;
                               return (
-                                <li key={ch.id} className="flex items-start gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void onToggleSubtaskChild(
-                                        task,
-                                        sub.id,
-                                        ch.id,
-                                        daily ? selectedDayKey : undefined,
-                                      )
-                                    }
-                                    aria-label={`Toggle sub-step "${ch.title}"`}
-                                    className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                                      chDone
-                                        ? 'bg-[#149E73] border-[#149E73] text-white'
-                                        : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                                    }`}
-                                  >
-                                    {chDone && <Check className="w-2.5 h-2.5" />}
-                                  </button>
-                                  <span
-                                    className={`text-[11px] break-words ${
-                                      chDone
-                                        ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
-                                        : 'text-[#1A1D24] dark:text-[#E5E9F0]'
-                                    }`}
-                                  >
-                                    <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
-                                      #{idx + 1}.{cIdx + 1}
+                                <li key={ch.id} className="flex items-start justify-between gap-2">
+                                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void onToggleSubtaskChild(
+                                          task,
+                                          sub.id,
+                                          ch.id,
+                                          daily ? selectedDayKey : undefined,
+                                        )
+                                      }
+                                      aria-label={`Toggle sub-step "${ch.title}"`}
+                                      className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                        chDone
+                                          ? 'bg-[#149E73] border-[#149E73] text-white'
+                                          : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                                      }`}
+                                    >
+                                      {chDone && <Check className="w-2.5 h-2.5" />}
+                                    </button>
+                                    <span
+                                      className={`text-[11px] break-words ${
+                                        chDone
+                                          ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
+                                          : 'text-[#1A1D24] dark:text-[#E5E9F0]'
+                                      }`}
+                                    >
+                                      <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
+                                        #{idx + 1}.{cIdx + 1}
+                                      </span>
+                                      {ch.title}
                                     </span>
-                                    {ch.title}
-                                  </span>
+                                  </div>
+                                  {onDeleteSubtaskChild && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void onDeleteSubtaskChild(task, sub.id, ch.id)}
+                                      aria-label={`Delete sub-step "${ch.title}"`}
+                                      title="Delete sub-step"
+                                      className="p-0.5 text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#E13B44] dark:hover:text-[#FF6B72] cursor-pointer shrink-0"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )}
                                 </li>
                               );
                             })}
