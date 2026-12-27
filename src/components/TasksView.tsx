@@ -187,7 +187,6 @@ export function TasksView({
 
   // Inline subtask expand, daily progress drafts & inspector selection
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
-  const [inlineSubtaskDrafts, setInlineSubtaskDrafts] = useState<Record<string, string>>({});
   const [dailyNoteDrafts, setDailyNoteDrafts] = useState<Record<string, string>>({});
   const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
   const [movingTask, setMovingTask] = useState<TaskItem | null>(null);
@@ -336,14 +335,6 @@ export function TasksView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openCreateNonce, prefillCreateDueDate, prefillCreateAimId, onConsumeOpenCreate]);
-
-  async function handleInlineSubtaskSubmit(task: TaskItem, e: FormEvent) {
-    e.preventDefault();
-    const raw = capitalizeLeadingLetter((inlineSubtaskDrafts[task.id] ?? '').trim());
-    if (!raw) return;
-    setInlineSubtaskDrafts((prev) => ({ ...prev, [task.id]: '' }));
-    await onAddSubtask(task, raw);
-  }
 
   async function handleQuickAdd(e: FormEvent) {
     e.preventDefault();
@@ -1422,7 +1413,7 @@ export function TasksView({
                                             <>
                                               <span aria-hidden="true">·</span>
                                               <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
-                                                {childProg.done}/{childProg.total} sub-steps
+                                                {childProg.done}/{childProg.total} subtasks
                                               </span>
                                             </>
                                           )}
@@ -1595,33 +1586,15 @@ export function TasksView({
                           </ul>
                         )}
 
-                        {subtasks.length < CADENCE_LIMITS.SUBTASKS_MAX && (
-                          <form
-                            onSubmit={(e) => void handleInlineSubtaskSubmit(task, e)}
-                            className="flex items-center gap-2"
+                        {onOpenTaskJournal && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenTaskJournal(task, null)}
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
                           >
-                            <input
-                              type="text"
-                              autoCapitalize="sentences"
-                              value={inlineSubtaskDrafts[task.id] ?? ''}
-                              maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
-                              onChange={(e) =>
-                                setInlineSubtaskDrafts((prev) => ({
-                                  ...prev,
-                                  [task.id]: capitalizeLeadingLetter(e.target.value),
-                                }))
-                              }
-                              placeholder="Add a subtask step..."
-                              className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-3 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
-                            />
-                            <button
-                              type="submit"
-                              disabled={!(inlineSubtaskDrafts[task.id] ?? '').trim()}
-                              className="px-3 py-1.5 rounded-lg bg-[#4772FA] disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
-                            >
-                              Add
-                            </button>
-                          </form>
+                            <BookOpen className="w-3.5 h-3.5" />
+                            <span>Open task window to add subtasks</span>
+                          </button>
                         )}
                       </div>
                     )}
@@ -1732,7 +1705,7 @@ export function TasksView({
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
-                                    {childProg.done}/{childProg.total} sub-steps
+                                    {childProg.done}/{childProg.total} subtasks
                                   </span>
                                 </>
                               )}
@@ -1838,37 +1811,19 @@ export function TasksView({
                 </ul>
               ) : (
                 <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                  Break this task into smaller steps below.
+                  Open this task&apos;s window to add unlimited nested subtasks.
                 </p>
               )}
 
-              {(inspectedTask.subtasks ?? []).length < CADENCE_LIMITS.SUBTASKS_MAX && (
-                <form
-                  onSubmit={(e) => void handleInlineSubtaskSubmit(inspectedTask, e)}
-                  className="flex items-center gap-2 pt-1"
+              {onOpenTaskJournal && (
+                <button
+                  type="button"
+                  onClick={() => onOpenTaskJournal(inspectedTask, null)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] text-xs font-medium text-[#4772FA] dark:text-[#6C92FF] hover:border-[#4772FA] cursor-pointer transition-colors"
                 >
-                  <input
-                    type="text"
-                    autoCapitalize="sentences"
-                    value={inlineSubtaskDrafts[inspectedTask.id] ?? ''}
-                    maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
-                    onChange={(e) =>
-                      setInlineSubtaskDrafts((prev) => ({
-                        ...prev,
-                        [inspectedTask.id]: capitalizeLeadingLetter(e.target.value),
-                      }))
-                    }
-                    placeholder="Add subtask..."
-                    className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!(inlineSubtaskDrafts[inspectedTask.id] ?? '').trim()}
-                    className="px-3 py-1.5 rounded-lg bg-[#4772FA] disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
-                  >
-                    Add
-                  </button>
-                </form>
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Open task window to add subtasks</span>
+                </button>
               )}
             </div>
 

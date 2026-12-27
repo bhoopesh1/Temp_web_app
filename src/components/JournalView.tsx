@@ -780,7 +780,7 @@ export function JournalView({
                                           <>
                                             <span aria-hidden="true">·</span>
                                             <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
-                                              {childProg.done}/{childProg.total} sub-steps
+                                              {childProg.done}/{childProg.total} subtasks
                                             </span>
                                           </>
                                         )}
@@ -842,7 +842,7 @@ export function JournalView({
                                                 targetDayKey,
                                               )
                                             }
-                                            aria-label={`Toggle sub-step "${ch.title}"`}
+                                            aria-label={`Toggle subtask "${ch.title}"`}
                                             className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                                               chDone
                                                 ? 'bg-[#149E73] border-[#149E73] text-white'

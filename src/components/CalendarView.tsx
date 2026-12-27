@@ -701,7 +701,7 @@ export function CalendarView({
                                           <>
                                             <span aria-hidden="true">·</span>
                                             <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
-                                              {childProg.done}/{childProg.total} sub-steps
+                                              {childProg.done}/{childProg.total} subtasks
                                             </span>
                                           </>
                                         )}

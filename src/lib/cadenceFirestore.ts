@@ -23,6 +23,7 @@ import {
   type LedgerItemKind,
   type LedgerPaymentCycle,
   type LedgerStatus,
+  type MotivationItem,
   type SubtaskChildItem,
   type SubtaskItem,
   type TaskItem,
@@ -32,6 +33,7 @@ import {
   type WeeklyProgressSnapshot,
 } from '../types/cadence';
 import type { SyncPayloadDto } from './lanSyncProtocol';
+import { isValidMotivationDataUrl, normalizeMotivationImageUrl } from './motivationImage';
 
 function cleanStr(val: string, maxLen: number): string {
   return val.trim().slice(0, maxLen);
@@ -1358,6 +1360,110 @@ export async function reparentTasksBatch(
   }
 }
 
+export async function commitLegacySubtaskMigrationBatch(
+  userId: string,
+  plan: {
+    newTasks: TaskItem[];
+    parentTaskIdsToClear: string[];
+    journalUpdates: Array<{ entryId: string; taskId: string; subtaskId: null }>;
+    blockUpdates: Array<{ blockId: string; linkedTaskId: string; linkedSubtaskId: null }>;
+  },
+): Promise<void> {
+  type Op = (batch: ReturnType<typeof writeBatch>) => void;
+  const ops: Op[] = [];
+
+  for (const t of plan.newTasks) {
+    const payload: Record<string, unknown> = {
+      userId,
+      title: cleanStr(t.title, CADENCE_LIMITS.TITLE_MAX) || 'Subtask',
+      notes: cleanStr(t.notes ?? '', CADENCE_LIMITS.NOTES_MAX),
+      priority: t.priority,
+      category: cleanCategory(t.category),
+      reminderEnabled: Boolean(t.reminderEnabled),
+      completed: Boolean(t.completed),
+      taskType: t.taskType === 'GENERAL' ? 'GENERAL' : 'STANDARD',
+      priorityBySubtasks: Boolean(t.priorityBySubtasks),
+      dailyLogs: cleanDailyLogs(t.dailyLogs),
+      subtasks: [],
+      manualActive: Boolean(t.manualActive),
+      aimOnly: Boolean(t.aimOnly),
+      aimId: t.aimId ? t.aimId.slice(0, 128) : null,
+      milestoneId: t.milestoneId ? t.milestoneId.slice(0, 128) : null,
+      parentTaskId: t.parentTaskId ? t.parentTaskId.slice(0, 128) : null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (t.dueAtMillis != null && t.dueAtMillis >= 0) {
+      payload.dueAtMillis = Math.round(t.dueAtMillis);
+    }
+    if (t.completedAtMillis != null && t.completedAtMillis >= 0) {
+      payload.completedAtMillis = Math.round(t.completedAtMillis);
+    }
+    if (t.dailyReminderEnabled !== undefined) {
+      payload.dailyReminderEnabled = Boolean(t.dailyReminderEnabled);
+      payload.dailyReminderHour = Math.max(0, Math.min(23, Math.round(t.dailyReminderHour ?? 9)));
+      payload.dailyReminderMinute = Math.max(0, Math.min(59, Math.round(t.dailyReminderMinute ?? 0)));
+    }
+    if (t.dailyReminderRandomEnabled !== undefined) {
+      const startHr = Math.max(0, Math.min(23, Math.round(t.dailyReminderRandomStartHour ?? 9)));
+      const endHr = Math.max(startHr, Math.min(23, Math.round(t.dailyReminderRandomEndHour ?? 21)));
+      payload.dailyReminderRandomEnabled = Boolean(t.dailyReminderRandomEnabled);
+      payload.dailyReminderRandomCount = Math.max(
+        1,
+        Math.min(6, Math.round(t.dailyReminderRandomCount ?? 2)),
+      );
+      payload.dailyReminderRandomStartHour = startHr;
+      payload.dailyReminderRandomEndHour = endHr;
+    }
+    ops.push((b) => b.set(doc(db, 'users', userId, 'tasks', t.id), payload));
+  }
+
+  for (const j of plan.journalUpdates) {
+    ops.push((b) =>
+      b.update(doc(db, 'users', userId, 'journalEntries', j.entryId), {
+        taskId: j.taskId.slice(0, 128),
+        subtaskId: null,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  }
+
+  for (const blk of plan.blockUpdates) {
+    ops.push((b) =>
+      b.update(doc(db, 'users', userId, 'timeBlocks', blk.blockId), {
+        linkedTaskId: blk.linkedTaskId.slice(0, 128),
+        linkedSubtaskId: null,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  }
+
+  // Clear legacy embedded subtasks[] last so a partial interruption stays resumable
+  for (const parentId of plan.parentTaskIdsToClear) {
+    ops.push((b) =>
+      b.update(doc(db, 'users', userId, 'tasks', parentId), {
+        subtasks: [],
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  }
+
+  if (ops.length === 0) return;
+  const CHUNK_SIZE = 250;
+  const path = `users/${userId}/tasks`;
+  try {
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      for (const apply of ops.slice(i, i + CHUNK_SIZE)) {
+        apply(batch);
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function importCadenceTasksBatch(
   userId: string,
   rawTasks: Array<Partial<TaskItem> & { title?: string }>,
@@ -1426,6 +1532,89 @@ export async function importCadenceTasksBatch(
   }
 }
 
+export interface MotivationPayloadInput {
+  title: string;
+  body: string;
+  imageDataUrl?: string | null;
+  imageUrl?: string | null;
+  slotOrder: number;
+}
+
+function buildMotivationFirestorePayload(
+  input: MotivationPayloadInput,
+  userId?: string,
+): Record<string, unknown> {
+  const cleanTitle = cleanStr(input.title, CADENCE_LIMITS.MOTIVATION_TITLE_MAX);
+  const cleanBody = cleanStr(input.body ?? '', CADENCE_LIMITS.MOTIVATION_BODY_MAX);
+  const cleanDataUrl = isValidMotivationDataUrl(input.imageDataUrl)
+    ? input.imageDataUrl!
+    : null;
+  const cleanImageUrl = normalizeMotivationImageUrl(input.imageUrl);
+  const slotOrder = Math.max(
+    0,
+    Math.min(CADENCE_LIMITS.MOTIVATIONS_MAX - 1, Math.round(Number(input.slotOrder) || 0)),
+  );
+  const data: Record<string, unknown> = {
+    title: cleanTitle,
+    body: cleanBody,
+    imageDataUrl: cleanDataUrl,
+    imageUrl: cleanImageUrl,
+    slotOrder,
+  };
+  if (userId) data.userId = userId;
+  return data;
+}
+
+export async function createCadenceMotivation(
+  userId: string,
+  input: MotivationPayloadInput,
+): Promise<string> {
+  const title = cleanStr(input.title, CADENCE_LIMITS.MOTIVATION_TITLE_MAX);
+  if (!title) throw new Error('Purpose title is required.');
+  const ref = doc(collection(db, 'users', userId, 'motivations'));
+  const path = `users/${userId}/motivations/${ref.id}`;
+  try {
+    await setDoc(ref, {
+      ...buildMotivationFirestorePayload(input, userId),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCadenceMotivation(
+  userId: string,
+  motivationId: string,
+  input: MotivationPayloadInput,
+): Promise<void> {
+  const title = cleanStr(input.title, CADENCE_LIMITS.MOTIVATION_TITLE_MAX);
+  if (!title) throw new Error('Purpose title is required.');
+  const path = `users/${userId}/motivations/${motivationId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId, 'motivations', motivationId), {
+      ...buildMotivationFirestorePayload(input),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCadenceMotivation(
+  userId: string,
+  motivationId: string,
+): Promise<void> {
+  const path = `users/${userId}/motivations/${motivationId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'motivations', motivationId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 /**
  * Applies a merged LAN/Wi-Fi Host SyncPayloadDto into Firestore for an authenticated user.
  */
@@ -1437,12 +1626,14 @@ export async function applyMergedLanPayloadToFirestore(
   merged: SyncPayloadDto,
   currentAims: AimItem[] = [],
   currentLedger: LedgerEntryItem[] = [],
+  currentMotivations: MotivationItem[] = [],
 ): Promise<number> {
   const existingTaskMap = new Map(currentTasks.map((t) => [t.id, t]));
   const existingBlockMap = new Map(currentBlocks.map((b) => [b.id, b]));
   const existingJournalMap = new Map(currentJournal.map((j) => [j.id, j]));
   const existingAimMap = new Map(currentAims.map((a) => [a.id, a]));
   const existingLedgerMap = new Map(currentLedger.map((l) => [l.id, l]));
+  const existingMotivationMap = new Map(currentMotivations.map((m) => [m.id, m]));
 
   let batch = writeBatch(db);
   let opCount = 0;
@@ -1782,6 +1973,53 @@ export async function applyMergedLanPayloadToFirestore(
       opCount += 1;
       totalMutations += 1;
       await flushIfNeeded();
+    }
+  }
+
+  const mergedMotivations = (merged.motivations ?? []).slice(0, CADENCE_LIMITS.MOTIVATIONS_MAX);
+  const keptMotivationIds = new Set(mergedMotivations.map((m) => m.id));
+  for (const m of mergedMotivations) {
+    const existing = existingMotivationMap.get(m.id);
+    const localUpdated = existing?.updatedAt?.toDate().getTime() ?? 0;
+    if (existing && m.updatedAtMillis <= localUpdated) continue;
+
+    const ref = doc(db, 'users', userId, 'motivations', m.id);
+    const data = buildMotivationFirestorePayload(m, existing ? undefined : userId);
+    if (existing) {
+      batch.update(ref, {
+        ...data,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(ref, {
+        ...data,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    opCount += 1;
+    totalMutations += 1;
+    await flushIfNeeded();
+  }
+
+  for (const id of Object.keys(merged.deletedMotivationIds ?? {})) {
+    if (existingMotivationMap.has(id)) {
+      batch.delete(doc(db, 'users', userId, 'motivations', id));
+      opCount += 1;
+      totalMutations += 1;
+      await flushIfNeeded();
+    }
+  }
+
+  // Also prune any local motivations dropped by the deterministic max-3 cap when remote pushed motivations
+  if (merged.motivations !== undefined && mergedMotivations.length > 0) {
+    for (const m of currentMotivations) {
+      if (!keptMotivationIds.has(m.id) && !(merged.deletedMotivationIds ?? {})[m.id]) {
+        batch.delete(doc(db, 'users', userId, 'motivations', m.id));
+        opCount += 1;
+        totalMutations += 1;
+        await flushIfNeeded();
+      }
     }
   }
 

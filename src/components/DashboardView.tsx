@@ -9,6 +9,7 @@ import {
   Check,
   CheckSquare,
   Clock,
+  Compass,
   FileText,
   Flame,
   Link2,
@@ -50,6 +51,7 @@ import {
   type AimItem,
   type CadenceTab,
   type JournalEntryItem,
+  type MotivationItem,
   type SubtaskItem,
   type TaskItem,
   type TaskPriority,
@@ -63,6 +65,8 @@ interface DashboardViewProps {
   blocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
   aims?: AimItem[];
+  motivations?: MotivationItem[];
+  onOpenMotivation?: () => void;
   scheduledBlockTaskIds: Set<string>;
   onToggleTask: (task: TaskItem) => void;
   onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void>;
@@ -96,6 +100,8 @@ export function DashboardView({
   blocks,
   journalEntries,
   aims = [],
+  motivations = [],
+  onOpenMotivation,
   scheduledBlockTaskIds,
   onToggleTask,
   onToggleSubtask,
@@ -130,6 +136,18 @@ export function DashboardView({
   const topActiveAims = useMemo(
     () => filterAndSortAims(aims, 'ACTIVE').slice(0, 3),
     [aims],
+  );
+  const orderedMotivations = useMemo(
+    () =>
+      [...motivations]
+        .sort((a, b) => {
+          if (a.slotOrder !== b.slotOrder) return a.slotOrder - b.slotOrder;
+          const aCreated = a.createdAt?.toDate().getTime() ?? a.localCreatedAtMillis ?? 0;
+          const bCreated = b.createdAt?.toDate().getTime() ?? b.localCreatedAtMillis ?? 0;
+          return aCreated - bCreated;
+        })
+        .slice(0, CADENCE_LIMITS.MOTIVATIONS_MAX),
+    [motivations],
   );
   const todayBlocks = blocks
     .filter((b) => b.dayKey === todayKey)
@@ -178,6 +196,65 @@ export function DashboardView({
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
+      {/* Compact Motivation Strip (Double-tap to open focus carousel) */}
+      {onOpenMotivation && (
+        <section
+          aria-label="Motivation driving forces"
+          title="Double-tap to open Motivation"
+          {...getDoubleTap('dashboard_motivation_strip', onOpenMotivation)}
+          className="bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2C3240] hover:border-[#BFC9DC] dark:hover:border-[#3A4357] rounded-2xl px-4 sm:px-5 py-3 flex items-center justify-between gap-3 select-none transition-colors duration-150 cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="w-8 h-8 rounded-xl bg-[#EEF3FF] dark:bg-[#1E2A4A] text-[#4772FA] dark:text-[#7DA0FF] flex items-center justify-center shrink-0">
+              <Compass className="w-4 h-4 stroke-[2]" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                <span className="font-display text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8] shrink-0">
+                  Motivation
+                </span>
+                <span className="text-[11px] text-[#7C8596] dark:text-[#8E97A8] tabular-nums shrink-0">
+                  {orderedMotivations.length}/{CADENCE_LIMITS.MOTIVATIONS_MAX}
+                </span>
+              </div>
+              {orderedMotivations.length > 0 ? (
+                <p className="text-xs text-[#4B5364] dark:text-[#C5CCD8] truncate mt-0.5">
+                  {orderedMotivations.map((m, idx) => (
+                    <span key={m.id}>
+                      {idx > 0 && (
+                        <span aria-hidden="true" className="mx-1.5 text-[#9CA5B4] dark:text-[#667085]">
+                          ·
+                        </span>
+                      )}
+                      <span>{m.title}</span>
+                    </span>
+                  ))}
+                </p>
+              ) : (
+                <p className="text-xs text-[#7C8596] dark:text-[#8E97A8] truncate mt-0.5">
+                  Add up to 3 driving forces with text and an optional image
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden sm:inline text-[11px] text-[#7C8596] dark:text-[#8E97A8] whitespace-nowrap">
+              Double-tap to open
+            </span>
+            <button
+              type="button"
+              onClick={onOpenMotivation}
+              aria-label="Open Motivation window"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#DCE2EC] dark:border-[#2E3442] bg-[#F8F9FC] dark:bg-[#181B22] hover:bg-[#EEF3FF] hover:border-[#C5D4FA] dark:hover:bg-[#1E2A4A] dark:hover:border-[#3A4D7C] text-[11px] font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap transition-colors duration-150 cursor-pointer"
+            >
+              <span>Open</span>
+              <ArrowRight className="w-3 h-3 text-[#4772FA] dark:text-[#7DA0FF]" />
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Today's Progress + Quick Actions Banner */}
       <section className="bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2C3240] rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
         <div className="flex-1 min-w-0 space-y-2.5">
@@ -811,7 +888,7 @@ export function DashboardView({
                                             <>
                                               <span aria-hidden="true">·</span>
                                               <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
-                                                {childProg.done}/{childProg.total} sub-steps
+                                                {childProg.done}/{childProg.total} subtasks
                                               </span>
                                             </>
                                           )}

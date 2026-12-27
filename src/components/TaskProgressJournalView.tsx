@@ -918,9 +918,7 @@ export function TaskProgressJournalView({
             </p>
           </div>
           <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-3.5">
-            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
-              {subtask ? 'Sub-steps Done' : 'Subtasks Done'}
-            </p>
+            <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">Subtasks Done</p>
             <p className="mt-1 font-display text-xl font-bold font-mono tabular-nums text-[#1A1D24] dark:text-[#F2F4F8]">
               {combinedDone}/{combinedTotal}
             </p>
@@ -989,7 +987,7 @@ export function TaskProgressJournalView({
               : 'text-[#5E6678] dark:text-[#A2ABB9]'
           }`}
         >
-          {subtask ? `Sub-steps (${childrenList.length})` : `Subtasks (${combinedTotal})`}
+          {`Subtasks (${subtask ? childrenList.length : combinedTotal})`}
         </button>
         <button
           type="button"
@@ -1014,7 +1012,7 @@ export function TaskProgressJournalView({
         >
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-              {subtask ? 'Sub-steps' : 'Subtasks'}
+              Subtasks
             </h2>
             <span className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
               {combinedDone}/{combinedTotal}
@@ -1025,7 +1023,7 @@ export function TaskProgressJournalView({
             <div className="space-y-3">
               {childrenList.length === 0 ? (
                 <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed">
-                  No nested sub-steps yet. Click Edit to break this subtask into smaller steps.
+                  No subtasks yet. Open this item as a task to add unlimited nested subtasks.
                 </p>
               ) : (
                 <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
@@ -1045,7 +1043,7 @@ export function TaskProgressJournalView({
                               daily ? selectedDayKey : undefined,
                             )
                           }
-                          aria-label={`Toggle sub-step "${ch.title}"`}
+                          aria-label={`Toggle subtask "${ch.title}"`}
                           className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                             chDone
                               ? 'bg-[#149E73] border-[#149E73] text-white'
@@ -1077,8 +1075,8 @@ export function TaskProgressJournalView({
                           <button
                             type="button"
                             onClick={() => void onDeleteSubtaskChild(task, subtask.id, ch.id)}
-                            aria-label={`Delete sub-step "${ch.title}"`}
-                            title="Delete sub-step"
+                            aria-label={`Delete subtask "${ch.title}"`}
+                            title="Delete subtask"
                             className="p-1 rounded-lg text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] shrink-0 cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -1241,7 +1239,7 @@ export function TaskProgressJournalView({
                                         daily ? selectedDayKey : undefined,
                                       )
                                     }
-                                    aria-label={`Toggle sub-step "${ch.title}"`}
+                                    aria-label={`Toggle subtask "${ch.title}"`}
                                     className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                                       chDone
                                         ? 'bg-[#149E73] border-[#149E73] text-white'
@@ -1268,8 +1266,8 @@ export function TaskProgressJournalView({
                                       onClick={() =>
                                         void onDeleteSubtaskChild(task, sub.id, ch.id)
                                       }
-                                      aria-label={`Delete sub-step "${ch.title}"`}
-                                      title="Delete sub-step"
+                                      aria-label={`Delete subtask "${ch.title}"`}
+                                      title="Delete subtask"
                                       className="p-0.5 text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] shrink-0 cursor-pointer"
                                     >
                                       <Trash2 className="w-2.5 h-2.5" />

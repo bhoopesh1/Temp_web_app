@@ -848,5 +848,68 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId) && isValidId(snapshotId);
     }
+
+    function isValidMotivation(data, userId) {
+      return data.keys().hasAll([
+               'userId',
+               'title',
+               'body',
+               'slotOrder',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId',
+               'title',
+               'body',
+               'imageDataUrl',
+               'imageUrl',
+               'slotOrder',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 100 &&
+             data.body is string &&
+             data.body.size() <= 1000 &&
+             (!('imageDataUrl' in data) || data.imageDataUrl == null || (data.imageDataUrl is string && data.imageDataUrl.size() <= 260000 && data.imageDataUrl.matches('^data:image/(jpeg|jpg|webp|png);base64,[A-Za-z0-9+/=]+$'))) &&
+             (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 1000 && data.imageUrl.matches('^https?://.*$'))) &&
+             data.slotOrder is int &&
+             data.slotOrder >= 0 &&
+             data.slotOrder <= 2 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/motivations/{motivationId} {
+      allow get: if isOwner(userId) && isValidId(motivationId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(motivationId) &&
+                       isValidMotivation(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(motivationId) &&
+                       isValidMotivation(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title',
+                         'body',
+                         'imageDataUrl',
+                         'imageUrl',
+                         'slotOrder',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(motivationId);
+    }
   }
 }

@@ -3,6 +3,7 @@ import type {
   DesktopStorageMode,
   JournalEntryItem,
   LedgerEntryItem,
+  MotivationItem,
   TaskItem,
   TimeBlockItem,
   TombstoneMapSnapshot,
@@ -14,6 +15,7 @@ import {
   type SyncAimDto,
   type SyncJournalEntryDto,
   type SyncLedgerEntryDto,
+  type SyncMotivationDto,
   type SyncPayloadDto,
   type SyncTaskDto,
   type SyncTimeBlockDto,
@@ -32,6 +34,7 @@ export interface LocalWorkspaceData {
   journalEntries: JournalEntryItem[];
   aims: AimItem[];
   ledgerEntries: LedgerEntryItem[];
+  motivations?: MotivationItem[];
 }
 
 export interface LastKnownUserMeta {
@@ -109,7 +112,16 @@ export function saveLastKnownUser(meta: LastKnownUserMeta | null) {
 export function loadLocalWorkspaceData(): LocalWorkspaceData {
   try {
     const raw = localStorage.getItem(LOCAL_DATA_KEY);
-    if (!raw) return { tasks: [], timeBlocks: [], journalEntries: [], aims: [], ledgerEntries: [] };
+    if (!raw) {
+      return {
+        tasks: [],
+        timeBlocks: [],
+        journalEntries: [],
+        aims: [],
+        ledgerEntries: [],
+        motivations: [],
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<LocalWorkspaceData>;
     return {
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
@@ -117,9 +129,17 @@ export function loadLocalWorkspaceData(): LocalWorkspaceData {
       journalEntries: Array.isArray(parsed.journalEntries) ? parsed.journalEntries : [],
       aims: Array.isArray(parsed.aims) ? parsed.aims : [],
       ledgerEntries: Array.isArray(parsed.ledgerEntries) ? parsed.ledgerEntries : [],
+      motivations: Array.isArray(parsed.motivations) ? parsed.motivations.slice(0, 3) : [],
     };
   } catch {
-    return { tasks: [], timeBlocks: [], journalEntries: [], aims: [], ledgerEntries: [] };
+    return {
+      tasks: [],
+      timeBlocks: [],
+      journalEntries: [],
+      aims: [],
+      ledgerEntries: [],
+      motivations: [],
+    };
   }
 }
 
@@ -150,9 +170,18 @@ export function saveCloudWarmCache(
   tombstones: TombstoneMapSnapshot,
   aims: AimItem[] = [],
   ledgerEntries: LedgerEntryItem[] = [],
+  motivations: MotivationItem[] = [],
 ) {
   try {
-    const dto = toSyncPayload(tasks, blocks, journalEntries, tombstones, aims, ledgerEntries);
+    const dto = toSyncPayload(
+      tasks,
+      blocks,
+      journalEntries,
+      tombstones,
+      aims,
+      ledgerEntries,
+      motivations,
+    );
     localStorage.setItem(`${CLOUD_CACHE_KEY_PREFIX}${uid}`, JSON.stringify(dto));
   } catch {
     // Ignore storage quota errors
@@ -169,6 +198,7 @@ export function loadTombstones(scopeKey: string): TombstoneMapSnapshot {
         deletedJournalEntries: {},
         deletedAims: {},
         deletedLedgerIds: {},
+        deletedMotivationIds: {},
       };
     }
     const parsed = JSON.parse(raw) as Partial<TombstoneMapSnapshot>;
@@ -178,6 +208,7 @@ export function loadTombstones(scopeKey: string): TombstoneMapSnapshot {
       deletedJournalEntries: parsed.deletedJournalEntries ?? {},
       deletedAims: parsed.deletedAims ?? {},
       deletedLedgerIds: parsed.deletedLedgerIds ?? {},
+      deletedMotivationIds: parsed.deletedMotivationIds ?? {},
     };
   } catch {
     return {
@@ -186,6 +217,7 @@ export function loadTombstones(scopeKey: string): TombstoneMapSnapshot {
       deletedJournalEntries: {},
       deletedAims: {},
       deletedLedgerIds: {},
+      deletedMotivationIds: {},
     };
   }
 }
@@ -297,6 +329,7 @@ export function toSyncPayload(
   tombstones: TombstoneMapSnapshot,
   aims: AimItem[] = [],
   ledgerEntries: LedgerEntryItem[] = [],
+  motivations: MotivationItem[] = [],
 ): SyncPayloadDto {
   const now = Date.now();
   const syncTasks: SyncTaskDto[] = tasks.map((t) => {
@@ -460,6 +493,21 @@ export function toSyncPayload(
     };
   });
 
+  const syncMotivations: SyncMotivationDto[] = motivations.slice(0, 3).map((m, idx) => {
+    const createdAtMillis = m.createdAt?.toDate().getTime() ?? m.localCreatedAtMillis ?? now;
+    const updatedAtMillis = m.updatedAt?.toDate().getTime() ?? m.localUpdatedAtMillis ?? createdAtMillis;
+    return {
+      id: m.id,
+      title: m.title,
+      body: m.body,
+      imageDataUrl: m.imageDataUrl ?? null,
+      imageUrl: m.imageUrl ?? null,
+      slotOrder: Math.max(0, Math.min(2, Math.round(Number.isFinite(m.slotOrder) ? m.slotOrder : idx))),
+      createdAtMillis,
+      updatedAtMillis,
+    };
+  });
+
   return {
     protocolVersion: SYNC_PROTOCOL_VERSION,
     clientDevice: 'CadenceWebHost',
@@ -469,11 +517,13 @@ export function toSyncPayload(
     journalEntries: syncJournal,
     aims: syncAims,
     ledgerEntries: syncLedger,
+    motivations: syncMotivations,
     deletedTaskIds: tombstones.deletedTasks,
     deletedBlockIds: tombstones.deletedBlocks,
     deletedJournalIds: tombstones.deletedJournalEntries,
     deletedAimIds: tombstones.deletedAims ?? {},
     deletedLedgerIds: tombstones.deletedLedgerIds ?? {},
+    deletedMotivationIds: tombstones.deletedMotivationIds ?? {},
     appliedChanges: 0,
   };
 }
@@ -605,6 +655,19 @@ export function fromSyncPayload(payload: SyncPayloadDto, userId = 'guest'): Loca
       updatedAt: null,
       localCreatedAtMillis: l.createdAtMillis,
       localUpdatedAtMillis: l.updatedAtMillis,
+    })),
+    motivations: (payload.motivations ?? []).slice(0, 3).map((m, idx) => ({
+      id: m.id,
+      userId,
+      title: m.title,
+      body: m.body,
+      imageDataUrl: m.imageDataUrl ?? null,
+      imageUrl: m.imageUrl ?? null,
+      slotOrder: Math.max(0, Math.min(2, Math.round(Number.isFinite(m.slotOrder) ? m.slotOrder : idx))),
+      createdAt: null,
+      updatedAt: null,
+      localCreatedAtMillis: m.createdAtMillis,
+      localUpdatedAtMillis: m.updatedAtMillis,
     })),
   };
 }

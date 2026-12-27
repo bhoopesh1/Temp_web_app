@@ -433,6 +433,32 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "Motivation": {
+      "title": "Motivation",
+      "description": "One of up to 3 core driving-force purposes displayed on the Dashboard Motivation strip and Focus Carousel, with optional compressed image or image URL synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID of the owning Google Sign-In user." },
+        "title": { "type": "string", "description": "Core purpose headline (1-100 characters)." },
+        "body": { "type": "string", "description": "Supporting motivation text (0-1000 characters)." },
+        "imageDataUrl": {
+          "type": "string",
+          "pattern": "^data:image/(jpeg|jpg|webp|png);base64,[A-Za-z0-9+/=]+$",
+          "maxLength": 260000,
+          "description": "Optional compressed image data URL (max 260000 characters) synced directly across cloud and Android Wi-Fi sync."
+        },
+        "imageUrl": {
+          "type": "string",
+          "pattern": "^https?://.*$",
+          "maxLength": 1000,
+          "description": "Optional external HTTP/HTTPS image URL."
+        },
+        "slotOrder": { "type": "integer", "description": "Display slot order (0, 1, or 2)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "body", "slotOrder", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -465,6 +491,12 @@
         "$ref": "#/entities/LedgerEntry"
       },
       "description": "User-scoped lending, borrowing, leasing, and renting ledger entries isolated to the owning Google Sign-In UID."
+    },
+    "/users/{userId}/motivations/{motivationId}": {
+      "schema": {
+        "$ref": "#/entities/Motivation"
+      },
+      "description": "User-scoped core driving-force Motivation entries (up to 3) isolated to the owning Google Sign-In UID."
     }
   }
 }

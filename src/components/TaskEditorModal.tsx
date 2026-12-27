@@ -668,7 +668,7 @@ export function TaskEditorModal({
                               <>
                                 <span aria-hidden="true">·</span>
                                 <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
-                                  {childProg.done}/{childProg.total} sub-steps
+                                  {childProg.done}/{childProg.total} subtasks
                                 </span>
                               </>
                             )}
@@ -757,7 +757,11 @@ export function TaskEditorModal({
               </ul>
             )}
 
-            {formSubtasks.length < CADENCE_LIMITS.SUBTASKS_MAX && (
+            {editingTask ? (
+              <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
+                Add unlimited nested subtasks inside this task&apos;s full window (double-tap the task row).
+              </p>
+            ) : formSubtasks.length < CADENCE_LIMITS.SUBTASKS_MAX ? (
               <div className="flex items-center gap-2">
                 <input
                   type="text"
@@ -771,7 +775,7 @@ export function TaskEditorModal({
                       handleAddModalSubtask();
                     }
                   }}
-                  placeholder="Add step (press Enter or Add)..."
+                  placeholder="Add subtask (auto-upgrades on save)..."
                   className="flex-1 text-xs bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-3 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8]"
                 />
                 <button
@@ -783,7 +787,7 @@ export function TaskEditorModal({
                   Add
                 </button>
               </div>
-            )}
+            ) : null}
           </div>
 
           <div className="space-y-2">

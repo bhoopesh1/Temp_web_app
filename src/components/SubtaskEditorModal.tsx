@@ -413,11 +413,11 @@ export function SubtaskEditorModal({
             />
           </label>
 
-          {/* Nested Sub-tasks of this Subtask */}
+          {/* Subtasks */}
           <div className="bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-                Sub-tasks of this subtask ({formChildren.length}/{CADENCE_LIMITS.SUBTASK_CHILDREN_MAX})
+                Subtasks ({formChildren.length}/{CADENCE_LIMITS.SUBTASK_CHILDREN_MAX})
               </span>
               {formChildren.length > 1 && (
                 <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">

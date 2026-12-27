@@ -220,12 +220,27 @@ export interface LedgerEntryItem {
   localUpdatedAtMillis?: number;
 }
 
+export interface MotivationItem {
+  id: string;
+  userId: string;
+  title: string;
+  body: string;
+  imageDataUrl?: string | null;
+  imageUrl?: string | null;
+  slotOrder: number;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+  localCreatedAtMillis?: number;
+  localUpdatedAtMillis?: number;
+}
+
 export interface TombstoneMapSnapshot {
   deletedTasks: Record<string, number>;
   deletedBlocks: Record<string, number>;
   deletedJournalEntries: Record<string, number>;
   deletedAims?: Record<string, number>;
   deletedLedgerIds?: Record<string, number>;
+  deletedMotivationIds?: Record<string, number>;
 }
 
 export interface WeeklyArchivedTask {
@@ -437,4 +452,9 @@ export const CADENCE_LIMITS = {
   LEDGER_CURRENCY_MAX: 8,
   LEDGER_AMOUNT_MAX: 1_000_000_000_000,
   LEDGER_RATE_MAX: 1000,
+  MOTIVATIONS_MAX: 3,
+  MOTIVATION_TITLE_MAX: 100,
+  MOTIVATION_BODY_MAX: 1000,
+  MOTIVATION_IMAGE_DATA_URL_MAX: 260000,
+  MOTIVATION_IMAGE_URL_MAX: 1000,
 } as const;

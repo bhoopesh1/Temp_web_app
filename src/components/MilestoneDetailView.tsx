@@ -305,7 +305,6 @@ export function MilestoneDetailView({
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [linkSearch, setLinkSearch] = useState('');
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
-  const [subtaskDrafts, setSubtaskDrafts] = useState<Record<string, string>>({});
   const [movingTask, setMovingTask] = useState<TaskItem | null>(null);
 
   // Progress Journal composer
@@ -462,15 +461,6 @@ export function MilestoneDetailView({
     } finally {
       setIsAddingTask(false);
     }
-  }
-
-  async function handleAddSubtaskSubmit(e: FormEvent, task: TaskItem) {
-    e.preventDefault();
-    const raw = (subtaskDrafts[task.id] ?? '').trim();
-    if (!raw) return;
-    await onAddSubtask(task, raw);
-    setSubtaskDrafts((prev) => ({ ...prev, [task.id]: '' }));
-    setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
   }
 
   async function handleLogSubmit(e: FormEvent) {
@@ -880,7 +870,7 @@ export function MilestoneDetailView({
             </button>
           </form>
 
-          {/* Nested Task -> Subtask -> Sub-step List */}
+          {/* Tasks List */}
           {milestoneTasks.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[#D5DCE6] dark:border-[#343A48] p-6 text-center space-y-1.5">
               <p className="text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
@@ -1124,7 +1114,7 @@ export function MilestoneDetailView({
                                             <>
                                               <span>·</span>
                                               <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
-                                                {childProg.done}/{childProg.total} sub-steps
+                                                {childProg.done}/{childProg.total} subtasks
                                               </span>
                                             </>
                                           )}
@@ -1189,7 +1179,7 @@ export function MilestoneDetailView({
                                             onClick={() =>
                                               void onToggleSubtaskChild(task, sub.id, ch.id)
                                             }
-                                            aria-label={`Toggle sub-step "${ch.title}"`}
+                                            aria-label={`Toggle subtask "${ch.title}"`}
                                             className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                                               ch.completed
                                                 ? 'bg-[#149E73] border-[#149E73] text-white'
@@ -1216,8 +1206,8 @@ export function MilestoneDetailView({
                                               onClick={() =>
                                                 void onDeleteSubtaskChild(task, sub.id, ch.id)
                                               }
-                                              aria-label={`Delete sub-step "${ch.title}"`}
-                                              title="Delete sub-step"
+                                              aria-label={`Delete subtask "${ch.title}"`}
+                                              title="Delete subtask"
                                               className="p-0.5 text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] shrink-0 cursor-pointer"
                                             >
                                               <Trash2 className="w-2.5 h-2.5" />
@@ -1233,33 +1223,15 @@ export function MilestoneDetailView({
                           </ul>
                         )}
 
-                        {subtasks.length < CADENCE_LIMITS.SUBTASKS_MAX && (
-                          <form
-                            onSubmit={(e) => void handleAddSubtaskSubmit(e, task)}
-                            className="flex items-center gap-2"
+                        {onOpenTaskJournal && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenTaskJournal(task, null)}
+                            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
                           >
-                            <input
-                              type="text"
-                              autoCapitalize="sentences"
-                              maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
-                              value={subtaskDrafts[task.id] ?? ''}
-                              onChange={(e) =>
-                                setSubtaskDrafts((prev) => ({
-                                  ...prev,
-                                  [task.id]: capitalizeLeadingLetter(e.target.value),
-                                }))
-                              }
-                              placeholder="Add a subtask step..."
-                              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[11px] text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
-                            />
-                            <button
-                              type="submit"
-                              disabled={!(subtaskDrafts[task.id] ?? '').trim()}
-                              className="px-2.5 py-1.5 rounded-lg bg-[#E7EEFF] dark:bg-[#1E326E] text-[#153494] dark:text-[#DCE6FF] disabled:opacity-40 text-[11px] font-semibold cursor-pointer"
-                            >
-                              Add
-                            </button>
-                          </form>
+                            <BookOpen className="w-3.5 h-3.5" />
+                            <span>Open task window to add subtasks</span>
+                          </button>
                         )}
                       </div>
                     )}

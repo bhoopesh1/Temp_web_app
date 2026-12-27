@@ -151,6 +151,17 @@ export interface SyncLedgerEntryDto {
   updatedAtMillis: number;
 }
 
+export interface SyncMotivationDto {
+  id: string;
+  title: string;
+  body: string;
+  imageDataUrl?: string | null;
+  imageUrl?: string | null;
+  slotOrder: number;
+  createdAtMillis: number;
+  updatedAtMillis: number;
+}
+
 export interface SyncPayloadDto {
   protocolVersion: number;
   clientDevice: string;
@@ -160,11 +171,13 @@ export interface SyncPayloadDto {
   journalEntries: SyncJournalEntryDto[];
   aims?: SyncAimDto[];
   ledgerEntries?: SyncLedgerEntryDto[];
+  motivations?: SyncMotivationDto[];
   deletedTaskIds: Record<string, number>;
   deletedBlockIds: Record<string, number>;
   deletedJournalIds: Record<string, number>;
   deletedAimIds?: Record<string, number>;
   deletedLedgerIds?: Record<string, number>;
+  deletedMotivationIds?: Record<string, number>;
   appliedChanges?: number;
 }
 
@@ -219,6 +232,7 @@ export interface SyncDiffReport {
   autoMergedJournalCount: number;
   autoMergedAimCount: number;
   autoMergedLedgerCount?: number;
+  autoMergedMotivationCount?: number;
 }
 
 export interface PendingSyncSessionDto {
@@ -982,6 +996,56 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
     }
   }
 
+  const motivationsRaw: SyncMotivationDto[] = [];
+  if (Array.isArray(obj.motivations)) {
+    for (const rawMot of obj.motivations) {
+      if (!rawMot || typeof rawMot !== 'object') continue;
+      const m = rawMot as Record<string, unknown>;
+      const id = typeof m.id === 'string' ? m.id.trim().slice(0, 128) : '';
+      const title = typeof m.title === 'string' ? m.title.trim().slice(0, 100) : '';
+      if (!id || !title) continue;
+      const body = typeof m.body === 'string' ? m.body.trim().slice(0, 1000) : '';
+      const rawDataUrl = typeof m.imageDataUrl === 'string' ? m.imageDataUrl.trim() : '';
+      const imageDataUrl =
+        rawDataUrl &&
+        rawDataUrl.length <= 260_000 &&
+        /^data:image\/(jpeg|jpg|webp|png);base64,[A-Za-z0-9+/=]+$/.test(rawDataUrl)
+          ? rawDataUrl
+          : null;
+      const rawImageUrl = typeof m.imageUrl === 'string' ? m.imageUrl.trim() : '';
+      const imageUrl =
+        rawImageUrl &&
+        rawImageUrl.length <= 1000 &&
+        /^https?:\/\/.+$/i.test(rawImageUrl)
+          ? rawImageUrl
+          : null;
+      const slotOrder =
+        typeof m.slotOrder === 'number' && Number.isFinite(m.slotOrder)
+          ? Math.max(0, Math.min(2, Math.round(m.slotOrder)))
+          : motivationsRaw.length % 3;
+      const createdAtMillis =
+        typeof m.createdAtMillis === 'number' && m.createdAtMillis > 0
+          ? Math.round(m.createdAtMillis)
+          : now;
+      const updatedAtMillis =
+        typeof m.updatedAtMillis === 'number' && m.updatedAtMillis > 0
+          ? Math.round(m.updatedAtMillis)
+          : createdAtMillis;
+
+      motivationsRaw.push({
+        id,
+        title,
+        body,
+        imageDataUrl,
+        imageUrl,
+        slotOrder,
+        createdAtMillis,
+        updatedAtMillis,
+      });
+    }
+  }
+  const motivations = capMergedMotivations(motivationsRaw);
+
   return {
     protocolVersion: version,
     clientDevice:
@@ -995,13 +1059,38 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
     journalEntries,
     aims,
     ledgerEntries,
+    motivations,
     deletedTaskIds: normalizeTombstones(obj.deletedTaskIds),
     deletedBlockIds: normalizeTombstones(obj.deletedBlockIds),
     deletedJournalIds: normalizeTombstones(obj.deletedJournalIds),
     deletedAimIds: normalizeTombstones(obj.deletedAimIds),
     deletedLedgerIds: normalizeTombstones(obj.deletedLedgerIds),
+    deletedMotivationIds: normalizeTombstones(obj.deletedMotivationIds),
     appliedChanges: typeof obj.appliedChanges === 'number' ? Math.round(obj.appliedChanges) : 0,
   };
+}
+
+export function capMergedMotivations(items: SyncMotivationDto[]): SyncMotivationDto[] {
+  const deduped = new Map<string, SyncMotivationDto>();
+  for (const item of items) {
+    if (!item.id || !item.title) continue;
+    const prev = deduped.get(item.id);
+    if (!prev || item.updatedAtMillis >= prev.updatedAtMillis) {
+      deduped.set(item.id, item);
+    }
+  }
+  const winners = [...deduped.values()]
+    .sort((a, b) => {
+      if (b.updatedAtMillis !== a.updatedAtMillis) {
+        return b.updatedAtMillis - a.updatedAtMillis;
+      }
+      return a.slotOrder - b.slotOrder;
+    })
+    .slice(0, 3);
+  return winners.sort((a, b) => {
+    if (a.slotOrder !== b.slotOrder) return a.slotOrder - b.slotOrder;
+    return a.createdAtMillis - b.createdAtMillis;
+  });
 }
 
 export interface DomainMergeResult<T> {
@@ -1084,6 +1173,7 @@ export interface MergedSyncResult {
   journalPlan: DomainMergeResult<SyncJournalEntryDto>;
   aimPlan: DomainMergeResult<SyncAimDto>;
   ledgerPlan: DomainMergeResult<SyncLedgerEntryDto>;
+  motivationPlan: DomainMergeResult<SyncMotivationDto>;
   localMutationCount: number;
 }
 
@@ -1122,6 +1212,17 @@ export function mergeSyncPayloads(
     localPayload.deletedLedgerIds ?? {},
     remotePayload.deletedLedgerIds ?? {},
   );
+  const motivationPlanRaw = mergeSyncDomain(
+    localPayload.motivations ?? [],
+    remotePayload.motivations ?? [],
+    localPayload.deletedMotivationIds ?? {},
+    remotePayload.deletedMotivationIds ?? {},
+  );
+  const cappedMotivations = capMergedMotivations(motivationPlanRaw.mergedItems);
+  const motivationPlan: DomainMergeResult<SyncMotivationDto> = {
+    ...motivationPlanRaw,
+    mergedItems: cappedMotivations,
+  };
 
   const localTaskMetaById = new Map<
     string,
@@ -1189,7 +1290,9 @@ export function mergeSyncPayloads(
     aimPlan.upsertsFromRemote.length +
     aimPlan.deletesLocally.length +
     ledgerPlan.upsertsFromRemote.length +
-    ledgerPlan.deletesLocally.length;
+    ledgerPlan.deletesLocally.length +
+    motivationPlan.upsertsFromRemote.length +
+    motivationPlan.deletesLocally.length;
 
   return {
     mergedPayload: {
@@ -1201,11 +1304,13 @@ export function mergeSyncPayloads(
       journalEntries: journalPlan.mergedItems,
       aims: aimPlan.mergedItems,
       ledgerEntries: ledgerPlan.mergedItems,
+      motivations: motivationPlan.mergedItems,
       deletedTaskIds: taskPlan.mergedTombstones,
       deletedBlockIds: blockPlan.mergedTombstones,
       deletedJournalIds: journalPlan.mergedTombstones,
       deletedAimIds: aimPlan.mergedTombstones,
       deletedLedgerIds: ledgerPlan.mergedTombstones,
+      deletedMotivationIds: motivationPlan.mergedTombstones,
       appliedChanges: localMutationCount,
     },
     taskPlan: { ...taskPlan, mergedItems: preservedTasks },
@@ -1213,6 +1318,7 @@ export function mergeSyncPayloads(
     journalPlan,
     aimPlan,
     ledgerPlan,
+    motivationPlan,
     localMutationCount,
   };
 }
@@ -1227,11 +1333,13 @@ export function createEmptySyncPayload(clientDevice = 'CadenceWebHost'): SyncPay
     journalEntries: [],
     aims: [],
     ledgerEntries: [],
+    motivations: [],
     deletedTaskIds: {},
     deletedBlockIds: {},
     deletedJournalIds: {},
     deletedAimIds: {},
     deletedLedgerIds: {},
+    deletedMotivationIds: {},
     appliedChanges: 0,
   };
 }
@@ -1333,13 +1441,14 @@ export interface ComputedSyncDiffResult {
   journalPlan: DomainMergeResult<SyncJournalEntryDto>;
   aimPlan: DomainMergeResult<SyncAimDto>;
   ledgerPlan: DomainMergeResult<SyncLedgerEntryDto>;
+  motivationPlan: DomainMergeResult<SyncMotivationDto>;
 }
 
 export function buildSyncDiffReport(
   desktopPayload: SyncPayloadDto,
   mobilePayload: SyncPayloadDto,
 ): ComputedSyncDiffResult {
-  // Journal Entries, Long-Term Aims, and Ledger Entries auto-merge cleanly without blocking task/block review
+  // Journal Entries, Long-Term Aims, Ledger Entries, and Motivations auto-merge cleanly without blocking task/block review
   const journalPlan = mergeSyncDomain(
     desktopPayload.journalEntries,
     mobilePayload.journalEntries,
@@ -1358,6 +1467,16 @@ export function buildSyncDiffReport(
     desktopPayload.deletedLedgerIds ?? {},
     mobilePayload.deletedLedgerIds ?? {},
   );
+  const motivationPlanRaw = mergeSyncDomain(
+    desktopPayload.motivations ?? [],
+    mobilePayload.motivations ?? [],
+    desktopPayload.deletedMotivationIds ?? {},
+    mobilePayload.deletedMotivationIds ?? {},
+  );
+  const motivationPlan: DomainMergeResult<SyncMotivationDto> = {
+    ...motivationPlanRaw,
+    mergedItems: capMergedMotivations(motivationPlanRaw.mergedItems),
+  };
 
   const items: SyncDiffItem[] = [];
 
@@ -1562,6 +1681,8 @@ export function buildSyncDiffReport(
     aimPlan.upsertsFromRemote.length + aimPlan.deletesLocally.length;
   const autoMergedLedgerCount =
     ledgerPlan.upsertsFromRemote.length + ledgerPlan.deletesLocally.length;
+  const autoMergedMotivationCount =
+    motivationPlan.upsertsFromRemote.length + motivationPlan.deletesLocally.length;
 
   return {
     diffReport: {
@@ -1570,10 +1691,12 @@ export function buildSyncDiffReport(
       autoMergedJournalCount,
       autoMergedAimCount,
       autoMergedLedgerCount,
+      autoMergedMotivationCount,
     },
     journalPlan,
     aimPlan,
     ledgerPlan,
+    motivationPlan,
   };
 }
 
@@ -1590,7 +1713,7 @@ export function commitMasterChoices(
   decisions: Record<string, SyncMasterChoice>,
   clientDevice = 'CadenceDesktopHost',
 ): CommittedMasterResult {
-  const { diffReport, journalPlan, aimPlan, ledgerPlan } = buildSyncDiffReport(
+  const { diffReport, journalPlan, aimPlan, ledgerPlan, motivationPlan } = buildSyncDiffReport(
     desktopPayload,
     mobilePayload,
   );
@@ -1732,17 +1855,20 @@ export function commitMasterChoices(
       journalEntries: journalPlan.mergedItems,
       aims: aimPlan.mergedItems,
       ledgerEntries: ledgerPlan.mergedItems,
+      motivations: motivationPlan.mergedItems,
       deletedTaskIds: resolvedDeletedTaskIds,
       deletedBlockIds: resolvedDeletedBlockIds,
       deletedJournalIds: journalPlan.mergedTombstones,
       deletedAimIds: aimPlan.mergedTombstones,
       deletedLedgerIds: ledgerPlan.mergedTombstones,
+      deletedMotivationIds: motivationPlan.mergedTombstones,
       appliedChanges:
         desktopWins +
         mobileWins +
         diffReport.autoMergedJournalCount +
         diffReport.autoMergedAimCount +
-        (diffReport.autoMergedLedgerCount ?? 0),
+        (diffReport.autoMergedLedgerCount ?? 0) +
+        (diffReport.autoMergedMotivationCount ?? 0),
     },
     desktopWins,
     mobileWins,
