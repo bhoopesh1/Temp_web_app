@@ -39,7 +39,7 @@ import {
 } from '../lib/cadenceLogic';
 import {
   CALENDAR_RANGES,
-  JOURNAL_MOOD_META,
+  resolveJournalMoodMeta,
   type CalendarRange,
   type JournalEntryItem,
   type LedgerEntryItem,
@@ -1398,17 +1398,20 @@ export function CalendarView({
                 {dayJournal.length > 0 ? 'View' : 'Write entry'}
               </button>
             </div>
-            {dayJournal.map((j) => (
-              <div
-                key={j.id}
-                className="p-2.5 rounded-xl bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] text-xs"
-              >
-                <p className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">{j.title}</p>
-                <p className={`mt-0.5 ${JOURNAL_MOOD_META[j.mood].toneClass}`}>
-                  {JOURNAL_MOOD_META[j.mood].label} · Energy {j.energyLevel}/5
-                </p>
-              </div>
-            ))}
+            {dayJournal.map((j) => {
+              const moodMeta = resolveJournalMoodMeta(j.mood, j.customMood);
+              return (
+                <div
+                  key={j.id}
+                  className="p-2.5 rounded-xl bg-[#F6F7FB] dark:bg-[#232732] border border-[#D5DCE6] dark:border-[#343A48] text-xs"
+                >
+                  <p className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">{j.title}</p>
+                  <p className={`mt-0.5 ${moodMeta.toneClass}`}>
+                    {moodMeta.label} · Energy {j.energyLevel}/5
+                  </p>
+                </div>
+              );
+            })}
           </div>
 
           {/* Lending & Rentals */}

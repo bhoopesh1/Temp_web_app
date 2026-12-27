@@ -71,6 +71,11 @@ import {
 } from '../types/cadence';
 import type { TaskPayloadInput } from '../lib/cadenceFirestore';
 import { TaskEditorModal } from './TaskEditorModal';
+import {
+  BulkSelectCheckbox,
+  useBulkSelect,
+  useRegisterBulkVisibleIds,
+} from './BulkSelectContext';
 
 interface TasksViewProps {
   tasks: TaskItem[];
@@ -171,6 +176,13 @@ export function TasksView({
   onOpenTaskJournal,
 }: TasksViewProps) {
   const getDoubleTap = useDoubleTapList();
+  const {
+    session: bulkSession,
+    isScopeActive: isBulkScopeActive,
+    isSelected: isBulkSelected,
+    toggleItem: toggleBulkItem,
+  } = useBulkSelect();
+  const isBulkTasksActive = isBulkScopeActive('tasks');
   const [localScope, setLocalScope] = useState<TaskFilterScope>('TODAY');
   const scope = controlledScope ?? localScope;
   const setScope = (next: TaskFilterScope) => {
@@ -318,6 +330,30 @@ export function TasksView({
   const inspectedTask = useMemo(
     () => tasks.find((t) => t.id === inspectedTaskId) ?? null,
     [tasks, inspectedTaskId],
+  );
+
+  const visibleTaskIds = useMemo(
+    () =>
+      visibleEntries
+        .filter((e): e is { kind: 'task'; key: string; priority: TaskPriority; dueAtMillis: number; task: TaskItem } => e.kind === 'task')
+        .map((e) => e.task.id),
+    [visibleEntries],
+  );
+  useRegisterBulkVisibleIds('tasks', visibleTaskIds, null, null, isBulkTasksActive);
+
+  const activeLegacySubParentId =
+    bulkSession?.scope === 'legacySubtasks' ? bulkSession.containerId : null;
+  const visibleLegacySubIds = useMemo(() => {
+    if (!activeLegacySubParentId) return [];
+    const owner = taskById.get(activeLegacySubParentId);
+    return (owner?.subtasks ?? []).map((s) => s.id);
+  }, [activeLegacySubParentId, taskById]);
+  useRegisterBulkVisibleIds(
+    'legacySubtasks',
+    visibleLegacySubIds,
+    activeLegacySubParentId,
+    null,
+    Boolean(activeLegacySubParentId),
   );
 
   function openCreateModal(initialDueDate = '', initialAim: string | null = null) {
@@ -522,8 +558,8 @@ export function TasksView({
           )}
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
-          {hasActiveFilters && (
+        {hasActiveFilters && (
+          <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
               onClick={clearAllFilters}
@@ -532,11 +568,8 @@ export function TasksView({
               <X className="w-3.5 h-3.5" />
               <span>Clear filters</span>
             </button>
-          )}
-          <span className="hidden md:inline text-[11px] text-[#5E6678] dark:text-[#8E97A6]">
-            Tap to open subtasks · Double-tap to edit
-          </span>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Quick-Add Inline Bar */}
@@ -653,41 +686,72 @@ export function TasksView({
                   const subOverdue = isProjectedSubtaskOverdue(entry, nowMillis);
                   const subDueStr = formatDueAtMillis(entry.dueAtMillis);
                   const isReschedulingSub = rescheduleTaskId === entry.key;
+                  const isSubBulkActive = isBulkScopeActive(
+                    'legacySubtasks',
+                    entry.parentTask.id,
+                  );
+                  const isSubBulkSelected =
+                    isSubBulkActive &&
+                    isBulkSelected('legacySubtasks', entry.subtask.id, entry.parentTask.id);
 
                   return (
                     <div
                       key={entry.key}
-                      {...getDoubleTap(
-                        `tsub_flat_${entry.key}`,
-                        onOpenTaskJournal
-                          ? () => onOpenTaskJournal(entry.parentTask, entry.subtask)
-                          : onOpenSubtaskEditor
-                            ? () => onOpenSubtaskEditor(entry.parentTask, entry.subtask)
-                            : undefined,
-                      )}
-                      title="Double-tap to open Subtask Progress Journal"
-                      className="transition-colors cursor-pointer select-none hover:bg-[#F6F7FB] dark:hover:bg-[#232732]"
+                      onClick={
+                        isSubBulkActive
+                          ? () => toggleBulkItem(entry.subtask.id)
+                          : undefined
+                      }
+                      {...(!isSubBulkActive
+                        ? getDoubleTap(
+                            `tsub_flat_${entry.key}`,
+                            onOpenTaskJournal
+                              ? () => onOpenTaskJournal(entry.parentTask, entry.subtask)
+                              : onOpenSubtaskEditor
+                                ? () => onOpenSubtaskEditor(entry.parentTask, entry.subtask)
+                                : undefined,
+                          )
+                        : {})}
+                      title={
+                        isSubBulkActive
+                          ? 'Click to select or deselect subtask'
+                          : 'Double-tap to open Subtask Progress Journal'
+                      }
+                      className={`transition-colors cursor-pointer select-none ${
+                        isSubBulkSelected
+                          ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A]'
+                          : 'hover:bg-[#F6F7FB] dark:hover:bg-[#232732]'
+                      }`}
                     >
                       <div className="px-5 py-3.5 flex items-start justify-between gap-4">
                         <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                          <button
-                            type="button"
-                            role="checkbox"
-                            aria-checked={entry.completed}
-                            aria-label={`Toggle subtask "${entry.title}"`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void onToggleSubtask(entry.parentTask, entry.subtask.id);
-                            }}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                            className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
-                              entry.completed
-                                ? 'bg-[#149E73] border-[#149E73] text-white'
-                                : `${PRIORITY_BORDER[entry.priority]} bg-white dark:bg-[#1C2029]`
-                            }`}
-                          >
-                            {entry.completed ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : null}
-                          </button>
+                          {isSubBulkActive ? (
+                            <BulkSelectCheckbox
+                              checked={isSubBulkSelected}
+                              onToggle={() => toggleBulkItem(entry.subtask.id)}
+                              label={`subtask "${entry.title}"`}
+                              className="mt-0.5"
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={entry.completed}
+                              aria-label={`Toggle subtask "${entry.title}"`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onToggleSubtask(entry.parentTask, entry.subtask.id);
+                              }}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
+                                entry.completed
+                                  ? 'bg-[#149E73] border-[#149E73] text-white'
+                                  : `${PRIORITY_BORDER[entry.priority]} bg-white dark:bg-[#1C2029]`
+                              }`}
+                            >
+                              {entry.completed ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : null}
+                            </button>
+                          )}
 
                           <div className="min-w-0 flex-1">
                             <p
@@ -948,65 +1012,90 @@ export function TasksView({
                     : null;
                 const inBlocks = scheduledBlockTaskIds.has(task.id);
                 const isInspected = inspectedTaskId === task.id;
+                const isTaskBulkSelected =
+                  isBulkTasksActive && isBulkSelected('tasks', task.id);
 
                 return (
                   <div
                     key={task.id}
-                    onClick={() => handleToggleTaskSubtasks(task)}
-                    {...getDoubleTap(
-                      `ttask_${task.id}`,
-                      onOpenTaskJournal
-                        ? () => onOpenTaskJournal(task, null)
-                        : () => onOpenTaskEditor(task),
-                    )}
-                    title="Double-tap to open Task Progress Journal"
+                    onClick={() => {
+                      if (isBulkTasksActive) {
+                        toggleBulkItem(task.id);
+                        return;
+                      }
+                      handleToggleTaskSubtasks(task);
+                    }}
+                    {...(!isBulkTasksActive
+                      ? getDoubleTap(
+                          `ttask_${task.id}`,
+                          onOpenTaskJournal
+                            ? () => onOpenTaskJournal(task, null)
+                            : () => onOpenTaskEditor(task),
+                        )
+                      : {})}
+                    title={
+                      isBulkTasksActive
+                        ? 'Click to select or deselect task'
+                        : 'Double-tap to open Task Progress Journal'
+                    }
                     className={`group/row transition-colors duration-150 cursor-pointer select-none ${
-                      isInspected
-                        ? 'bg-[#F0F3FA] dark:bg-[#20242F]'
-                        : 'hover:bg-[#F7F8FC] dark:hover:bg-[#20242F]/70'
+                      isTaskBulkSelected
+                        ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A]'
+                        : isInspected
+                          ? 'bg-[#F0F3FA] dark:bg-[#20242F]'
+                          : 'hover:bg-[#F7F8FC] dark:hover:bg-[#20242F]/70'
                     }`}
                   >
                     <div className="px-5 py-3.5 flex items-start justify-between gap-4">
                       <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                        <button
-                          type="button"
-                          role="checkbox"
-                          aria-checked={doneToday}
-                          aria-disabled={lockedBySubtasks}
-                          aria-label={
-                            lockedBySubtasks
-                              ? `Cannot complete "${task.title}" until all subtasks are completed`
-                              : `Toggle "${task.title}"`
-                          }
-                          title={
-                            lockedBySubtasks
-                              ? `Complete all subtasks first (${doneSubtasks}/${totalSubtasks} done)`
-                              : doneToday
-                                ? 'Mark incomplete'
-                                : 'Mark completed'
-                          }
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (lockedBySubtasks) {
-                              handleFocusTaskSubtasks(task);
+                        {isBulkTasksActive ? (
+                          <BulkSelectCheckbox
+                            checked={isTaskBulkSelected}
+                            onToggle={() => toggleBulkItem(task.id)}
+                            label={`task "${task.title}"`}
+                            className="mt-0.5"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={doneToday}
+                            aria-disabled={lockedBySubtasks}
+                            aria-label={
+                              lockedBySubtasks
+                                ? `Cannot complete "${task.title}" until all subtasks are completed`
+                                : `Toggle "${task.title}"`
                             }
-                            onToggleTask(task);
-                          }}
-                          onDoubleClick={(e) => e.stopPropagation()}
-                          className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
-                            doneToday
-                              ? 'bg-[#149E73] border-[#149E73] text-white'
-                              : lockedBySubtasks
-                                ? 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-[#5E6678] dark:text-[#A2ABB9]'
-                                : `${PRIORITY_BORDER[effectivePriority]} bg-white dark:bg-[#1C2029]`
-                          }`}
-                        >
-                          {doneToday ? (
-                            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                          ) : lockedBySubtasks ? (
-                            <Lock className="w-3 h-3" />
-                          ) : null}
-                        </button>
+                            title={
+                              lockedBySubtasks
+                                ? `Complete all subtasks first (${doneSubtasks}/${totalSubtasks} done)`
+                                : doneToday
+                                  ? 'Mark incomplete'
+                                  : 'Mark completed'
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (lockedBySubtasks) {
+                                handleFocusTaskSubtasks(task);
+                              }
+                              onToggleTask(task);
+                            }}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
+                              doneToday
+                                ? 'bg-[#149E73] border-[#149E73] text-white'
+                                : lockedBySubtasks
+                                  ? 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-[#5E6678] dark:text-[#A2ABB9]'
+                                  : `${PRIORITY_BORDER[effectivePriority]} bg-white dark:bg-[#1C2029]`
+                            }`}
+                          >
+                            {doneToday ? (
+                              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                            ) : lockedBySubtasks ? (
+                              <Lock className="w-3 h-3" />
+                            ) : null}
+                          </button>
+                        )}
 
                         <div className="min-w-0 flex-1">
                           <p
@@ -1367,29 +1456,61 @@ export function TasksView({
                                 sub.dueAtMillis != null &&
                                 sub.dueAtMillis < nowMillis;
                               const children = sub.children ?? [];
+                              const isSubBulkActive = isBulkScopeActive(
+                                'legacySubtasks',
+                                task.id,
+                              );
+                              const isSubBulkSelected =
+                                isSubBulkActive &&
+                                isBulkSelected('legacySubtasks', sub.id, task.id);
                               return (
                                 <li
                                   key={sub.id}
-                                  {...getDoubleTap(
-                                    `tsub_${task.id}_${sub.id}`,
-                                    onOpenTaskJournal
-                                      ? () => onOpenTaskJournal(task, sub)
-                                      : onOpenSubtaskEditor
-                                        ? () => onOpenSubtaskEditor(task, sub)
-                                        : undefined,
-                                  )}
-                                  title="Double-tap to open Subtask Progress Journal"
-                                  className="group/sub text-xs py-2.5 px-3 first:rounded-t-xl last:rounded-b-xl hover:bg-[#EEF1F7]/80 dark:hover:bg-[#1F2430] transition-colors space-y-1.5 cursor-pointer"
+                                  onClick={
+                                    isSubBulkActive
+                                      ? () => toggleBulkItem(sub.id)
+                                      : undefined
+                                  }
+                                  {...(!isSubBulkActive
+                                    ? getDoubleTap(
+                                        `tsub_${task.id}_${sub.id}`,
+                                        onOpenTaskJournal
+                                          ? () => onOpenTaskJournal(task, sub)
+                                          : onOpenSubtaskEditor
+                                            ? () => onOpenSubtaskEditor(task, sub)
+                                            : undefined,
+                                      )
+                                    : {})}
+                                  title={
+                                    isSubBulkActive
+                                      ? 'Click to select or deselect subtask'
+                                      : 'Double-tap to open Subtask Progress Journal'
+                                  }
+                                  className={`group/sub text-xs py-2.5 px-3 first:rounded-t-xl last:rounded-b-xl transition-colors space-y-1.5 cursor-pointer ${
+                                    isSubBulkSelected
+                                      ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A]'
+                                      : 'hover:bg-[#EEF1F7]/80 dark:hover:bg-[#1F2430]'
+                                  }`}
                                 >
                                   <div className="flex items-start justify-between gap-2">
                                     <div className="flex items-start gap-2 min-w-0 flex-1">
-                                      <input
-                                        type="checkbox"
-                                        checked={subDone}
-                                        onDoubleClick={(e) => e.stopPropagation()}
-                                        onChange={() => void onToggleSubtask(task, sub.id)}
-                                        className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
-                                      />
+                                      {isSubBulkActive ? (
+                                        <BulkSelectCheckbox
+                                          size="sm"
+                                          checked={isSubBulkSelected}
+                                          onToggle={() => toggleBulkItem(sub.id)}
+                                          label={`subtask "${sub.title}"`}
+                                          className="mt-0.5"
+                                        />
+                                      ) : (
+                                        <input
+                                          type="checkbox"
+                                          checked={subDone}
+                                          onDoubleClick={(e) => e.stopPropagation()}
+                                          onChange={() => void onToggleSubtask(task, sub.id)}
+                                          className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                                        />
+                                      )}
                                       <div className="min-w-0 flex-1">
                                         <span
                                           className={`block truncate ${
@@ -1660,28 +1781,58 @@ export function TasksView({
                     const subDue = formatDueAtMillis(sub.dueAtMillis);
                     const subOver =
                       !subDone && sub.dueAtMillis != null && sub.dueAtMillis < nowMillis;
+                    const isInspectorSubBulkActive = isBulkScopeActive(
+                      'legacySubtasks',
+                      inspectedTask.id,
+                    );
+                    const isInspectorSubBulkSelected =
+                      isInspectorSubBulkActive &&
+                      isBulkSelected('legacySubtasks', sub.id, inspectedTask.id);
                     return (
                       <li
                         key={sub.id}
-                        {...getDoubleTap(
-                          `tisub_${inspectedTask.id}_${sub.id}`,
-                          onOpenTaskJournal
-                            ? () => onOpenTaskJournal(inspectedTask, sub)
-                            : onOpenSubtaskEditor
-                              ? () => onOpenSubtaskEditor(inspectedTask, sub)
-                              : undefined,
-                        )}
-                        title="Double-tap to open Subtask Progress Journal"
-                        className="group/isub flex items-start justify-between gap-2 text-xs px-3 py-2 first:rounded-t-xl last:rounded-b-xl hover:bg-[#EEF1F7] dark:hover:bg-[#1F2430] transition-colors cursor-pointer"
+                        onClick={
+                          isInspectorSubBulkActive ? () => toggleBulkItem(sub.id) : undefined
+                        }
+                        {...(!isInspectorSubBulkActive
+                          ? getDoubleTap(
+                              `tisub_${inspectedTask.id}_${sub.id}`,
+                              onOpenTaskJournal
+                                ? () => onOpenTaskJournal(inspectedTask, sub)
+                                : onOpenSubtaskEditor
+                                  ? () => onOpenSubtaskEditor(inspectedTask, sub)
+                                  : undefined,
+                            )
+                          : {})}
+                        title={
+                          isInspectorSubBulkActive
+                            ? 'Click to select or deselect subtask'
+                            : 'Double-tap to open Subtask Progress Journal'
+                        }
+                        className={`group/isub flex items-start justify-between gap-2 text-xs px-3 py-2 first:rounded-t-xl last:rounded-b-xl transition-colors cursor-pointer ${
+                          isInspectorSubBulkSelected
+                            ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A]'
+                            : 'hover:bg-[#EEF1F7] dark:hover:bg-[#1F2430]'
+                        }`}
                       >
                         <div className="flex items-start gap-2 min-w-0 flex-1">
-                          <input
-                            type="checkbox"
-                            checked={subDone}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                            onChange={() => void onToggleSubtask(inspectedTask, sub.id)}
-                            className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
-                          />
+                          {isInspectorSubBulkActive ? (
+                            <BulkSelectCheckbox
+                              size="sm"
+                              checked={isInspectorSubBulkSelected}
+                              onToggle={() => toggleBulkItem(sub.id)}
+                              label={`subtask "${sub.title}"`}
+                              className="mt-0.5"
+                            />
+                          ) : (
+                            <input
+                              type="checkbox"
+                              checked={subDone}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              onChange={() => void onToggleSubtask(inspectedTask, sub.id)}
+                              className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                            />
+                          )}
                           <div className="min-w-0 flex-1">
                             <span
                               className={`block break-words ${

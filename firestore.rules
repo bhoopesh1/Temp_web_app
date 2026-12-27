@@ -421,6 +421,7 @@ service cloud.firestore {
                'title',
                'content',
                'mood',
+               'customMood',
                'energyLevel',
                'gratitude',
                'promptQuestion',
@@ -446,7 +447,8 @@ service cloud.firestore {
              data.content is string &&
              data.content.size() <= 5000 &&
              data.mood is string &&
-             data.mood in ['RADIANT', 'GOOD', 'CALM', 'REFLECTIVE', 'TIRED', 'STRESSED'] &&
+             data.mood in ['RADIANT', 'GOOD', 'CALM', 'REFLECTIVE', 'TIRED', 'STRESSED', 'OTHER'] &&
+             (!('customMood' in data) || data.customMood == null || (data.customMood is string && data.customMood.size() <= 32)) &&
              data.energyLevel is int &&
              data.energyLevel >= 1 &&
              data.energyLevel <= 5 &&
@@ -493,6 +495,7 @@ service cloud.firestore {
                            'title',
                            'content',
                            'mood',
+                           'customMood',
                            'energyLevel',
                            'gratitude',
                            'promptQuestion',

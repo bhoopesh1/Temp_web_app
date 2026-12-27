@@ -31,8 +31,7 @@ import {
 import type { JournalEntryInput } from '../lib/cadenceFirestore';
 import {
   CADENCE_LIMITS,
-  GUIDED_PROMPTS,
-  JOURNAL_MOOD_META,
+  resolveJournalMoodMeta,
   type AimItem,
   type JournalEntryItem,
   type JournalMood,
@@ -41,6 +40,7 @@ import {
   type TaskPriority,
 } from '../types/cadence';
 import { DiscardConfirmDialog } from './ModalDismissGuard';
+import { MoodSelector } from './MoodSelector';
 
 interface DayJournalViewProps {
   dayKey: string;
@@ -67,16 +67,8 @@ interface DayJournalViewProps {
   onOpenMilestone: (aim: AimItem, milestone: SubtaskItem) => void;
   onOpenTaskJournal: (task: TaskItem, subtask?: SubtaskItem | null) => void;
   onOpenTaskEditor?: (task: TaskItem) => void;
+  customMoods?: string[];
 }
-
-const ALL_MOODS: JournalMood[] = [
-  'RADIANT',
-  'GOOD',
-  'CALM',
-  'REFLECTIVE',
-  'TIRED',
-  'STRESSED',
-];
 
 const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
   HIGH: 'text-[#E13B44] dark:text-[#FF6B72]',
@@ -127,6 +119,7 @@ export function DayJournalView({
   onOpenMilestone,
   onOpenTaskJournal,
   onOpenTaskEditor,
+  customMoods = [],
 }: DayJournalViewProps) {
   const todayKey = getTodayDayKey();
   const isToday = dayKey === todayKey;
@@ -141,11 +134,9 @@ export function DayJournalView({
   const [composerTitle, setComposerTitle] = useState('');
   const [composerContent, setComposerContent] = useState('');
   const [composerMood, setComposerMood] = useState<JournalMood>('CALM');
+  const [composerCustomMood, setComposerCustomMood] = useState('');
   const [composerEnergy, setComposerEnergy] = useState(4);
   const [composerGratitude, setComposerGratitude] = useState('');
-  const [composerPromptOpen, setComposerPromptOpen] = useState(false);
-  const [composerPromptQ, setComposerPromptQ] = useState<string>(GUIDED_PROMPTS[0]);
-  const [composerPromptA, setComposerPromptA] = useState('');
   const [isSavingNew, setIsSavingNew] = useState(false);
 
   // Inline edit state for an existing main reflection
@@ -153,10 +144,9 @@ export function DayJournalView({
   const [editTitle, setEditTitle] = useState('');
   const [editContent, setEditContent] = useState('');
   const [editMood, setEditMood] = useState<JournalMood>('CALM');
+  const [editCustomMood, setEditCustomMood] = useState('');
   const [editEnergy, setEditEnergy] = useState(4);
   const [editGratitude, setEditGratitude] = useState('');
-  const [editPromptQ, setEditPromptQ] = useState<string>(GUIDED_PROMPTS[0]);
-  const [editPromptA, setEditPromptA] = useState('');
   const [editSnapshot, setEditSnapshot] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
@@ -173,11 +163,9 @@ export function DayJournalView({
     setComposerTitle('');
     setComposerContent('');
     setComposerMood('CALM');
+    setComposerCustomMood('');
     setComposerEnergy(4);
     setComposerGratitude('');
-    setComposerPromptOpen(false);
-    setComposerPromptQ(GUIDED_PROMPTS[0]);
-    setComposerPromptA('');
     setEditingEntryId(null);
     setEditSnapshot('');
     setDailyNoteDrafts({});
@@ -194,7 +182,7 @@ export function DayJournalView({
     Boolean(composerTitle.trim()) ||
     Boolean(composerContent.trim()) ||
     Boolean(composerGratitude.trim()) ||
-    Boolean(composerPromptA.trim());
+    (composerMood === 'OTHER' && Boolean(composerCustomMood.trim()));
 
   const currentEditSnapshot = useMemo(
     () =>
@@ -202,12 +190,11 @@ export function DayJournalView({
         title: editTitle,
         content: editContent,
         mood: editMood,
+        customMood: editMood === 'OTHER' ? editCustomMood : '',
         energy: editEnergy,
         gratitude: editGratitude,
-        promptQ: editPromptQ,
-        promptA: editPromptA,
       }),
-    [editTitle, editContent, editMood, editEnergy, editGratitude, editPromptQ, editPromptA],
+    [editTitle, editContent, editMood, editCustomMood, editEnergy, editGratitude],
   );
 
   const isEditDirty = editingEntryId !== null && currentEditSnapshot !== editSnapshot;
@@ -235,19 +222,17 @@ export function DayJournalView({
       title: entry.title,
       content: entry.content,
       mood: entry.mood,
+      customMood: entry.mood === 'OTHER' ? (entry.customMood ?? '') : '',
       energy: entry.energyLevel,
       gratitude: entry.gratitude,
-      promptQ: entry.promptQuestion || GUIDED_PROMPTS[0],
-      promptA: entry.promptAnswer || '',
     });
     setEditingEntryId(entry.id);
     setEditTitle(entry.title);
     setEditContent(entry.content);
     setEditMood(entry.mood);
+    setEditCustomMood(entry.mood === 'OTHER' ? (entry.customMood ?? '') : '');
     setEditEnergy(entry.energyLevel);
     setEditGratitude(entry.gratitude);
-    setEditPromptQ(entry.promptQuestion || GUIDED_PROMPTS[0]);
-    setEditPromptA(entry.promptAnswer || '');
     setEditSnapshot(snap);
   }
 
@@ -256,6 +241,7 @@ export function DayJournalView({
     const title = capitalizeLeadingLetter(composerTitle.trim());
     const content = capitalizeLeadingLetter(composerContent.trim());
     if ((!title && !content) || isSavingNew) return;
+    if (composerMood === 'OTHER' && !composerCustomMood.trim()) return;
     setIsSavingNew(true);
     try {
       await onCreateEntry({
@@ -263,18 +249,18 @@ export function DayJournalView({
         title: title || `Reflection · ${dayKey}`,
         content,
         mood: composerMood,
+        customMood: composerMood === 'OTHER' ? composerCustomMood.trim() : null,
         energyLevel: composerEnergy,
         gratitude: capitalizeLeadingLetter(composerGratitude.trim()),
-        promptQuestion: composerPromptA.trim() ? composerPromptQ : '',
-        promptAnswer: capitalizeLeadingLetter(composerPromptA.trim()),
+        promptQuestion: '',
+        promptAnswer: '',
         tags: [],
         pinned: false,
       });
       setComposerTitle('');
       setComposerContent('');
       setComposerGratitude('');
-      setComposerPromptA('');
-      setComposerPromptOpen(false);
+      if (composerMood === 'OTHER') setComposerCustomMood('');
       setComposerForcedOpen(false);
     } finally {
       setIsSavingNew(false);
@@ -285,6 +271,7 @@ export function DayJournalView({
     e.preventDefault();
     const title = capitalizeLeadingLetter(editTitle.trim());
     if (!title || isSavingEdit) return;
+    if (editMood === 'OTHER' && !editCustomMood.trim()) return;
     setIsSavingEdit(true);
     try {
       await onUpdateEntry(original.id, {
@@ -292,10 +279,11 @@ export function DayJournalView({
         title,
         content: capitalizeLeadingLetter(editContent.trim()),
         mood: editMood,
+        customMood: editMood === 'OTHER' ? editCustomMood.trim() : null,
         energyLevel: editEnergy,
         gratitude: capitalizeLeadingLetter(editGratitude.trim()),
-        promptQuestion: editPromptA.trim() ? editPromptQ : '',
-        promptAnswer: capitalizeLeadingLetter(editPromptA.trim()),
+        promptQuestion: '',
+        promptAnswer: '',
         tags: original.tags ?? [],
         pinned: Boolean(original.pinned),
         aimId: original.aimId ?? null,
@@ -471,21 +459,18 @@ export function DayJournalView({
                           className="w-full px-3 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
                         />
 
-                        <div className="flex flex-wrap items-center gap-2">
-                          {ALL_MOODS.map((m) => (
-                            <button
-                              key={m}
-                              type="button"
-                              onClick={() => setEditMood(m)}
-                              className={`px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
-                                editMood === m
-                                  ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E3272] text-[#153494] dark:text-[#DCE6FF]'
-                                  : 'border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#5E6678] dark:text-[#A2ABB9]'
-                              }`}
-                            >
-                              {JOURNAL_MOOD_META[m].label}
-                            </button>
-                          ))}
+                        <div className="flex flex-wrap items-start gap-2">
+                          <MoodSelector
+                            variant="select"
+                            mood={editMood}
+                            customMood={editCustomMood}
+                            customMoods={customMoods}
+                            selectClassName="px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                            onChange={(nextMood, nextCustom) => {
+                              setEditMood(nextMood);
+                              setEditCustomMood(nextCustom);
+                            }}
+                          />
                           <span className="text-xs text-[#5E6678] dark:text-[#A2ABB9] ml-auto font-mono tabular-nums inline-flex items-center gap-1.5">
                             <span>Energy</span>
                             <select
@@ -555,9 +540,14 @@ export function DayJournalView({
                             {entry.title}
                           </h3>
                           <p className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                            <span className={`font-sans font-semibold ${JOURNAL_MOOD_META[entry.mood].toneClass}`}>
-                              {JOURNAL_MOOD_META[entry.mood].label}
-                            </span>
+                            {(() => {
+                              const moodMeta = resolveJournalMoodMeta(entry.mood, entry.customMood);
+                              return (
+                                <span className={`font-sans font-semibold ${moodMeta.toneClass}`}>
+                                  {moodMeta.label}
+                                </span>
+                              );
+                            })()}
                             <span aria-hidden="true">·</span>
                             <span>Energy {entry.energyLevel}/5</span>
                             {timeStr && (
@@ -618,17 +608,6 @@ export function DayJournalView({
                         </p>
                       )}
 
-                      {entry.promptAnswer && (
-                        <div className="pt-2 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-1 text-xs">
-                          <p className="text-[#5E6678] dark:text-[#A2ABB9] font-medium">
-                            {entry.promptQuestion || 'Prompt'}
-                          </p>
-                          <p className="text-[#1A1D24] dark:text-[#E5E9F2] whitespace-pre-wrap break-words">
-                            {entry.promptAnswer}
-                          </p>
-                        </div>
-                      )}
-
                       {entry.gratitude && (
                         <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] pt-1">
                           <span className="font-medium text-[#149E73] dark:text-[#34D399]">
@@ -677,21 +656,18 @@ export function DayJournalView({
                   className="w-full px-3 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-sm text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
                 />
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {ALL_MOODS.map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setComposerMood(m)}
-                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                        composerMood === m
-                          ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E3272] text-[#153494] dark:text-[#DCE6FF]'
-                          : 'border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8]'
-                      }`}
-                    >
-                      {JOURNAL_MOOD_META[m].label}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-start gap-2">
+                  <MoodSelector
+                    variant="select"
+                    mood={composerMood}
+                    customMood={composerCustomMood}
+                    customMoods={customMoods}
+                    selectClassName="px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                    onChange={(nextMood, nextCustom) => {
+                      setComposerMood(nextMood);
+                      setComposerCustomMood(nextCustom);
+                    }}
+                  />
 
                   <label className="ml-auto inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
                     <span>Energy</span>
@@ -727,60 +703,14 @@ export function DayJournalView({
                   className="w-full px-3 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
                 />
 
-                {composerPromptOpen ? (
-                  <div className="space-y-2 pt-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <select
-                        value={composerPromptQ}
-                        onChange={(e) => setComposerPromptQ(e.target.value)}
-                        aria-label="Guided prompt"
-                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs text-[#1A1D24] dark:text-[#F2F4F8]"
-                      >
-                        {GUIDED_PROMPTS.map((q) => (
-                          <option key={q} value={q}>
-                            {q}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setComposerPromptOpen(false);
-                          setComposerPromptA('');
-                        }}
-                        className="p-1 text-[#5E6678] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] cursor-pointer"
-                        aria-label="Remove guided prompt"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <textarea
-                      rows={2}
-                      value={composerPromptA}
-                      maxLength={CADENCE_LIMITS.PROMPT_A_MAX}
-                      onChange={(e) => setComposerPromptA(capitalizeLeadingLetter(e.target.value))}
-                      placeholder="Your answer..."
-                      className="w-full px-3 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-xs text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none resize-y"
-                    />
-                  </div>
-                ) : null}
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  {!composerPromptOpen ? (
-                    <button
-                      type="button"
-                      onClick={() => setComposerPromptOpen(true)}
-                      className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#4772FA] dark:hover:text-[#6C92FF] cursor-pointer"
-                    >
-                      + Add guided prompt
-                    </button>
-                  ) : (
-                    <span />
-                  )}
-
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                   <button
                     type="submit"
-                    disabled={(!composerTitle.trim() && !composerContent.trim()) || isSavingNew}
+                    disabled={
+                      (!composerTitle.trim() && !composerContent.trim()) ||
+                      isSavingNew ||
+                      (composerMood === 'OTHER' && !composerCustomMood.trim())
+                    }
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4772FA] hover:bg-[#3A61DC] dark:bg-[#6C92FF] dark:text-[#0B2066] disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -1135,9 +1065,14 @@ export function DayJournalView({
                     )}
 
                     <p className="text-[11px] font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
-                      <span className={`font-sans font-medium ${JOURNAL_MOOD_META[entry.mood].toneClass}`}>
-                        {JOURNAL_MOOD_META[entry.mood].label}
-                      </span>{' '}
+                      {(() => {
+                        const moodMeta = resolveJournalMoodMeta(entry.mood, entry.customMood);
+                        return (
+                          <span className={`font-sans font-medium ${moodMeta.toneClass}`}>
+                            {moodMeta.label}
+                          </span>
+                        );
+                      })()}{' '}
                       · Energy {entry.energyLevel}/5
                     </p>
                   </li>
@@ -1236,9 +1171,14 @@ export function DayJournalView({
                     )}
 
                     <p className="text-[11px] font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
-                      <span className={`font-sans font-medium ${JOURNAL_MOOD_META[entry.mood].toneClass}`}>
-                        {JOURNAL_MOOD_META[entry.mood].label}
-                      </span>{' '}
+                      {(() => {
+                        const moodMeta = resolveJournalMoodMeta(entry.mood, entry.customMood);
+                        return (
+                          <span className={`font-sans font-medium ${moodMeta.toneClass}`}>
+                            {moodMeta.label}
+                          </span>
+                        );
+                      })()}{' '}
                       · Energy {entry.energyLevel}/5
                     </p>
                   </li>
@@ -1337,9 +1277,14 @@ export function DayJournalView({
                     )}
 
                     <p className="text-[11px] font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
-                      <span className={`font-sans font-medium ${JOURNAL_MOOD_META[entry.mood].toneClass}`}>
-                        {JOURNAL_MOOD_META[entry.mood].label}
-                      </span>{' '}
+                      {(() => {
+                        const moodMeta = resolveJournalMoodMeta(entry.mood, entry.customMood);
+                        return (
+                          <span className={`font-sans font-medium ${moodMeta.toneClass}`}>
+                            {moodMeta.label}
+                          </span>
+                        );
+                      })()}{' '}
                       · Energy {entry.energyLevel}/5
                     </p>
                   </li>

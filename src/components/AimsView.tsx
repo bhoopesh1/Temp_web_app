@@ -47,6 +47,11 @@ import {
   type TimeBlockItem,
 } from '../types/cadence';
 import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
+import {
+  BulkSelectCheckbox,
+  useBulkSelect,
+  useRegisterBulkVisibleIds,
+} from './BulkSelectContext';
 
 interface AimsViewProps {
   aims: AimItem[];
@@ -126,8 +131,13 @@ export function AimsView({
   onOpenAim,
   onOpenMilestone,
   aimLastVisitedMap,
-  onRecordAimVisit,
+  onRecordAimVisit: _onRecordAimVisit,
 }: AimsViewProps) {
+  const {
+    isScopeActive: isBulkScopeActive,
+    isSelected: isBulkSelected,
+    toggleItem: toggleBulkItem,
+  } = useBulkSelect();
   const [statusFilter, setStatusFilter] = useState<AimStatus | 'ALL'>('ACTIVE');
   const [viewMode, setViewMode] = useState<'category' | 'list'>('category');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
@@ -337,6 +347,32 @@ export function AimsView({
     [tasks, inspectedAim],
   );
 
+  const isBulkAimsActive = isBulkScopeActive('aims');
+  const isBulkMilestonesActive = inspectedAim
+    ? isBulkScopeActive('milestones', inspectedAim.id)
+    : false;
+  const isBulkTasksActive = isBulkScopeActive('tasks');
+
+  const visibleAimIds = useMemo(() => filteredAims.map((a) => a.id), [filteredAims]);
+  const visibleMilestoneIds = useMemo(
+    () => (inspectedAim?.milestones ?? []).map((ms) => ms.id),
+    [inspectedAim],
+  );
+  const visibleInspectorTaskIds = useMemo(
+    () => inspectedLinkedTasks.map((t) => t.id),
+    [inspectedLinkedTasks],
+  );
+
+  useRegisterBulkVisibleIds('aims', visibleAimIds, null, null, isBulkAimsActive);
+  useRegisterBulkVisibleIds(
+    'milestones',
+    visibleMilestoneIds,
+    inspectedAim?.id ?? null,
+    null,
+    isBulkMilestonesActive,
+  );
+  useRegisterBulkVisibleIds('tasks', visibleInspectorTaskIds, null, null, isBulkTasksActive);
+
   function openCreateModal(defaultCategory?: string) {
     const category = defaultCategory || selectedCategory || 'Career';
     const horizon: AimHorizon = selectedHorizon !== 'ALL' ? selectedHorizon : '3M';
@@ -370,7 +406,6 @@ export function AimsView({
   }
 
   function openEditModal(aim: AimItem) {
-    onRecordAimVisit?.(aim.id);
     const horizonYears = normalizeAimHorizonYears('YEARS', aim.horizonYears) ?? 5;
     const targetDate = aim.targetDateKey ?? '';
     const milestones = [...(aim.milestones ?? [])];
@@ -484,50 +519,75 @@ export function AimsView({
       overallPercent: 0,
     };
     const isInspected = inspectedAimId === aim.id;
+    const isAimBulkSelected = isBulkAimsActive && isBulkSelected('aims', aim.id);
     const targetStr = formatTargetDate(aim.targetDateKey);
 
     return (
       <div
         key={aim.id}
         onClick={() => {
+          if (isBulkAimsActive) {
+            toggleBulkItem(aim.id);
+            return;
+          }
           setInspectedAimId(aim.id);
-          onRecordAimVisit?.(aim.id);
         }}
-        onDoubleClick={() => (onOpenAim ? onOpenAim(aim) : openEditModal(aim))}
-        title={onOpenAim ? 'Click to inspect · Double-click to open full Aim page' : undefined}
+        onDoubleClick={() => {
+          if (isBulkAimsActive) return;
+          if (onOpenAim) onOpenAim(aim);
+          else openEditModal(aim);
+        }}
+        title={
+          isBulkAimsActive
+            ? 'Click to select or deselect aim'
+            : onOpenAim
+              ? 'Click to inspect · Double-click to open full Aim page'
+              : undefined
+        }
         className={`rounded-2xl border p-5 space-y-3.5 transition-colors cursor-pointer select-none ${
-          isInspected
-            ? 'bg-[#EDF0F7]/75 dark:bg-[#232732] border-[#4772FA]'
-            : 'bg-white dark:bg-[#1C2029] border-[#D5DCE6] dark:border-[#343A48] hover:bg-[#F6F7FB] dark:hover:bg-[#232732]/70'
+          isAimBulkSelected
+            ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] border-[#4772FA] dark:border-[#6C92FF]'
+            : isInspected
+              ? 'bg-[#EDF0F7]/75 dark:bg-[#232732] border-[#4772FA]'
+              : 'bg-white dark:bg-[#1C2029] border-[#D5DCE6] dark:border-[#343A48] hover:bg-[#F6F7FB] dark:hover:bg-[#232732]/70'
         }`}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void onSetAimStatus(aim, aim.status === 'ACHIEVED' ? 'ACTIVE' : 'ACHIEVED');
-              }}
-              onDoubleClick={(e) => e.stopPropagation()}
-              title={aim.status === 'ACHIEVED' ? 'Reopen aim' : 'Mark aim achieved'}
-              aria-label={aim.status === 'ACHIEVED' ? `Reopen "${aim.title}"` : `Mark "${aim.title}" achieved`}
-              className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
-                aim.status === 'ACHIEVED'
-                  ? 'bg-[#149E73] border-[#149E73] text-white'
-                  : aim.status === 'PAUSED'
-                    ? 'border-[#D97706] text-[#D97706] bg-white dark:bg-[#1C2029]'
-                    : 'border-[#4772FA] text-[#4772FA] bg-white dark:bg-[#1C2029]'
-              }`}
-            >
-              {aim.status === 'ACHIEVED' ? (
-                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-              ) : aim.status === 'PAUSED' ? (
-                <PauseCircle className="w-3.5 h-3.5" />
-              ) : (
-                <Target className="w-3 h-3" />
-              )}
-            </button>
+            {isBulkAimsActive ? (
+              <BulkSelectCheckbox
+                checked={isAimBulkSelected}
+                onToggle={() => toggleBulkItem(aim.id)}
+                label={`aim "${aim.title}"`}
+                className="mt-0.5"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onSetAimStatus(aim, aim.status === 'ACHIEVED' ? 'ACTIVE' : 'ACHIEVED');
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+                title={aim.status === 'ACHIEVED' ? 'Reopen aim' : 'Mark aim achieved'}
+                aria-label={aim.status === 'ACHIEVED' ? `Reopen "${aim.title}"` : `Mark "${aim.title}" achieved`}
+                className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
+                  aim.status === 'ACHIEVED'
+                    ? 'bg-[#149E73] border-[#149E73] text-white'
+                    : aim.status === 'PAUSED'
+                      ? 'border-[#D97706] text-[#D97706] bg-white dark:bg-[#1C2029]'
+                      : 'border-[#4772FA] text-[#4772FA] bg-white dark:bg-[#1C2029]'
+                }`}
+              >
+                {aim.status === 'ACHIEVED' ? (
+                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                ) : aim.status === 'PAUSED' ? (
+                  <PauseCircle className="w-3.5 h-3.5" />
+                ) : (
+                  <Target className="w-3 h-3" />
+                )}
+              </button>
+            )}
 
             <div className="min-w-0 flex-1">
               <h3
@@ -891,10 +951,6 @@ export function AimsView({
             </>
           )}
         </div>
-
-        <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
-          Single-tap to inspect milestones &amp; linked tasks · Double-tap to edit
-        </span>
       </div>
 
       {/* Main Content + Aim Inspector */}
@@ -1087,22 +1143,44 @@ export function AimsView({
                       msProgress.logCount > 0 ||
                       Boolean(ms.notes?.trim()) ||
                       Boolean(ms.targetDateKey);
+                    const isMsBulkSelected =
+                      isBulkMilestonesActive &&
+                      isBulkSelected('milestones', ms.id, inspectedAim.id);
                     return (
                       <li
                         key={ms.id}
-                        className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] hover:border-[#4772FA]/50 transition-colors p-2.5 space-y-2"
+                        onClick={
+                          isBulkMilestonesActive ? () => toggleBulkItem(ms.id) : undefined
+                        }
+                        className={`rounded-xl border transition-colors p-2.5 space-y-2 ${
+                          isMsBulkSelected
+                            ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] border-[#4772FA] dark:border-[#6C92FF] cursor-pointer'
+                            : isBulkMilestonesActive
+                              ? 'bg-[#F6F7FB] dark:bg-[#181B22] border-[#E7ECF3] dark:border-[#272C38] hover:border-[#4772FA]/50 cursor-pointer'
+                              : 'bg-[#F6F7FB] dark:bg-[#181B22] border-[#E7ECF3] dark:border-[#272C38] hover:border-[#4772FA]/50'
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-start gap-2 min-w-0 flex-1">
-                            <input
-                              type="checkbox"
-                              checked={ms.completed}
-                              onChange={() => void onToggleMilestone(inspectedAim, ms.id)}
-                              aria-label={`Mark milestone "${ms.title}" ${ms.completed ? 'incomplete' : 'complete'}`}
-                              className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
-                            />
+                            {isBulkMilestonesActive ? (
+                              <BulkSelectCheckbox
+                                size="sm"
+                                checked={isMsBulkSelected}
+                                onToggle={() => toggleBulkItem(ms.id)}
+                                label={`milestone "${ms.title}"`}
+                                className="mt-0.5"
+                              />
+                            ) : (
+                              <input
+                                type="checkbox"
+                                checked={ms.completed}
+                                onChange={() => void onToggleMilestone(inspectedAim, ms.id)}
+                                aria-label={`Mark milestone "${ms.title}" ${ms.completed ? 'incomplete' : 'complete'}`}
+                                className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                              />
+                            )}
                             <div className="min-w-0 flex-1">
-                              {onOpenMilestone ? (
+                              {onOpenMilestone && !isBulkMilestonesActive ? (
                                 <button
                                   type="button"
                                   onClick={() => onOpenMilestone(inspectedAim, ms)}
@@ -1274,30 +1352,57 @@ export function AimsView({
                 </p>
               ) : (
                 <ul className="space-y-1.5 max-h-48 overflow-y-auto">
-                  {inspectedLinkedTasks.map((task) => (
-                    <li
-                      key={task.id}
-                      className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38]"
-                    >
-                      <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <input
-                          type="checkbox"
-                          checked={task.completed}
-                          onChange={() => onToggleTask(task)}
-                          className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => onOpenTaskEditor(task)}
-                          className={`truncate text-left hover:underline cursor-pointer ${
-                            task.completed
-                              ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
-                              : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                          }`}
-                        >
-                          {task.title}
-                        </button>
-                      </div>
+                  {inspectedLinkedTasks.map((task) => {
+                    const isTaskBulkSelected =
+                      isBulkTasksActive && isBulkSelected('tasks', task.id);
+                    return (
+                      <li
+                        key={task.id}
+                        onClick={
+                          isBulkTasksActive ? () => toggleBulkItem(task.id) : undefined
+                        }
+                        className={`flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg border transition-colors ${
+                          isTaskBulkSelected
+                            ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] border-[#4772FA] dark:border-[#6C92FF] cursor-pointer'
+                            : isBulkTasksActive
+                              ? 'bg-[#F6F7FB] dark:bg-[#181B22] border-[#E7ECF3] dark:border-[#272C38] cursor-pointer'
+                              : 'bg-[#F6F7FB] dark:bg-[#181B22] border-[#E7ECF3] dark:border-[#272C38]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          {isBulkTasksActive ? (
+                            <BulkSelectCheckbox
+                              size="sm"
+                              checked={isTaskBulkSelected}
+                              onToggle={() => toggleBulkItem(task.id)}
+                              label={`task "${task.title}"`}
+                            />
+                          ) : (
+                            <input
+                              type="checkbox"
+                              checked={task.completed}
+                              onChange={() => onToggleTask(task)}
+                              className="w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isBulkTasksActive) {
+                                toggleBulkItem(task.id);
+                                return;
+                              }
+                              onOpenTaskEditor(task);
+                            }}
+                            className={`truncate text-left hover:underline cursor-pointer ${
+                              task.completed
+                                ? 'line-through text-[#5E6678] dark:text-[#A2ABB9]'
+                                : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                            }`}
+                          >
+                            {task.title}
+                          </button>
+                        </div>
                       <div className="flex items-center gap-0.5 shrink-0">
                         <TaskRowActionsMenu
                           size="sm"
@@ -1333,8 +1438,9 @@ export function AimsView({
                           </button>
                         )}
                       </div>
-                    </li>
-                  ))}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>

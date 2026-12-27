@@ -641,6 +641,7 @@ export interface JournalEntryInput {
   title: string;
   content: string;
   mood: JournalMood;
+  customMood?: string | null;
   energyLevel: number;
   gratitude: string;
   promptQuestion: string;
@@ -679,6 +680,10 @@ export async function createJournalEntry(
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (input.mood === 'OTHER' && input.customMood) {
+    const cleanMood = cleanStr(input.customMood, CADENCE_LIMITS.CUSTOM_MOOD_MAX);
+    if (cleanMood) payload.customMood = cleanMood;
+  }
   if (input.aimId) {
     payload.aimId = input.aimId.slice(0, 128);
   }
@@ -725,6 +730,14 @@ export async function updateJournalEntry(
     pinned: Boolean(input.pinned),
     updatedAt: serverTimestamp(),
   };
+  if (input.mood === 'OTHER') {
+    const cleanMood = input.customMood
+      ? cleanStr(input.customMood, CADENCE_LIMITS.CUSTOM_MOOD_MAX)
+      : '';
+    patch.customMood = cleanMood || null;
+  } else {
+    patch.customMood = null;
+  }
   if (input.aimId !== undefined) {
     patch.aimId = input.aimId ? input.aimId.slice(0, 128) : null;
   }
@@ -1152,6 +1165,9 @@ export async function upsertWeeklySnapshot(
       dayKey: cleanStr(r.dayKey, 16),
       title: cleanStr(r.title, CADENCE_LIMITS.TITLE_MAX),
       mood: r.mood,
+      ...(r.mood === 'OTHER' && r.customMood
+        ? { customMood: cleanStr(r.customMood, CADENCE_LIMITS.CUSTOM_MOOD_MAX) }
+        : {}),
       energyLevel: Math.max(1, Math.min(5, Math.round(r.energyLevel))),
     })),
     createdAt: serverTimestamp(),
@@ -1183,6 +1199,23 @@ export async function deleteCadenceTasksBatch(userId: string, taskIds: string[])
       const batch = writeBatch(db);
       for (const taskId of taskIds.slice(i, i + chunkSize)) {
         batch.delete(doc(db, 'users', userId, 'tasks', taskId));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteCadenceAimsBatch(userId: string, aimIds: string[]): Promise<void> {
+  if (aimIds.length === 0) return;
+  const path = `users/${userId}/aims`;
+  try {
+    const chunkSize = 400;
+    for (let i = 0; i < aimIds.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      for (const aimId of aimIds.slice(i, i + chunkSize)) {
+        batch.delete(doc(db, 'users', userId, 'aims', aimId));
       }
       await batch.commit();
     }
@@ -1817,6 +1850,10 @@ export async function applyMergedLanPayloadToFirestore(
         title: cleanStr(j.title, CADENCE_LIMITS.TITLE_MAX),
         content: cleanStr(j.content, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
         mood: j.mood,
+        customMood:
+          j.mood === 'OTHER' && j.customMood
+            ? cleanStr(j.customMood, CADENCE_LIMITS.CUSTOM_MOOD_MAX)
+            : null,
         energyLevel: j.energyLevel,
         gratitude: cleanStr(j.gratitude, CADENCE_LIMITS.GRATITUDE_MAX),
         promptQuestion: cleanStr(j.promptQuestion, CADENCE_LIMITS.PROMPT_Q_MAX),
@@ -1849,6 +1886,10 @@ export async function applyMergedLanPayloadToFirestore(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+      if (j.mood === 'OTHER' && j.customMood) {
+        const cleanMood = cleanStr(j.customMood, CADENCE_LIMITS.CUSTOM_MOOD_MAX);
+        if (cleanMood) journalData.customMood = cleanMood;
+      }
       if (j.aimId) journalData.aimId = j.aimId.slice(0, 128);
       if (j.milestoneId) journalData.milestoneId = j.milestoneId.slice(0, 128);
       if (j.taskId) journalData.taskId = j.taskId.slice(0, 128);

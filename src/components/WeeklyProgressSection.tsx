@@ -27,7 +27,7 @@ import {
   parseDayKey,
 } from '../lib/cadenceLogic';
 import {
-  JOURNAL_MOOD_META,
+  resolveJournalMoodMeta,
   type JournalEntryItem,
   type TaskItem,
   type TaskPriority,
@@ -401,7 +401,7 @@ export function WeeklyProgressSection({
             </div>
             <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38] rounded-xl bg-[#F6F7FB]/80 dark:bg-[#171A22] px-3.5">
               {reflections.map((r) => {
-                const moodMeta = JOURNAL_MOOD_META[r.mood];
+                const moodMeta = resolveJournalMoodMeta(r.mood, r.customMood);
                 return (
                   <li key={r.id} className="py-2 flex items-center justify-between gap-3">
                     <div className="min-w-0">

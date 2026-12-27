@@ -18,6 +18,7 @@ import {
   User,
   Wallet,
   Wifi,
+  X,
 } from 'lucide-react';
 import { firebaseConfig } from '../lib/firebase';
 import {
@@ -29,6 +30,7 @@ import { isFileSystemAccessSupported } from '../lib/localWorkspaceStore';
 import type { LanHostStatusDto } from '../lib/lanSyncProtocol';
 import {
   CADENCE_LIMITS,
+  normalizeCustomMoodLabel,
   type AimItem,
   type CadencePreferences,
   type DesktopStorageMode,
@@ -51,6 +53,9 @@ interface SettingsViewProps {
   onOpenDesktopFile: () => Promise<void>;
   onSaveToDesktopFileNow: () => Promise<void>;
   hostStatus: LanHostStatusDto | null;
+  wsConnected?: boolean;
+  isQuickSyncing?: boolean;
+  onQuickSyncPhone?: () => void;
   onOpenWifiHost: () => void;
   onLinkGoogleAccount: () => void;
   onOpenTimeBlocks: () => void;
@@ -88,6 +93,9 @@ export function SettingsView({
   onOpenDesktopFile,
   onSaveToDesktopFileNow,
   hostStatus,
+  wsConnected = false,
+  isQuickSyncing = false,
+  onQuickSyncPhone,
   onOpenWifiHost,
   onLinkGoogleAccount,
   onOpenTimeBlocks,
@@ -109,6 +117,7 @@ export function SettingsView({
   const [importText, setImportText] = useState('');
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+  const [newCustomMoodDraft, setNewCustomMoodDraft] = useState('');
   const [openSegments, setOpenSegments] = useState<Record<SettingsSegmentId, boolean>>({
     storage: false,
     wifi: false,
@@ -207,6 +216,7 @@ export function SettingsView({
         title: j.title,
         content: j.content,
         mood: j.mood,
+        customMood: j.mood === 'OTHER' ? (j.customMood ?? null) : null,
         energyLevel: j.energyLevel,
         gratitude: j.gratitude,
         promptQuestion: j.promptQuestion,
@@ -498,10 +508,40 @@ export function SettingsView({
           'bg-[#DDF5EC] dark:bg-[#0D4D3A] text-[#0A4D38] dark:text-[#C4FAEA]',
         title: 'Local Wi-Fi Host & Android Sync',
         subtitle: 'Pair and sync directly with Cadence Android over Wi-Fi or Windows Hotspot',
-        summary: hostStatus?.pairingToken ? `Key ${hostStatus.pairingToken}` : 'Configure Host',
-        summaryToneClass: 'font-mono text-[#149E73] dark:text-[#34D399]',
+        summary: wsConnected
+          ? 'Wi-Fi Host Ready'
+          : hostStatus?.pairingToken
+            ? `Key ${hostStatus.pairingToken}`
+            : 'Wi-Fi Connecting',
+        summaryToneClass: wsConnected
+          ? 'text-[#149E73] dark:text-[#34D399]'
+          : 'text-[#D97706] dark:text-[#FBBF24]',
         children: (
           <>
+            <button
+              type="button"
+              onClick={onOpenWifiHost}
+              className="w-full min-h-[38px] px-3.5 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#2C3240] bg-[#F6F7FB] dark:bg-[#181B22] hover:bg-white dark:hover:bg-[#232834] hover:border-[#BFC8D8] dark:hover:border-[#3A4254] flex items-center justify-between gap-2 text-xs transition-colors duration-150 cursor-pointer"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Wifi
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    wsConnected
+                      ? 'text-[#149E73] dark:text-[#34D399]'
+                      : 'text-[#D97706] dark:text-[#FBBF24]'
+                  }`}
+                />
+                <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate">
+                  {wsConnected ? 'Wi-Fi Host Ready' : 'Wi-Fi Connecting'}
+                </span>
+              </span>
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  wsConnected ? 'bg-[#149E73]' : 'bg-[#D97706]'
+                }`}
+              />
+            </button>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] rounded-xl p-3.5">
                 <span className="text-[#5E6678] dark:text-[#A2ABB9]">Host URL for Mobile</span>
@@ -517,13 +557,29 @@ export function SettingsView({
               </div>
             </div>
 
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {preferences.wifiPhoneUrl.trim() && onQuickSyncPhone && (
+                <button
+                  type="button"
+                  disabled={isQuickSyncing}
+                  onClick={onQuickSyncPhone}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#149E73] hover:bg-[#0F835F] disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap transition-colors duration-150 cursor-pointer"
+                >
+                  <Wifi className={`w-3.5 h-3.5 ${isQuickSyncing ? 'animate-pulse' : ''}`} />
+                  <span>{isQuickSyncing ? 'Syncing...' : 'Sync Phone'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onOpenWifiHost}
-                className="px-4 py-2 rounded-xl bg-[#149E73] hover:bg-[#0F835F] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap transition-colors duration-150 cursor-pointer"
               >
-                Open Wi-Fi Host &amp; Sync Setup
+                <Wifi
+                  className={`w-3.5 h-3.5 ${
+                    wsConnected ? 'text-[#149E73]' : 'text-[#D97706]'
+                  }`}
+                />
+                <span>Wi-Fi Setup</span>
               </button>
             </div>
           </>
@@ -849,33 +905,154 @@ export function SettingsView({
         subtitle: 'Switch between Cadence Light and Dark modes',
         summary: preferences.darkMode ? 'Dark Mode' : 'Light Mode',
         children: (
-          <div className="flex items-center justify-between gap-4">
-            <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-              Choose your preferred workspace color theme
-            </p>
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EDF0F7] dark:bg-[#181B22]">
-              <button
-                type="button"
-                onClick={() => onUpdatePreferences({ darkMode: false })}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                  !preferences.darkMode
-                    ? 'bg-white text-[#1A1D24]'
-                    : 'text-[#5E6678] dark:text-[#A2ABB9]'
-                }`}
-              >
-                Light
-              </button>
-              <button
-                type="button"
-                onClick={() => onUpdatePreferences({ darkMode: true })}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                  preferences.darkMode
-                    ? 'bg-[#1C2029] text-[#F2F4F8]'
-                    : 'text-[#5E6678] dark:text-[#A2ABB9]'
-                }`}
-              >
-                Dark
-              </button>
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                Choose your preferred workspace color theme
+              </p>
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EDF0F7] dark:bg-[#181B22]">
+                <button
+                  type="button"
+                  onClick={() => onUpdatePreferences({ darkMode: false })}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                    !preferences.darkMode
+                      ? 'bg-white text-[#1A1D24]'
+                      : 'text-[#5E6678] dark:text-[#A2ABB9]'
+                  }`}
+                >
+                  Light
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdatePreferences({ darkMode: true })}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                    preferences.darkMode
+                      ? 'bg-[#1C2029] text-[#F2F4F8]'
+                      : 'text-[#5E6678] dark:text-[#A2ABB9]'
+                  }`}
+                >
+                  Dark
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-[#E7ECF3] dark:border-[#272C38] flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <label
+                  htmlFor="cadence-motivation-label-input"
+                  className="block text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8]"
+                >
+                  Dashboard Motivation Label
+                </label>
+                <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] mt-0.5">
+                  Customize the word shown at the top of your Dashboard
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="cadence-motivation-label-input"
+                  type="text"
+                  maxLength={40}
+                  value={preferences.motivationLabel ?? 'Motivation'}
+                  onChange={(e) =>
+                    onUpdatePreferences({ motivationLabel: e.target.value })
+                  }
+                  onBlur={(e) => {
+                    const trimmed = e.target.value.trim();
+                    onUpdatePreferences({
+                      motivationLabel: trimmed || 'Motivation',
+                    });
+                  }}
+                  placeholder="Motivation"
+                  className="w-44 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                />
+                {(preferences.motivationLabel?.trim() || 'Motivation') !== 'Motivation' && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdatePreferences({ motivationLabel: 'Motivation' })}
+                    className="px-2.5 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] text-[11px] font-medium text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#1A1D24] dark:hover:text-[#F2F4F8] cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-[#E7ECF3] dark:border-[#272C38] space-y-2.5">
+              <div>
+                <p className="text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                  Saved Custom Moods
+                </p>
+                <p className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] mt-0.5">
+                  Reusable custom moods shown across Journal, Aims, and Tasks mood selectors
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={CADENCE_LIMITS.CUSTOM_MOOD_MAX}
+                  value={newCustomMoodDraft}
+                  onChange={(e) => setNewCustomMoodDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter') return;
+                    e.preventDefault();
+                    const clean = normalizeCustomMoodLabel(newCustomMoodDraft);
+                    if (!clean) return;
+                    const existing = preferences.customMoods ?? [];
+                    if (!existing.some((m) => m.toLowerCase() === clean.toLowerCase())) {
+                      onUpdatePreferences({
+                        customMoods: [...existing, clean].slice(0, CADENCE_LIMITS.CUSTOM_MOODS_MAX),
+                      });
+                    }
+                    setNewCustomMoodDraft('');
+                  }}
+                  placeholder="Add custom mood (e.g., Focused)"
+                  className="w-56 px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = normalizeCustomMoodLabel(newCustomMoodDraft);
+                    if (!clean) return;
+                    const existing = preferences.customMoods ?? [];
+                    if (!existing.some((m) => m.toLowerCase() === clean.toLowerCase())) {
+                      onUpdatePreferences({
+                        customMoods: [...existing, clean].slice(0, CADENCE_LIMITS.CUSTOM_MOODS_MAX),
+                      });
+                    }
+                    setNewCustomMoodDraft('');
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] cursor-pointer"
+                >
+                  Add
+                </button>
+              </div>
+              {(preferences.customMoods ?? []).length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {(preferences.customMoods ?? []).map((moodLabel) => (
+                    <span
+                      key={moodLabel}
+                      className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-lg border border-[#D8B4FE] dark:border-[#5B21B6] bg-[#F5F3FF] dark:bg-[#2E1065]/40 text-[11px] font-medium text-[#6D28D9] dark:text-[#DDD6FE]"
+                    >
+                      <span>{moodLabel}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePreferences({
+                            customMoods: (preferences.customMoods ?? []).filter(
+                              (m) => m !== moodLabel,
+                            ),
+                          })
+                        }
+                        aria-label={`Remove custom mood "${moodLabel}"`}
+                        className="p-0.5 rounded hover:bg-[#EDE9FE] dark:hover:bg-[#4C1D95]/60 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         ),

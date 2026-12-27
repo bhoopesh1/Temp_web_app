@@ -27,6 +27,11 @@ import { useDoubleTapList } from '../lib/useDoubleTap';
 import { getTaskTreeProgress } from '../lib/taskTreeLogic';
 import { CADENCE_LIMITS, type TaskItem, type TaskPriority } from '../types/cadence';
 import { TaskRowActionsMenu, type TaskRowActionItem } from './TaskRowActionsMenu';
+import {
+  BulkSelectCheckbox,
+  useBulkSelect,
+  useRegisterBulkVisibleIds,
+} from './BulkSelectContext';
 
 const PRIORITY_TEXT_TONE: Record<TaskPriority, string> = {
   HIGH: 'text-[#E13B44] dark:text-[#FF6B72]',
@@ -81,6 +86,8 @@ export function NestedTaskTree({
   visitedIds,
 }: NestedTaskTreeProps) {
   const getDoubleTap = useDoubleTapList();
+  const { isScopeActive, isSelected, toggleItem } = useBulkSelect();
+  const isBulkTasksActive = isScopeActive('tasks');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [draftTitle, setDraftTitle] = useState('');
   const [isAdding, setIsAdding] = useState(false);
@@ -88,6 +95,13 @@ export function NestedTaskTree({
 
   const safeVisited = visitedIds ?? new Set<string>([parentTask.id]);
   const children = (childrenMap.get(parentTask.id) ?? []).filter((c) => !safeVisited.has(c.id));
+  useRegisterBulkVisibleIds(
+    'tasks',
+    children.map((c) => c.id),
+    null,
+    null,
+    isBulkTasksActive && children.length > 0,
+  );
 
   if (children.length === 0 && isRoot) {
     return null;
@@ -195,65 +209,85 @@ export function NestedTaskTree({
             : []),
         ];
 
+        const isBulkChecked = isBulkTasksActive && isSelected('tasks', child.id);
+
         return (
           <div
             key={child.id}
             className={`rounded-xl border px-3 py-2.5 transition-colors ${
-              isDone
-                ? 'bg-[#F8F9FC] dark:bg-[#161922] border-[#E7ECF3] dark:border-[#242936]'
-                : 'bg-white dark:bg-[#1A1E27] border-[#E3E8F0] dark:border-[#272D3B] hover:border-[#4772FA]/45 dark:hover:border-[#6C92FF]/45'
+              isBulkChecked
+                ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A]/70 border-[#4772FA] dark:border-[#6C92FF]'
+                : isDone
+                  ? 'bg-[#F8F9FC] dark:bg-[#161922] border-[#E7ECF3] dark:border-[#242936]'
+                  : 'bg-white dark:bg-[#1A1E27] border-[#E3E8F0] dark:border-[#272D3B] hover:border-[#4772FA]/45 dark:hover:border-[#6C92FF]/45'
             }`}
           >
             <div className="flex items-start gap-2.5">
-              {/* Completion Checkbox / Lock */}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (isLocked) {
-                    setExpandedIds((prev) => {
-                      const next = new Set(prev);
-                      next.add(child.id);
-                      return next;
-                    });
+              {/* Bulk select checkbox OR completion Checkbox / Lock */}
+              {isBulkTasksActive ? (
+                <BulkSelectCheckbox
+                  size="sm"
+                  checked={isBulkChecked}
+                  onToggle={() => toggleItem(child.id)}
+                  label={child.title}
+                  className="mt-0.5"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (isLocked) {
+                      setExpandedIds((prev) => {
+                        const next = new Set(prev);
+                        next.add(child.id);
+                        return next;
+                      });
+                    }
+                    onToggleTask(child);
+                  }}
+                  aria-label={
+                    isLocked
+                      ? `Complete subtasks before finishing ${child.title}`
+                      : isDone
+                        ? `Mark ${child.title} incomplete`
+                        : `Complete ${child.title}`
                   }
-                  onToggleTask(child);
-                }}
-                aria-label={
-                  isLocked
-                    ? `Complete subtasks before finishing ${child.title}`
-                    : isDone
-                      ? `Mark ${child.title} incomplete`
-                      : `Complete ${child.title}`
-                }
-                title={
-                  isLocked
-                    ? 'Complete subtasks first'
-                    : isDone
-                      ? 'Mark incomplete'
-                      : 'Mark complete'
-                }
-                className={`mt-0.5 w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                  isDone
-                    ? 'bg-[#149E73] border-[#149E73] text-white'
-                    : isLocked
-                      ? 'border-[#CBD2DF] dark:border-[#3A4150] text-[#8E97A6] dark:text-[#6B7484] bg-[#F1F4FA] dark:bg-[#232834]'
-                      : 'border-[#CBD2DF] dark:border-[#3A4150] hover:border-[#4772FA] dark:hover:border-[#6C92FF]'
-                }`}
-              >
-                {isDone ? (
-                  <Check className="w-2.5 h-2.5 stroke-[3]" />
-                ) : isLocked ? (
-                  <Lock className="w-2.5 h-2.5" />
-                ) : null}
-              </button>
+                  title={
+                    isLocked
+                      ? 'Complete subtasks first'
+                      : isDone
+                        ? 'Mark incomplete'
+                        : 'Mark complete'
+                  }
+                  className={`mt-0.5 w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                    isDone
+                      ? 'bg-[#149E73] border-[#149E73] text-white'
+                      : isLocked
+                        ? 'border-[#CBD2DF] dark:border-[#3A4150] text-[#8E97A6] dark:text-[#6B7484] bg-[#F1F4FA] dark:bg-[#232834]'
+                        : 'border-[#CBD2DF] dark:border-[#3A4150] hover:border-[#4772FA] dark:hover:border-[#6C92FF]'
+                  }`}
+                >
+                  {isDone ? (
+                    <Check className="w-2.5 h-2.5 stroke-[3]" />
+                  ) : isLocked ? (
+                    <Lock className="w-2.5 h-2.5" />
+                  ) : null}
+                </button>
+              )}
 
-              {/* Row body: single click expands inline, double-tap opens full window */}
+              {/* Row body: single click expands inline (or toggles bulk selection), double-tap opens full window */}
               <div
                 className="flex-1 min-w-0 cursor-pointer select-none"
-                title="Click to expand subtasks · Double-tap to open full window"
-                onClick={() => toggleExpanded(child.id)}
-                {...getDoubleTap(`sub_tree_${child.id}`, () => onOpenTaskJournal(child))}
+                title={
+                  isBulkTasksActive
+                    ? 'Click to select or deselect'
+                    : 'Click to expand subtasks · Double-tap to open full window'
+                }
+                onClick={() => (isBulkTasksActive ? toggleItem(child.id) : toggleExpanded(child.id))}
+                {...(isBulkTasksActive
+                  ? {}
+                  : getDoubleTap(`sub_tree_${child.id}`, () => onOpenTaskJournal(child)))}
               >
                 <div className="flex items-center gap-1 min-w-0">
                   <span

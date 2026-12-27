@@ -45,7 +45,7 @@ import { useDoubleTapList } from '../lib/useDoubleTap';
 import {
   AIM_HORIZONS,
   CADENCE_LIMITS,
-  JOURNAL_MOOD_META,
+  resolveJournalMoodMeta,
   type AimHorizon,
   type AimItem,
   type AimStatus,
@@ -60,6 +60,7 @@ import type { AimPayloadInput, JournalEntryInput } from '../lib/cadenceFirestore
 import { TaskProgressCalendar } from './TaskProgressCalendar';
 import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
 import { MoveTaskModal } from './MoveTaskModal';
+import { MoodSelector } from './MoodSelector';
 import { TaskRowActionsMenu, type TaskRowActionItem } from './TaskRowActionsMenu';
 import type { MoveTaskDestination } from '../lib/moveTaskLogic';
 import {
@@ -67,6 +68,11 @@ import {
   getTaskTreeProgress,
   type ReparentTarget,
 } from '../lib/taskTreeLogic';
+import {
+  BulkSelectCheckbox,
+  useBulkSelect,
+  useRegisterBulkVisibleIds,
+} from './BulkSelectContext';
 
 interface AimDetailViewProps {
   aim: AimItem;
@@ -100,6 +106,7 @@ interface AimDetailViewProps {
   onTogglePinJournal: (entry: JournalEntryItem) => void;
   onDeleteJournalLog: (entry: JournalEntryItem) => void;
   onOpenJournalEntry: (entry: JournalEntryItem) => void;
+  customMoods?: string[];
 }
 
 const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
@@ -107,15 +114,6 @@ const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
   MEDIUM: 'text-[#D97706] dark:text-[#FBBF24] font-semibold',
   LOW: 'text-[#4772FA] dark:text-[#6C92FF] font-semibold',
 };
-
-const ALL_MOODS: JournalMood[] = [
-  'RADIANT',
-  'GOOD',
-  'CALM',
-  'REFLECTIVE',
-  'TIRED',
-  'STRESSED',
-];
 
 function AimTrendChart({
   points,
@@ -316,9 +314,15 @@ export function AimDetailView({
   onTogglePinJournal,
   onDeleteJournalLog,
   onOpenJournalEntry,
+  customMoods = [],
 }: AimDetailViewProps) {
   const todayKey = getTodayDayKey();
   const getDoubleTap = useDoubleTapList();
+  const {
+    isScopeActive: isBulkScopeActive,
+    isSelected: isBulkSelected,
+    toggleItem: toggleBulkItem,
+  } = useBulkSelect();
 
   const [selectedDayKey, setSelectedDayKey] = useState(todayKey);
   const [calendarMonthKey, setCalendarMonthKey] = useState(todayKey);
@@ -436,6 +440,7 @@ export function AimDetailView({
   const [logContent, setLogContent] = useState('');
   const [logGratitude, setLogGratitude] = useState('');
   const [logMood, setLogMood] = useState<JournalMood>('GOOD');
+  const [logCustomMood, setLogCustomMood] = useState('');
   const [logEnergy, setLogEnergy] = useState(4);
   const [savingLog, setSavingLog] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -610,6 +615,7 @@ export function AimDetailView({
         title: cleanTitle,
         content: logContent.trim().slice(0, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
         mood: logMood,
+        customMood: logMood === 'OTHER' ? logCustomMood.trim() : null,
         energyLevel: logEnergy,
         gratitude: logGratitude.trim().slice(0, CADENCE_LIMITS.GRATITUDE_MAX),
         promptQuestion: '',
@@ -625,12 +631,32 @@ export function AimDetailView({
       setLogTitle('');
       setLogContent('');
       setLogGratitude('');
+      if (logMood === 'OTHER') setLogCustomMood('');
     } finally {
       setSavingLog(false);
     }
   }
 
   const milestones = aim.milestones ?? [];
+  const isBulkMilestonesActive = isBulkScopeActive('milestones', aim.id);
+  const isBulkTasksActive = isBulkScopeActive('tasks');
+
+  const visibleMilestoneIds = useMemo(() => milestones.map((m) => m.id), [milestones]);
+  const visibleAimTaskIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const t of linkedTasks) ids.push(t.id);
+    for (const ms of milestones) {
+      if (expandedMilestoneIds[ms.id]) {
+        for (const t of allAimTasks) {
+          if (t.milestoneId === ms.id) ids.push(t.id);
+        }
+      }
+    }
+    return ids;
+  }, [linkedTasks, milestones, expandedMilestoneIds, allAimTasks]);
+
+  useRegisterBulkVisibleIds('milestones', visibleMilestoneIds, aim.id, null, isBulkMilestonesActive);
+  useRegisterBulkVisibleIds('tasks', visibleAimTaskIds, null, null, isBulkTasksActive);
 
   const hasUnsavedDrafts = Boolean(
     newMilestoneTitle.trim() ||
@@ -881,27 +907,52 @@ export function AimDetailView({
                   const mp = computeMilestoneProgress(ms, allAimTasks, blocks, journalEntries);
                   const msTasks = allAimTasks.filter((t) => t.milestoneId === ms.id);
                   const isExpanded = Boolean(expandedMilestoneIds[ms.id]);
+                  const isMsBulkSelected =
+                    isBulkMilestonesActive && isBulkSelected('milestones', ms.id, aim.id);
                   return (
                     <li
                       key={ms.id}
-                      {...getDoubleTap(`aim_ms_${ms.id}`, () => onOpenMilestone(aim, ms))}
-                      title="Double-tap to open Milestone Workspace"
-                      className="py-3 first:pt-0 space-y-2 cursor-pointer"
+                      onClick={
+                        isBulkMilestonesActive ? () => toggleBulkItem(ms.id) : undefined
+                      }
+                      {...(!isBulkMilestonesActive
+                        ? getDoubleTap(`aim_ms_${ms.id}`, () => onOpenMilestone(aim, ms))
+                        : {})}
+                      title={
+                        isBulkMilestonesActive
+                          ? 'Click to select or deselect milestone'
+                          : 'Double-tap to open Milestone Workspace'
+                      }
+                      className={`py-3 first:pt-0 space-y-2 cursor-pointer transition-colors ${
+                        isMsBulkSelected
+                          ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] -mx-2 px-2 rounded-xl'
+                          : ''
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                          <button
-                            type="button"
-                            onClick={() => void onToggleMilestone(aim, ms.id)}
-                            aria-label={`Toggle milestone "${ms.title}"`}
-                            className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
-                              ms.completed
-                                ? 'bg-[#149E73] border-[#149E73] text-white'
-                                : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                            }`}
-                          >
-                            {ms.completed && <Check className="w-2.5 h-2.5" />}
-                          </button>
+                          {isBulkMilestonesActive ? (
+                            <BulkSelectCheckbox
+                              size="sm"
+                              checked={isMsBulkSelected}
+                              onToggle={() => toggleBulkItem(ms.id)}
+                              label={`milestone "${ms.title}"`}
+                              className="mt-0.5"
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void onToggleMilestone(aim, ms.id)}
+                              aria-label={`Toggle milestone "${ms.title}"`}
+                              className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                                ms.completed
+                                  ? 'bg-[#149E73] border-[#149E73] text-white'
+                                  : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                              }`}
+                            >
+                              {ms.completed && <Check className="w-2.5 h-2.5" />}
+                            </button>
+                          )}
                           <div className="min-w-0 flex-1">
                             <p
                               className={`text-xs font-medium break-words ${
@@ -993,32 +1044,63 @@ export function AimDetailView({
                             const mtTree = getTaskTreeProgress(mt, childrenMap);
                             const mtLocked = !mt.completed && (hasIncompleteSubtasks(mt) || mtTree.hasIncompleteChildren);
                             const mtSub = getSubtaskProgress(mt);
+                            const isMtBulkSelected =
+                              isBulkTasksActive && isBulkSelected('tasks', mt.id);
                             return (
                               <li
                                 key={mt.id}
-                                className="rounded-lg bg-[#F6F7FB]/80 dark:bg-[#171A22] px-2.5 py-1.5"
+                                onClick={
+                                  isBulkTasksActive
+                                    ? (e) => {
+                                        e.stopPropagation();
+                                        toggleBulkItem(mt.id);
+                                      }
+                                    : undefined
+                                }
+                                className={`rounded-lg px-2.5 py-1.5 transition-colors ${
+                                  isMtBulkSelected
+                                    ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] cursor-pointer'
+                                    : isBulkTasksActive
+                                      ? 'bg-[#F6F7FB]/80 dark:bg-[#171A22] cursor-pointer'
+                                      : 'bg-[#F6F7FB]/80 dark:bg-[#171A22]'
+                                }`}
                               >
                                 <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  {isBulkTasksActive ? (
+                                    <BulkSelectCheckbox
+                                      size="sm"
+                                      checked={isMtBulkSelected}
+                                      onToggle={() => toggleBulkItem(mt.id)}
+                                      label={`task "${mt.title}"`}
+                                    />
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => onToggleTask(mt)}
+                                      aria-label={`Toggle "${mt.title}"`}
+                                      className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
+                                        mt.completed
+                                          ? 'bg-[#149E73] border-[#149E73] text-white'
+                                          : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                                      }`}
+                                    >
+                                      {mt.completed ? (
+                                        <Check className="w-2.5 h-2.5" />
+                                      ) : mtLocked ? (
+                                        <Lock className="w-2 h-2 text-[#5E6678]" />
+                                      ) : null}
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
-                                    onClick={() => onToggleTask(mt)}
-                                    aria-label={`Toggle "${mt.title}"`}
-                                    className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
-                                      mt.completed
-                                        ? 'bg-[#149E73] border-[#149E73] text-white'
-                                        : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                                    }`}
-                                  >
-                                    {mt.completed ? (
-                                      <Check className="w-2.5 h-2.5" />
-                                    ) : mtLocked ? (
-                                      <Lock className="w-2 h-2 text-[#5E6678]" />
-                                    ) : null}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => onOpenTaskJournal(mt, null)}
+                                    onClick={() => {
+                                      if (isBulkTasksActive) {
+                                        toggleBulkItem(mt.id);
+                                        return;
+                                      }
+                                      onOpenTaskJournal(mt, null);
+                                    }}
                                     className={`text-left text-[11px] truncate cursor-pointer hover:text-[#4772FA] ${
                                       mt.completed
                                         ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
@@ -1193,31 +1275,54 @@ export function AimDetailView({
                   const effPrio = resolveEffectiveTaskPriority(task);
                   const dueLabel = formatDueAtMillis(task.dueAtMillis);
                   const tLogs = getTaskJournalLogCount(journalEntries, task.id);
+                  const isTaskBulkSelected =
+                    isBulkTasksActive && isBulkSelected('tasks', task.id);
                   return (
                     <li
                       key={task.id}
-                      {...getDoubleTap(`aim_task_${task.id}`, () => onOpenTaskJournal(task, null))}
-                      title="Double-tap to open Task Progress Journal"
-                      className="py-2.5 cursor-pointer"
+                      onClick={isBulkTasksActive ? () => toggleBulkItem(task.id) : undefined}
+                      {...(!isBulkTasksActive
+                        ? getDoubleTap(`aim_task_${task.id}`, () => onOpenTaskJournal(task, null))
+                        : {})}
+                      title={
+                        isBulkTasksActive
+                          ? 'Click to select or deselect task'
+                          : 'Double-tap to open Task Progress Journal'
+                      }
+                      className={`py-2.5 cursor-pointer transition-colors ${
+                        isTaskBulkSelected
+                          ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] -mx-2 px-2 rounded-xl'
+                          : ''
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                        <button
-                          type="button"
-                          onClick={() => onToggleTask(task)}
-                          aria-label={`Toggle "${task.title}"`}
-                          className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
-                            task.completed
-                              ? 'bg-[#149E73] border-[#149E73] text-white'
-                              : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                          }`}
-                        >
-                          {task.completed ? (
-                            <Check className="w-2.5 h-2.5" />
-                          ) : locked ? (
-                            <Lock className="w-2.5 h-2.5 text-[#5E6678]" />
-                          ) : null}
-                        </button>
+                        {isBulkTasksActive ? (
+                          <BulkSelectCheckbox
+                            size="sm"
+                            checked={isTaskBulkSelected}
+                            onToggle={() => toggleBulkItem(task.id)}
+                            label={`task "${task.title}"`}
+                            className="mt-0.5"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onToggleTask(task)}
+                            aria-label={`Toggle "${task.title}"`}
+                            className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
+                              task.completed
+                                ? 'bg-[#149E73] border-[#149E73] text-white'
+                                : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                            }`}
+                          >
+                            {task.completed ? (
+                              <Check className="w-2.5 h-2.5" />
+                            ) : locked ? (
+                              <Lock className="w-2.5 h-2.5 text-[#5E6678]" />
+                            ) : null}
+                          </button>
+                        )}
                         <div className="min-w-0 flex-1">
                           <p
                             className={`text-xs font-medium break-words ${
@@ -1435,19 +1540,17 @@ export function AimDetailView({
             />
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <select
-                  value={logMood}
-                  onChange={(e) => setLogMood(e.target.value as JournalMood)}
-                  aria-label="Mood"
-                  className="px-2 py-1.5 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-[11px] text-[#1A1D24] dark:text-[#F2F4F8]"
-                >
-                  {ALL_MOODS.map((m) => (
-                    <option key={m} value={m}>
-                      {JOURNAL_MOOD_META[m].label}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <MoodSelector
+                  variant="select"
+                  mood={logMood}
+                  customMood={logCustomMood}
+                  customMoods={customMoods}
+                  onChange={(nextMood, nextCustom) => {
+                    setLogMood(nextMood);
+                    setLogCustomMood(nextCustom);
+                  }}
+                />
                 <select
                   value={logEnergy}
                   onChange={(e) => setLogEnergy(Number(e.target.value))}
@@ -1464,7 +1567,7 @@ export function AimDetailView({
 
               <button
                 type="submit"
-                disabled={!logTitle.trim() || savingLog}
+                disabled={!logTitle.trim() || savingLog || (logMood === 'OTHER' && !logCustomMood.trim())}
                 className="px-4 py-1.5 rounded-xl bg-[#4772FA] hover:bg-[#3A63E6] text-white text-xs font-semibold disabled:opacity-45 whitespace-nowrap cursor-pointer transition-colors"
               >
                 {savingLog ? 'Saving...' : 'Save Log'}
@@ -1551,14 +1654,17 @@ export function AimDetailView({
                             >
                               {ev.dayKey}
                             </span>
-                            {j && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className={`font-medium ${JOURNAL_MOOD_META[j.mood].toneClass}`}>
-                                  {JOURNAL_MOOD_META[j.mood].label}
-                                </span>
-                              </>
-                            )}
+                            {j && (() => {
+                              const moodMeta = resolveJournalMoodMeta(j.mood, j.customMood);
+                              return (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className={`font-medium ${moodMeta.toneClass}`}>
+                                    {moodMeta.label}
+                                  </span>
+                                </>
+                              );
+                            })()}
                             {ev.contextLabel && (
                               <>
                                 <span aria-hidden="true">·</span>

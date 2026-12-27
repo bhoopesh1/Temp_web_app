@@ -557,17 +557,25 @@ export function filterAndSortJournalEntries(
   entries: JournalEntryItem[],
   selectedMood: JournalMood | null = null,
   searchQuery = '',
+  selectedCustomMood: string | null = null,
 ): JournalEntryItem[] {
   const q = searchQuery.trim().toLowerCase();
+  const customFilter = selectedCustomMood?.trim().toLowerCase() ?? null;
   return [...entries]
     .filter((e) => {
-      if (selectedMood && e.mood !== selectedMood) return false;
+      if (customFilter) {
+        if (e.mood !== 'OTHER' || (e.customMood ?? '').trim().toLowerCase() !== customFilter) {
+          return false;
+        }
+      } else if (selectedMood && e.mood !== selectedMood) {
+        return false;
+      }
       if (q) {
         const match =
           e.title.toLowerCase().includes(q) ||
           e.content.toLowerCase().includes(q) ||
           e.gratitude.toLowerCase().includes(q) ||
-          e.promptAnswer.toLowerCase().includes(q) ||
+          (e.customMood?.toLowerCase().includes(q) ?? false) ||
           e.tags.some((tag) => tag.toLowerCase().includes(q));
         if (!match) return false;
       }
@@ -3070,6 +3078,7 @@ export function buildWeeklyProgressSnapshot(params: {
       dayKey: e.dayKey,
       title: e.title,
       mood: e.mood,
+      ...(e.mood === 'OTHER' && e.customMood ? { customMood: e.customMood } : {}),
       energyLevel: e.energyLevel,
     }));
 

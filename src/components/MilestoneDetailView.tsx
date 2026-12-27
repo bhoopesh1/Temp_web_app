@@ -53,8 +53,13 @@ import {
   type ReparentTarget,
 } from '../lib/taskTreeLogic';
 import {
+  BulkSelectCheckbox,
+  useBulkSelect,
+  useRegisterBulkVisibleIds,
+} from './BulkSelectContext';
+import {
   CADENCE_LIMITS,
-  JOURNAL_MOOD_META,
+  resolveJournalMoodMeta,
   type AimItem,
   type JournalEntryItem,
   type JournalMood,
@@ -64,6 +69,7 @@ import {
   type TimeBlockItem,
 } from '../types/cadence';
 import type { JournalEntryInput } from '../lib/cadenceFirestore';
+import { MoodSelector } from './MoodSelector';
 
 interface MilestoneDetailViewProps {
   aim: AimItem;
@@ -114,6 +120,7 @@ interface MilestoneDetailViewProps {
   onDeleteJournalLog: (entry: JournalEntryItem) => void;
   onOpenJournalEntry?: (entry: JournalEntryItem) => void;
   onOpenTaskJournal?: (task: TaskItem, subtask?: SubtaskItem | null) => void;
+  customMoods?: string[];
 }
 
 const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
@@ -121,15 +128,6 @@ const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
   MEDIUM: 'text-[#D97706] dark:text-[#FBBF24] font-semibold',
   LOW: 'text-[#4772FA] dark:text-[#6C92FF] font-semibold',
 };
-
-const ALL_MOODS: JournalMood[] = [
-  'RADIANT',
-  'GOOD',
-  'CALM',
-  'REFLECTIVE',
-  'TIRED',
-  'STRESSED',
-];
 
 function MilestoneTrendChart({
   points,
@@ -290,9 +288,17 @@ export function MilestoneDetailView({
   onDeleteJournalLog,
   onOpenJournalEntry,
   onOpenTaskJournal,
+  customMoods = [],
 }: MilestoneDetailViewProps) {
   const todayKey = getTodayDayKey();
   const getDoubleTap = useDoubleTapList();
+  const {
+    session: bulkSession,
+    isScopeActive: isBulkScopeActive,
+    isSelected: isBulkSelected,
+    toggleItem: toggleBulkItem,
+  } = useBulkSelect();
+  const isBulkTasksActive = isBulkScopeActive('tasks');
 
   const [editingMeta, setEditingMeta] = useState(false);
   const [titleDraft, setTitleDraft] = useState(milestone.title);
@@ -312,6 +318,7 @@ export function MilestoneDetailView({
   const [logTitle, setLogTitle] = useState('');
   const [logContent, setLogContent] = useState('');
   const [logMood, setLogMood] = useState<JournalMood>('GOOD');
+  const [logCustomMood, setLogCustomMood] = useState('');
   const [logEnergy, setLogEnergy] = useState(4);
   const [logGratitude, setLogGratitude] = useState('');
   const [isSavingLog, setIsSavingLog] = useState(false);
@@ -343,6 +350,44 @@ export function MilestoneDetailView({
         return a.title.localeCompare(b.title);
       });
   }, [tasks, milestone.id]);
+
+  const visibleTaskIds = useMemo(() => milestoneTasks.map((t) => t.id), [milestoneTasks]);
+  useRegisterBulkVisibleIds('tasks', visibleTaskIds, null, null, isBulkTasksActive);
+
+  const activeLegacySubParentId =
+    bulkSession?.scope === 'legacySubtasks' ? bulkSession.containerId : null;
+  const visibleLegacySubIds = useMemo(() => {
+    if (!activeLegacySubParentId) return [];
+    const owner = milestoneTasks.find((t) => t.id === activeLegacySubParentId);
+    return (owner?.subtasks ?? []).map((s) => s.id);
+  }, [activeLegacySubParentId, milestoneTasks]);
+  useRegisterBulkVisibleIds(
+    'legacySubtasks',
+    visibleLegacySubIds,
+    activeLegacySubParentId,
+    null,
+    Boolean(activeLegacySubParentId) &&
+      milestoneTasks.some((t) => t.id === activeLegacySubParentId),
+  );
+
+  const activeLegacyChildParentId =
+    bulkSession?.scope === 'legacySubtaskChildren' ? bulkSession.containerId : null;
+  const activeLegacyChildSubId =
+    bulkSession?.scope === 'legacySubtaskChildren' ? bulkSession.subContainerId ?? null : null;
+  const visibleLegacyChildIds = useMemo(() => {
+    if (!activeLegacyChildParentId || !activeLegacyChildSubId) return [];
+    const owner = milestoneTasks.find((t) => t.id === activeLegacyChildParentId);
+    const sub = (owner?.subtasks ?? []).find((s) => s.id === activeLegacyChildSubId);
+    return (sub?.children ?? []).map((c) => c.id);
+  }, [activeLegacyChildParentId, activeLegacyChildSubId, milestoneTasks]);
+  useRegisterBulkVisibleIds(
+    'legacySubtaskChildren',
+    visibleLegacyChildIds,
+    activeLegacyChildParentId,
+    activeLegacyChildSubId,
+    Boolean(activeLegacyChildParentId && activeLegacyChildSubId) &&
+      milestoneTasks.some((t) => t.id === activeLegacyChildParentId),
+  );
 
   const linkableTasks = useMemo(() => {
     const q = linkSearch.trim().toLowerCase();
@@ -474,10 +519,11 @@ export function MilestoneDetailView({
         title: cleanTitle,
         content: logContent.trim(),
         mood: logMood,
+        customMood: logMood === 'OTHER' ? logCustomMood.trim() : null,
         energyLevel: logEnergy,
         gratitude: logGratitude.trim(),
-        promptQuestion: `Progress check-in · ${milestone.title}`,
-        promptAnswer: `${progress.completedTasks}/${progress.totalTasks} tasks complete (${progress.progressPercent}%)`,
+        promptQuestion: '',
+        promptAnswer: '',
         tags: ['milestone', aim.category.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20)].filter(
           Boolean,
         ),
@@ -490,6 +536,7 @@ export function MilestoneDetailView({
       setLogContent('');
       setLogGratitude('');
       setLogDayKey(todayKey);
+      if (logMood === 'OTHER') setLogCustomMood('');
     } finally {
       setIsSavingLog(false);
     }
@@ -891,49 +938,72 @@ export function MilestoneDetailView({
                 const effectiveParent = { ...task, priority: effPrio };
                 const dueLabel = formatDueAtMillis(task.dueAtMillis);
                 const subtasks = task.subtasks ?? [];
+                const isTaskBulkSelected =
+                  isBulkTasksActive && isBulkSelected('tasks', task.id);
 
                 return (
                   <div
                     key={task.id}
-                    {...getDoubleTap(
-                      `mtask_${task.id}`,
-                      onOpenTaskJournal
-                        ? () => onOpenTaskJournal(task, null)
-                        : () => onOpenTaskEditor(task),
-                    )}
-                    title="Double-tap to open Task Progress Journal"
-                    className="py-3.5 space-y-2.5 cursor-pointer"
+                    onClick={isBulkTasksActive ? () => toggleBulkItem(task.id) : undefined}
+                    {...(!isBulkTasksActive
+                      ? getDoubleTap(
+                          `mtask_${task.id}`,
+                          onOpenTaskJournal
+                            ? () => onOpenTaskJournal(task, null)
+                            : () => onOpenTaskEditor(task),
+                        )
+                      : {})}
+                    title={
+                      isBulkTasksActive
+                        ? 'Click to select or deselect task'
+                        : 'Double-tap to open Task Progress Journal'
+                    }
+                    className={`py-3.5 space-y-2.5 cursor-pointer transition-colors ${
+                      isTaskBulkSelected
+                        ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] -mx-2 px-2 rounded-xl'
+                        : ''
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2.5">
                       <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (locked) {
-                              setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
+                        {isBulkTasksActive ? (
+                          <BulkSelectCheckbox
+                            size="sm"
+                            checked={isTaskBulkSelected}
+                            onToggle={() => toggleBulkItem(task.id)}
+                            label={`task "${task.title}"`}
+                            className="mt-0.5"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (locked) {
+                                setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
+                              }
+                              onToggleTask(task);
+                            }}
+                            title={
+                              locked
+                                ? `Complete all subtasks first (${subProg.done}/${subProg.total})`
+                                : 'Toggle task completed'
                             }
-                            onToggleTask(task);
-                          }}
-                          title={
-                            locked
-                              ? `Complete all subtasks first (${subProg.done}/${subProg.total})`
-                              : 'Toggle task completed'
-                          }
-                          aria-label={`Toggle "${task.title}"`}
-                          className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                            task.completed
-                              ? 'bg-[#149E73] border-[#149E73] text-white'
-                              : locked
-                                ? 'border-[#D5DCE6] dark:border-[#343A48] text-[#5E6678]'
-                                : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                          }`}
-                        >
-                          {task.completed ? (
-                            <Check className="w-3 h-3" />
-                          ) : locked ? (
-                            <Lock className="w-2.5 h-2.5" />
-                          ) : null}
-                        </button>
+                            aria-label={`Toggle "${task.title}"`}
+                            className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                              task.completed
+                                ? 'bg-[#149E73] border-[#149E73] text-white'
+                                : locked
+                                  ? 'border-[#D5DCE6] dark:border-[#343A48] text-[#5E6678]'
+                                  : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                            }`}
+                          >
+                            {task.completed ? (
+                              <Check className="w-3 h-3" />
+                            ) : locked ? (
+                              <Lock className="w-2.5 h-2.5" />
+                            ) : null}
+                          </button>
+                        )}
 
                         <div className="min-w-0 flex-1">
                           <button
@@ -1067,32 +1137,67 @@ export function MilestoneDetailView({
                               const sPrio = resolveSubtaskPriority(sub, effectiveParent);
                               const sCat = resolveSubtaskCategory(sub, effectiveParent);
                               const children = sub.children ?? [];
+                              const isSubBulkActive = isBulkScopeActive(
+                                'legacySubtasks',
+                                task.id,
+                              );
+                              const isSubBulkSelected =
+                                isSubBulkActive &&
+                                isBulkSelected('legacySubtasks', sub.id, task.id);
                               return (
                                 <li
                                   key={sub.id}
-                                  {...getDoubleTap(
-                                    `msub_${task.id}_${sub.id}`,
-                                    onOpenTaskJournal
-                                      ? () => onOpenTaskJournal(task, sub)
-                                      : () => onOpenSubtaskEditor(task, sub),
-                                  )}
-                                  title="Double-tap to open Subtask Progress Journal"
-                                  className="rounded-lg bg-[#F6F7FB]/80 dark:bg-[#171A22] px-3 py-2 space-y-1.5 cursor-pointer"
+                                  onClick={
+                                    isSubBulkActive
+                                      ? (e) => {
+                                          e.stopPropagation();
+                                          toggleBulkItem(sub.id);
+                                        }
+                                      : undefined
+                                  }
+                                  {...(!isSubBulkActive
+                                    ? getDoubleTap(
+                                        `msub_${task.id}_${sub.id}`,
+                                        onOpenTaskJournal
+                                          ? () => onOpenTaskJournal(task, sub)
+                                          : () => onOpenSubtaskEditor(task, sub),
+                                      )
+                                    : {})}
+                                  title={
+                                    isSubBulkActive
+                                      ? 'Click to select or deselect subtask'
+                                      : 'Double-tap to open Subtask Progress Journal'
+                                  }
+                                  className={`rounded-lg px-3 py-2 space-y-1.5 cursor-pointer transition-colors ${
+                                    isSubBulkSelected
+                                      ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A]'
+                                      : 'bg-[#F6F7FB]/80 dark:bg-[#171A22]'
+                                  }`}
                                 >
                                   <div className="flex items-start justify-between gap-2">
                                     <div className="flex items-start gap-2 min-w-0 flex-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => void onToggleSubtask(task, sub.id)}
-                                        aria-label={`Toggle subtask "${sub.title}"`}
-                                        className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                                          sub.completed
-                                            ? 'bg-[#149E73] border-[#149E73] text-white'
-                                            : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                                        }`}
-                                      >
-                                        {sub.completed && <Check className="w-2.5 h-2.5" />}
-                                      </button>
+                                      {isSubBulkActive ? (
+                                        <BulkSelectCheckbox
+                                          size="sm"
+                                          checked={isSubBulkSelected}
+                                          onToggle={() => toggleBulkItem(sub.id)}
+                                          label={`subtask "${sub.title}"`}
+                                          className="mt-0.5"
+                                        />
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => void onToggleSubtask(task, sub.id)}
+                                          aria-label={`Toggle subtask "${sub.title}"`}
+                                          className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                            sub.completed
+                                              ? 'bg-[#149E73] border-[#149E73] text-white'
+                                              : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                                          }`}
+                                        >
+                                          {sub.completed && <Check className="w-2.5 h-2.5" />}
+                                        </button>
+                                      )}
                                       <div className="min-w-0">
                                         <p
                                           className={`text-xs break-words ${
@@ -1172,22 +1277,63 @@ export function MilestoneDetailView({
 
                                   {children.length > 0 && (
                                     <ul className="pl-5 space-y-1">
-                                      {children.map((ch, cIdx) => (
-                                        <li key={ch.id} className="flex items-start gap-2">
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              void onToggleSubtaskChild(task, sub.id, ch.id)
+                                      {children.map((ch, cIdx) => {
+                                        const isChildBulkActive = isBulkScopeActive(
+                                          'legacySubtaskChildren',
+                                          task.id,
+                                          sub.id,
+                                        );
+                                        const isChildBulkSelected =
+                                          isChildBulkActive &&
+                                          isBulkSelected(
+                                            'legacySubtaskChildren',
+                                            ch.id,
+                                            task.id,
+                                            sub.id,
+                                          );
+                                        return (
+                                          <li
+                                            key={ch.id}
+                                            onClick={
+                                              isChildBulkActive
+                                                ? (e) => {
+                                                    e.stopPropagation();
+                                                    toggleBulkItem(ch.id);
+                                                  }
+                                                : undefined
                                             }
-                                            aria-label={`Toggle subtask "${ch.title}"`}
-                                            className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                                              ch.completed
-                                                ? 'bg-[#149E73] border-[#149E73] text-white'
-                                                : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                                            className={`flex items-start gap-2 rounded-md transition-colors ${
+                                              isChildBulkSelected
+                                                ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] px-1.5 py-0.5 -mx-1.5 cursor-pointer'
+                                                : isChildBulkActive
+                                                  ? 'cursor-pointer'
+                                                  : ''
                                             }`}
                                           >
-                                            {ch.completed && <Check className="w-2.5 h-2.5" />}
-                                          </button>
+                                            {isChildBulkActive ? (
+                                              <BulkSelectCheckbox
+                                                size="sm"
+                                                checked={isChildBulkSelected}
+                                                onToggle={() => toggleBulkItem(ch.id)}
+                                                label={`subtask "${ch.title}"`}
+                                                className="mt-0.5"
+                                              />
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  void onToggleSubtaskChild(task, sub.id, ch.id)
+                                                }
+                                                aria-label={`Toggle subtask "${ch.title}"`}
+                                                className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                                  ch.completed
+                                                    ? 'bg-[#149E73] border-[#149E73] text-white'
+                                                    : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                                                }`}
+                                              >
+                                                {ch.completed && <Check className="w-2.5 h-2.5" />}
+                                              </button>
+                                            )}
                                           <span
                                             className={`text-[11px] break-words flex-1 min-w-0 ${
                                               ch.completed
@@ -1214,7 +1360,8 @@ export function MilestoneDetailView({
                                             </button>
                                           )}
                                         </li>
-                                      ))}
+                                        );
+                                      })}
                                     </ul>
                                   )}
                                 </li>
@@ -1304,19 +1451,18 @@ export function MilestoneDetailView({
             />
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <select
-                  value={logMood}
-                  onChange={(e) => setLogMood(e.target.value as JournalMood)}
-                  aria-label="Mood"
-                  className="px-2 py-1 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[11px] text-[#1A1D24] dark:text-[#F2F4F8]"
-                >
-                  {ALL_MOODS.map((m) => (
-                    <option key={m} value={m}>
-                      {JOURNAL_MOOD_META[m].label}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <MoodSelector
+                  variant="select"
+                  mood={logMood}
+                  customMood={logCustomMood}
+                  customMoods={customMoods}
+                  selectClassName="px-2 py-1 rounded-lg border border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[11px] text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                  onChange={(nextMood, nextCustom) => {
+                    setLogMood(nextMood);
+                    setLogCustomMood(nextCustom);
+                  }}
+                />
                 <select
                   value={logEnergy}
                   onChange={(e) => setLogEnergy(Number(e.target.value))}
@@ -1333,7 +1479,11 @@ export function MilestoneDetailView({
 
               <button
                 type="submit"
-                disabled={(!logTitle.trim() && !logContent.trim()) || isSavingLog}
+                disabled={
+                  (!logTitle.trim() && !logContent.trim()) ||
+                  isSavingLog ||
+                  (logMood === 'OTHER' && !logCustomMood.trim())
+                }
                 className="px-3.5 py-1.5 rounded-lg bg-[#4772FA] hover:bg-[#3860DF] disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
               >
                 {isSavingLog ? 'Saving...' : `Log (${progress.progressPercent}%)`}
@@ -1385,7 +1535,7 @@ export function MilestoneDetailView({
                   const isSelectedEvent = ev.dayKey === selectedDayKey;
                   if (ev.kind === 'journal' && ev.journalEntry) {
                     const entry = ev.journalEntry;
-                    const moodMeta = JOURNAL_MOOD_META[entry.mood];
+                    const moodMeta = resolveJournalMoodMeta(entry.mood, entry.customMood);
                     const confirming = confirmDeleteLogId === entry.id;
                     return (
                       <li

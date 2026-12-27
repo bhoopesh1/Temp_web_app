@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
-import { Menu, Undo2, Wifi } from 'lucide-react';
+import { Menu, Undo2 } from 'lucide-react';
 import {
   auth,
   db,
@@ -23,6 +23,7 @@ import {
   createLedgerEntry,
   createTimeBlock,
   deleteCadenceAim,
+  deleteCadenceAimsBatch,
   deleteCadenceMotivation,
   deleteCadenceTask,
   deleteCadenceTasksBatch,
@@ -135,6 +136,7 @@ import {
   CADENCE_LIMITS,
   DEFAULT_CADENCE_PREFERENCES,
   PRESET_CATEGORIES,
+  normalizeCustomMoodLabel,
   type AimItem,
   type AimStatus,
   type CadencePreferences,
@@ -142,6 +144,7 @@ import {
   type DailyTaskLogEntry,
   type DesktopStorageMode,
   type JournalEntryItem,
+  type JournalMood,
   type LedgerEntryItem,
   type MotivationItem,
   type SubtaskItem,
@@ -162,6 +165,8 @@ import { TasksView } from './components/TasksView';
 import { TaskEditorModal } from './components/TaskEditorModal';
 import { SubtaskEditorModal } from './components/SubtaskEditorModal';
 import { DiscardConfirmDialog } from './components/ModalDismissGuard';
+import { BulkSelectProvider, useBulkSelect } from './components/BulkSelectContext';
+import { BulkSelectBar } from './components/BulkSelectBar';
 
 // Lazy-load secondary views so initial launch is fast and lightweight
 const AimsView = lazy(() =>
@@ -454,6 +459,10 @@ function CadenceWorkspace() {
     title: string;
     message: string;
     confirmLabel: string;
+    secondaryAction?: {
+      label: string;
+      onClick: () => void;
+    };
     onConfirm: () => Promise<void> | void;
   } | null>(null);
   const [openTaskCreateNonce, setOpenTaskCreateNonce] = useState(0);
@@ -504,6 +513,54 @@ function CadenceWorkspace() {
 
   const latestDataRef = useRef({ tasks, blocks, journalEntries, aims, ledgerEntries, motivations, tombstones });
   latestDataRef.current = { tasks, blocks, journalEntries, aims, ledgerEntries, motivations, tombstones };
+
+  const {
+    session: bulkSession,
+    startSelection: startBulkSelection,
+    cancelSelection: cancelBulkSelection,
+  } = useBulkSelect();
+
+  useEffect(() => {
+    if (bulkSession) {
+      setEditingSubtaskTarget(null);
+    }
+  }, [bulkSession]);
+
+  useEffect(() => {
+    cancelBulkSelection();
+  }, [
+    activeTab,
+    activeMotivationOpen,
+    activeAimId,
+    activeMilestoneTarget?.milestoneId,
+    activeTaskJournalTarget?.taskId,
+    activeTaskJournalTarget?.subtaskId,
+    dayJournalTarget?.dayKey,
+    activeOverdueModalMode,
+    cancelBulkSelection,
+  ]);
+
+  const bulkTaskRollup = useMemo(() => {
+    if (!bulkSession || bulkSession.scope !== 'tasks' || bulkSession.selectedIds.size === 0) {
+      return { rootIds: [] as string[], descendantIds: [] as string[], allIds: [] as string[] };
+    }
+    const childrenMap = buildChildrenMap(tasks);
+    const taskIdSet = new Set(tasks.map((t) => t.id));
+    const rootIds = Array.from(bulkSession.selectedIds).filter((id) => taskIdSet.has(id));
+    const rootSet = new Set(rootIds);
+    const descendantSet = new Set<string>();
+    for (const rootId of rootIds) {
+      for (const descId of collectDescendantIds(rootId, childrenMap)) {
+        if (!rootSet.has(descId)) descendantSet.add(descId);
+      }
+    }
+    const descendantIds = Array.from(descendantSet);
+    return {
+      rootIds,
+      descendantIds,
+      allIds: [...rootIds, ...descendantIds],
+    };
+  }, [bulkSession, tasks]);
 
   if (fatalError) {
     throw fatalError;
@@ -3013,8 +3070,22 @@ function CadenceWorkspace() {
   // JOURNAL OPERATIONS
   // =====================================
 
+  function rememberCustomMood(mood: JournalMood, rawCustomMood?: string | null) {
+    if (mood !== 'OTHER') return;
+    const clean = normalizeCustomMoodLabel(rawCustomMood ?? '');
+    if (!clean) return;
+    const existing = preferences.customMoods ?? [];
+    if (existing.some((m) => m.toLowerCase() === clean.toLowerCase())) return;
+    const next = [...existing, clean].slice(-CADENCE_LIMITS.CUSTOM_MOODS_MAX);
+    handleUpdatePreferences({ customMoods: next });
+  }
+
   async function handleCreateJournalEntry(input: JournalEntryInput) {
     if (!uid) return;
+    const cleanCustomMood =
+      input.mood === 'OTHER' && input.customMood
+        ? normalizeCustomMoodLabel(input.customMood) || null
+        : null;
     if (isLocalMode) {
       const now = Date.now();
       const entryId = `jrn_${now}_${Math.random().toString(36).slice(2, 7)}`;
@@ -3025,6 +3096,7 @@ function CadenceWorkspace() {
         title: input.title.trim().slice(0, CADENCE_LIMITS.TITLE_MAX),
         content: input.content.trim().slice(0, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
         mood: input.mood,
+        customMood: cleanCustomMood,
         energyLevel: Math.max(1, Math.min(5, Math.round(input.energyLevel))),
         gratitude: input.gratitude.trim().slice(0, CADENCE_LIMITS.GRATITUDE_MAX),
         promptQuestion: input.promptQuestion.trim().slice(0, CADENCE_LIMITS.PROMPT_Q_MAX),
@@ -3045,12 +3117,14 @@ function CadenceWorkspace() {
         localUpdatedAtMillis: now,
       };
       setJournalEntries((prev) => [entry, ...prev]);
+      rememberCustomMood(input.mood, cleanCustomMood);
       setToast({ message: 'Journal reflection saved' });
       return;
     }
 
     try {
-      await createJournalEntry(uid, input);
+      await createJournalEntry(uid, { ...input, customMood: cleanCustomMood });
+      rememberCustomMood(input.mood, cleanCustomMood);
       setToast({ message: 'Journal reflection saved' });
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
@@ -3059,6 +3133,10 @@ function CadenceWorkspace() {
 
   async function handleUpdateJournalEntry(entryId: string, input: JournalEntryInput) {
     if (!uid) return;
+    const cleanCustomMood =
+      input.mood === 'OTHER' && input.customMood
+        ? normalizeCustomMoodLabel(input.customMood) || null
+        : null;
     if (isLocalMode) {
       const now = Date.now();
       setJournalEntries((prev) =>
@@ -3070,6 +3148,7 @@ function CadenceWorkspace() {
                 title: input.title.trim().slice(0, CADENCE_LIMITS.TITLE_MAX),
                 content: input.content.trim().slice(0, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
                 mood: input.mood,
+                customMood: cleanCustomMood,
                 energyLevel: Math.max(1, Math.min(5, Math.round(input.energyLevel))),
                 gratitude: input.gratitude.trim().slice(0, CADENCE_LIMITS.GRATITUDE_MAX),
                 promptQuestion: input.promptQuestion.trim().slice(0, CADENCE_LIMITS.PROMPT_Q_MAX),
@@ -3092,11 +3171,13 @@ function CadenceWorkspace() {
             : j,
         ),
       );
+      rememberCustomMood(input.mood, cleanCustomMood);
       return;
     }
 
     try {
-      await updateJournalEntry(uid, entryId, input);
+      await updateJournalEntry(uid, entryId, { ...input, customMood: cleanCustomMood });
+      rememberCustomMood(input.mood, cleanCustomMood);
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -3463,7 +3544,6 @@ function CadenceWorkspace() {
 
   async function handleUpdateAim(aimId: string, input: AimPayloadInput) {
     if (!uid) return;
-    recordAimVisit(aimId);
     const cleanedMilestones = cleanMilestones(input.milestones);
     const status: AimStatus = input.status ?? 'ACTIVE';
 
@@ -3513,7 +3593,6 @@ function CadenceWorkspace() {
 
   async function handleSetAimStatus(aim: AimItem, status: AimStatus) {
     if (!uid) return;
-    recordAimVisit(aim.id);
     if (isLocalMode) {
       const now = Date.now();
       setAims((prev) =>
@@ -3548,7 +3627,6 @@ function CadenceWorkspace() {
 
   async function handleUpdateAimMilestonesList(aim: AimItem, nextMilestones: SubtaskItem[]) {
     if (!uid) return;
-    recordAimVisit(aim.id);
     const cleaned = cleanMilestones(nextMilestones);
     if (isLocalMode) {
       const now = Date.now();
@@ -3757,8 +3835,6 @@ function CadenceWorkspace() {
       });
     }
 
-    recordAimVisit(destination.aimId);
-
     const toastMessage =
       destination.kind === 'MAIN'
         ? `Moved "${freshSource.title}" to ${msTitle}`
@@ -3893,10 +3969,6 @@ function CadenceWorkspace() {
       );
     }
 
-    if (target.aimId) {
-      recordAimVisit(target.aimId);
-    }
-
     const destLabel =
       target.kind === 'ROOT_TASK'
         ? 'top-level Tasks'
@@ -3917,7 +3989,6 @@ function CadenceWorkspace() {
   }
 
   async function handleCreateMilestoneJournalLog(input: JournalEntryInput) {
-    if (input.aimId) recordAimVisit(input.aimId);
     await handleCreateJournalEntry(input);
     setToast({
       message: 'Saved milestone progress log to Journal',
@@ -3983,7 +4054,6 @@ function CadenceWorkspace() {
   }
 
   async function handleCreateAimJournalLog(input: JournalEntryInput) {
-    if (input.aimId) recordAimVisit(input.aimId);
     await handleCreateJournalEntry(input);
     setToast({
       message: 'Saved aim progress log to Journal',
@@ -4019,6 +4089,259 @@ function CadenceWorkspace() {
     );
   }
 
+  const handleDeleteTasksBatch = useCallback(
+    async (selectedIds: string[]) => {
+      if (!uid || selectedIds.length === 0) return;
+      const curTasks = latestDataRef.current.tasks;
+      const childrenMap = buildChildrenMap(curTasks);
+      const taskIdSet = new Set(curTasks.map((t) => t.id));
+      const validRoots = selectedIds.filter((id) => taskIdSet.has(id));
+      if (validRoots.length === 0) return;
+      const allIdSet = new Set<string>(validRoots);
+      for (const rootId of validRoots) {
+        for (const descId of collectDescendantIds(rootId, childrenMap)) {
+          allIdSet.add(descId);
+        }
+      }
+      const allIds = Array.from(allIdSet);
+      const now = Date.now();
+      setTombstones((prev) => {
+        const nextDeleted = { ...prev.deletedTasks };
+        for (const id of allIds) nextDeleted[id] = now;
+        return { ...prev, deletedTasks: nextDeleted };
+      });
+      setActiveTaskJournalTarget((prev) => (prev && allIdSet.has(prev.taskId) ? null : prev));
+
+      if (isLocalMode) {
+        setTasks((prev) => prev.filter((t) => !allIdSet.has(t.id)));
+        setToast({
+          message: `Deleted ${allIds.length} ${allIds.length === 1 ? 'item' : 'items'}`,
+        });
+        return;
+      }
+
+      try {
+        await deleteCadenceTasksBatch(uid, allIds);
+        setToast({
+          message: `Deleted ${allIds.length} ${allIds.length === 1 ? 'item' : 'items'}`,
+        });
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      }
+    },
+    [uid, isLocalMode],
+  );
+
+  const handleDeleteAimsBatch = useCallback(
+    async (selectedIds: string[]) => {
+      if (!uid || selectedIds.length === 0) return;
+      const idSet = new Set(selectedIds);
+      const now = Date.now();
+      setTombstones((prev) => {
+        const nextDeleted = { ...(prev.deletedAims ?? {}) };
+        for (const id of selectedIds) nextDeleted[id] = now;
+        return { ...prev, deletedAims: nextDeleted };
+      });
+      setActiveAimId((prev) => (prev && idSet.has(prev) ? null : prev));
+      setActiveMilestoneTarget((prev) => (prev && idSet.has(prev.aimId) ? null : prev));
+
+      if (isLocalMode) {
+        setAims((prev) => prev.filter((a) => !idSet.has(a.id)));
+        setToast({
+          message: `Deleted ${selectedIds.length} ${selectedIds.length === 1 ? 'aim' : 'aims'}`,
+        });
+        return;
+      }
+
+      try {
+        await deleteCadenceAimsBatch(uid, selectedIds);
+        setToast({
+          message: `Deleted ${selectedIds.length} ${selectedIds.length === 1 ? 'aim' : 'aims'}`,
+        });
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      }
+    },
+    [uid, isLocalMode],
+  );
+
+  const handleDeleteMilestonesBatch = useCallback(
+    async (aimId: string, milestoneIds: string[]) => {
+      if (!uid || milestoneIds.length === 0) return;
+      const aim = latestDataRef.current.aims.find((a) => a.id === aimId);
+      if (!aim) return;
+      const idSet = new Set(milestoneIds);
+      const nextMilestones = (aim.milestones ?? []).filter((m) => !idSet.has(m.id));
+      await handleUpdateAimMilestonesList(aim, nextMilestones);
+      setActiveMilestoneTarget((prev) =>
+        prev && prev.aimId === aimId && idSet.has(prev.milestoneId) ? null : prev,
+      );
+      setToast({
+        message: `Deleted ${milestoneIds.length} ${milestoneIds.length === 1 ? 'milestone' : 'milestones'}`,
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [uid, isLocalMode],
+  );
+
+  const handleDeleteLegacySubtasksBatch = useCallback(
+    async (taskId: string, subtaskIds: string[]) => {
+      if (!uid || subtaskIds.length === 0) return;
+      const task = latestDataRef.current.tasks.find((t) => t.id === taskId);
+      if (!task) return;
+      const idSet = new Set(subtaskIds);
+      const nextSubtasks = (task.subtasks ?? []).filter((s) => !idSet.has(s.id));
+      if (isLocalMode) {
+        const now = Date.now();
+        setTasks((prev) =>
+          prev.map((t) =>
+            t.id === taskId ? { ...t, subtasks: nextSubtasks, localUpdatedAtMillis: now } : t,
+          ),
+        );
+      } else {
+        try {
+          await updateCadenceTaskSubtasks(uid, taskId, cleanSubtasks(nextSubtasks));
+        } catch (err) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
+      }
+      setToast({
+        message: `Deleted ${subtaskIds.length} ${subtaskIds.length === 1 ? 'subtask' : 'subtasks'}`,
+      });
+    },
+    [uid, isLocalMode],
+  );
+
+  const handleDeleteLegacySubtaskChildrenBatch = useCallback(
+    async (taskId: string, subtaskId: string, childIds: string[]) => {
+      if (!uid || childIds.length === 0) return;
+      const task = latestDataRef.current.tasks.find((t) => t.id === taskId);
+      if (!task) return;
+      const idSet = new Set(childIds);
+      const nextSubtasks = (task.subtasks ?? []).map((s) =>
+        s.id === subtaskId
+          ? { ...s, children: (s.children ?? []).filter((ch) => !idSet.has(ch.id)) }
+          : s,
+      );
+      if (isLocalMode) {
+        const now = Date.now();
+        setTasks((prev) =>
+          prev.map((t) =>
+            t.id === taskId ? { ...t, subtasks: nextSubtasks, localUpdatedAtMillis: now } : t,
+          ),
+        );
+      } else {
+        try {
+          await updateCadenceTaskSubtasks(uid, taskId, cleanSubtasks(nextSubtasks));
+        } catch (err) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
+      }
+      setToast({
+        message: `Deleted ${childIds.length} ${childIds.length === 1 ? 'subtask' : 'subtasks'}`,
+      });
+    },
+    [uid, isLocalMode],
+  );
+
+  const handleRequestBulkDeleteConfirm = useCallback(() => {
+    if (!bulkSession || bulkSession.selectedIds.size === 0) return;
+    const ids = Array.from(bulkSession.selectedIds);
+    const count = ids.length;
+    if (bulkSession.scope === 'tasks') {
+      const descCount = bulkTaskRollup.descendantIds.length;
+      const total = bulkTaskRollup.allIds.length || count;
+      const extraNote =
+        descCount > 0
+          ? ` This also deletes ${descCount} nested ${descCount === 1 ? 'subtask' : 'subtasks'} underneath (${total} total).`
+          : '';
+      setPendingDeleteConfirm({
+        title: `Delete ${total} ${total === 1 ? 'item' : 'items'}?`,
+        message: `Are you sure you want to permanently delete ${count} selected ${count === 1 ? 'item' : 'items'}?${extraNote}`,
+        confirmLabel: `Delete ${total}`,
+        onConfirm: async () => {
+          const toDelete = [...bulkTaskRollup.allIds];
+          cancelBulkSelection();
+          await handleDeleteTasksBatch(toDelete);
+        },
+      });
+      return;
+    }
+
+    if (bulkSession.scope === 'aims') {
+      setPendingDeleteConfirm({
+        title: `Delete ${count} ${count === 1 ? 'aim' : 'aims'}?`,
+        message: `Are you sure you want to permanently delete ${count} selected ${count === 1 ? 'aim' : 'aims'} and their milestones?`,
+        confirmLabel: `Delete ${count} ${count === 1 ? 'aim' : 'aims'}`,
+        onConfirm: async () => {
+          cancelBulkSelection();
+          await handleDeleteAimsBatch(ids);
+        },
+      });
+      return;
+    }
+
+    if (bulkSession.scope === 'milestones' && bulkSession.containerId) {
+      const aimId = bulkSession.containerId;
+      const label = bulkSession.containerLabel ? ` from "${bulkSession.containerLabel}"` : '';
+      setPendingDeleteConfirm({
+        title: `Delete ${count} ${count === 1 ? 'milestone' : 'milestones'}?`,
+        message: `Are you sure you want to permanently delete ${count} selected ${count === 1 ? 'milestone' : 'milestones'}${label}?`,
+        confirmLabel: `Delete ${count}`,
+        onConfirm: async () => {
+          cancelBulkSelection();
+          await handleDeleteMilestonesBatch(aimId, ids);
+        },
+      });
+      return;
+    }
+
+    if (bulkSession.scope === 'legacySubtasks' && bulkSession.containerId) {
+      const taskId = bulkSession.containerId;
+      const label = bulkSession.containerLabel ? ` from "${bulkSession.containerLabel}"` : '';
+      setPendingDeleteConfirm({
+        title: `Delete ${count} ${count === 1 ? 'subtask' : 'subtasks'}?`,
+        message: `Are you sure you want to permanently delete ${count} selected ${count === 1 ? 'subtask' : 'subtasks'}${label}?`,
+        confirmLabel: `Delete ${count}`,
+        onConfirm: async () => {
+          cancelBulkSelection();
+          await handleDeleteLegacySubtasksBatch(taskId, ids);
+        },
+      });
+      return;
+    }
+
+    if (
+      bulkSession.scope === 'legacySubtaskChildren' &&
+      bulkSession.containerId &&
+      bulkSession.subContainerId
+    ) {
+      const taskId = bulkSession.containerId;
+      const subId = bulkSession.subContainerId;
+      const label = bulkSession.containerLabel ? ` from "${bulkSession.containerLabel}"` : '';
+      setPendingDeleteConfirm({
+        title: `Delete ${count} ${count === 1 ? 'subtask' : 'subtasks'}?`,
+        message: `Are you sure you want to permanently delete ${count} selected ${count === 1 ? 'subtask' : 'subtasks'}${label}?`,
+        confirmLabel: `Delete ${count}`,
+        onConfirm: async () => {
+          cancelBulkSelection();
+          await handleDeleteLegacySubtaskChildrenBatch(taskId, subId, ids);
+        },
+      });
+    }
+  }, [
+    bulkSession,
+    bulkTaskRollup,
+    cancelBulkSelection,
+    handleDeleteTasksBatch,
+    handleDeleteAimsBatch,
+    handleDeleteMilestonesBatch,
+    handleDeleteLegacySubtasksBatch,
+    handleDeleteLegacySubtaskChildrenBatch,
+  ]);
+
   const confirmDeleteTask = useCallback(
     (task: TaskItem) => {
       const descendantCount = collectDescendantIds(
@@ -4033,11 +4356,21 @@ function CadenceWorkspace() {
         title: 'Delete task?',
         message: `Are you sure you want to delete "${task.title}"?${extraNote}`,
         confirmLabel: descendantCount > 0 ? `Delete task (${descendantCount + 1})` : 'Delete task',
+        secondaryAction: {
+          label: 'Select multiple',
+          onClick: () => {
+            setPendingDeleteConfirm(null);
+            startBulkSelection({
+              scope: 'tasks',
+              initialId: task.id,
+            });
+          },
+        },
         onConfirm: () => handleDeleteTask(task),
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [uid, isLocalMode],
+    [uid, isLocalMode, startBulkSelection],
   );
 
   const confirmDeleteSubtask = useCallback(
@@ -4047,11 +4380,23 @@ function CadenceWorkspace() {
         title: 'Delete subtask?',
         message: `Are you sure you want to delete "${subTitle}" from "${task.title}"?`,
         confirmLabel: 'Delete subtask',
+        secondaryAction: {
+          label: 'Select multiple',
+          onClick: () => {
+            setPendingDeleteConfirm(null);
+            startBulkSelection({
+              scope: 'legacySubtasks',
+              containerId: task.id,
+              containerLabel: task.title,
+              initialId: subtaskId,
+            });
+          },
+        },
         onConfirm: () => handleDeleteSubtask(task, subtaskId),
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [uid, isLocalMode, tasks],
+    [uid, isLocalMode, tasks, startBulkSelection],
   );
 
   const confirmDeleteSubtaskChild = useCallback(
@@ -4063,11 +4408,24 @@ function CadenceWorkspace() {
         title: 'Delete subtask?',
         message: `Are you sure you want to delete "${childTitle}" from "${parentSub?.title ?? task.title}"?`,
         confirmLabel: 'Delete subtask',
+        secondaryAction: {
+          label: 'Select multiple',
+          onClick: () => {
+            setPendingDeleteConfirm(null);
+            startBulkSelection({
+              scope: 'legacySubtaskChildren',
+              containerId: task.id,
+              subContainerId: subtaskId,
+              containerLabel: parentSub?.title ?? task.title,
+              initialId: childId,
+            });
+          },
+        },
         onConfirm: () => handleDeleteSubtaskChild(task, subtaskId, childId),
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [uid, isLocalMode, tasks],
+    [uid, isLocalMode, tasks, startBulkSelection],
   );
 
   const confirmDeleteBlock = useCallback(
@@ -4116,11 +4474,23 @@ function CadenceWorkspace() {
         title: 'Delete milestone?',
         message: `Are you sure you want to delete "${msTitle}" from "${aim.title}"?`,
         confirmLabel: 'Delete milestone',
+        secondaryAction: {
+          label: 'Select multiple',
+          onClick: () => {
+            setPendingDeleteConfirm(null);
+            startBulkSelection({
+              scope: 'milestones',
+              containerId: aim.id,
+              containerLabel: aim.title,
+              initialId: milestoneId,
+            });
+          },
+        },
         onConfirm: () => handleDeleteAimMilestone(aim, milestoneId),
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [uid, isLocalMode, aims],
+    [uid, isLocalMode, aims, startBulkSelection],
   );
 
   const confirmDeleteAim = useCallback(
@@ -4129,11 +4499,21 @@ function CadenceWorkspace() {
         title: 'Delete aim?',
         message: `Are you sure you want to delete "${aim.title}" and its milestones?`,
         confirmLabel: 'Delete aim',
+        secondaryAction: {
+          label: 'Select multiple',
+          onClick: () => {
+            setPendingDeleteConfirm(null);
+            startBulkSelection({
+              scope: 'aims',
+              initialId: aim.id,
+            });
+          },
+        },
         onConfirm: () => handleDeleteAim(aim),
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [uid, isLocalMode],
+    [uid, isLocalMode, startBulkSelection],
   );
 
   async function handleDeleteAim(aim: AimItem) {
@@ -4277,6 +4657,7 @@ function CadenceWorkspace() {
         <CadenceSidebar
           activeTab={activeTab}
           onSelectTab={(tab) => {
+            cancelBulkSelection();
             setActiveTaskJournalTarget(null);
             setDayJournalTarget(null);
             setActiveMotivationOpen(false);
@@ -4342,31 +4723,6 @@ function CadenceWorkspace() {
                 {todayBlocksCount} {todayBlocksCount === 1 ? 'block' : 'blocks'} today
               </span>
             </div>
-
-            {preferences.wifiPhoneUrl.trim() && (
-              <button
-                type="button"
-                disabled={isQuickSyncing}
-                onClick={() => void handleQuickSyncFromHeader()}
-                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-[#149E73] hover:bg-[#0F835F] disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer"
-              >
-                <Wifi className={`w-3.5 h-3.5 ${isQuickSyncing ? 'animate-pulse' : ''}`} />
-                <span>{isQuickSyncing ? 'Syncing...' : 'Sync Phone'}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setWifiModalOpen(true)}
-              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl border border-[#D5DCE6] dark:border-[#2E3442] bg-white dark:bg-[#1C2029] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] hover:border-[#BFC8D8] dark:hover:border-[#3A4254] text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer"
-            >
-              <Wifi
-                className={`w-3.5 h-3.5 ${
-                  wsConnected ? 'text-[#149E73]' : 'text-[#D97706]'
-                }`}
-              />
-              <span className="hidden sm:inline">Wi-Fi Setup</span>
-            </button>
           </div>
         </header>
 
@@ -4411,6 +4767,7 @@ function CadenceWorkspace() {
                   aims={aims}
                   blocks={blocks}
                   journalEntries={journalEntries}
+                  customMoods={preferences.customMoods ?? []}
                   backLabel={resolvedActiveTaskJournal.returnLabel}
                   onBack={() => {
                     const ret = resolvedActiveTaskJournal;
@@ -4494,6 +4851,7 @@ function CadenceWorkspace() {
                   aims={aims}
                   tasks={tasks}
                   journalEntries={journalEntries}
+                  customMoods={preferences.customMoods ?? []}
                   onBack={() => {
                     const retTab = dayJournalTarget.returnTab;
                     setDayJournalTarget(null);
@@ -4545,6 +4903,7 @@ function CadenceWorkspace() {
                   journalEntries={journalEntries}
                   aims={aims}
                   motivations={motivations}
+                  motivationLabel={preferences.motivationLabel}
                   onOpenMotivation={() => setActiveMotivationOpen(true)}
                   scheduledBlockTaskIds={scheduledBlockTaskIds}
                   onToggleTask={handleToggleTask}
@@ -4585,6 +4944,7 @@ function CadenceWorkspace() {
                     tasks={tasks}
                     blocks={blocks}
                     journalEntries={journalEntries}
+                    customMoods={preferences.customMoods ?? []}
                     backLabel={
                       resolvedActiveAim && resolvedActiveAim.id === resolvedActiveMilestone.aim.id
                         ? `Back to ${resolvedActiveAim.title}`
@@ -4638,6 +4998,7 @@ function CadenceWorkspace() {
                     tasks={tasks}
                     blocks={blocks}
                     journalEntries={journalEntries}
+                    customMoods={preferences.customMoods ?? []}
                     onBack={() => setActiveAimId(null)}
                     onUpdateAim={handleUpdateAim}
                     onSetAimStatus={handleSetAimStatus}
@@ -4851,6 +5212,7 @@ function CadenceWorkspace() {
               {activeTab === 'journal' && (
                 <JournalView
                   entries={journalEntries}
+                  customMoods={preferences.customMoods ?? []}
                   ledgerEntries={ledgerEntries}
                   aims={aims}
                   tasks={tasks}
@@ -4912,6 +5274,9 @@ function CadenceWorkspace() {
                   onOpenDesktopFile={handleOpenDesktopFile}
                   onSaveToDesktopFileNow={handleSaveToDesktopFileNow}
                   hostStatus={hostStatus}
+                  wsConnected={wsConnected}
+                  isQuickSyncing={isQuickSyncing}
+                  onQuickSyncPhone={() => void handleQuickSyncFromHeader()}
                   onOpenWifiHost={() => setWifiModalOpen(true)}
                   onLinkGoogleAccount={() => void handleSignIn()}
                   onOpenTimeBlocks={() => setActiveTab('blocks')}
@@ -5085,6 +5450,13 @@ function CadenceWorkspace() {
         );
       })()}
 
+      {/* Shared Sticky Bottom Multi-Select Action Bar */}
+      <BulkSelectBar
+        nestedDescendantCount={bulkTaskRollup.descendantIds.length}
+        confirmDialogOpen={pendingDeleteConfirm !== null}
+        onRequestDelete={handleRequestBulkDeleteConfirm}
+      />
+
       {/* Shared In-App Delete Confirmation Dialog */}
       <DiscardConfirmDialog
         open={pendingDeleteConfirm !== null}
@@ -5095,6 +5467,7 @@ function CadenceWorkspace() {
         }
         confirmLabel={pendingDeleteConfirm?.confirmLabel ?? 'Delete'}
         cancelLabel="Cancel"
+        secondaryAction={pendingDeleteConfirm?.secondaryAction}
         onCancel={() => setPendingDeleteConfirm(null)}
         onConfirm={() => {
           const current = pendingDeleteConfirm;
@@ -5108,7 +5481,9 @@ function CadenceWorkspace() {
         <div
           role="status"
           aria-live="polite"
-          className="cadence-toast fixed bottom-5 right-5 z-50 bg-[#181B22] dark:bg-[#232834] text-white border border-[#2E3442] dark:border-[#3A4254] px-4 py-2.5 rounded-xl flex items-center gap-3.5 text-xs font-medium shadow-lg"
+          className={`cadence-toast fixed right-5 z-50 bg-[#181B22] dark:bg-[#232834] text-white border border-[#2E3442] dark:border-[#3A4254] px-4 py-2.5 rounded-xl flex items-center gap-3.5 text-xs font-medium shadow-lg ${
+            bulkSession ? 'bottom-20' : 'bottom-5'
+          }`}
         >
           <span className="max-w-[320px] truncate">{toast.message}</span>
           {(toast.undoTask || toast.undoLedgerEntry) && (
@@ -5143,7 +5518,9 @@ function CadenceWorkspace() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <CadenceWorkspace />
+      <BulkSelectProvider>
+        <CadenceWorkspace />
+      </BulkSelectProvider>
     </ErrorBoundary>
   );
 }

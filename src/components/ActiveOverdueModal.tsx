@@ -43,6 +43,11 @@ import type {
   TaskPriority,
 } from '../types/cadence';
 import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
+import {
+  BulkSelectCheckbox,
+  useBulkSelect,
+  useRegisterBulkVisibleIds,
+} from './BulkSelectContext';
 
 export type ActiveOverdueModalMode = 'active' | 'overdue';
 
@@ -88,6 +93,13 @@ export function ActiveOverdueModal({
   const nowMillis = Date.now();
   const todayKey = getTodayDayKey();
   const getDoubleTap = useDoubleTapList();
+  const {
+    session: bulkSession,
+    isScopeActive: isBulkScopeActive,
+    isSelected: isBulkSelected,
+    toggleItem: toggleBulkItem,
+  } = useBulkSelect();
+  const isBulkTasksActive = isBulkScopeActive('tasks');
 
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
   const [rescheduleTaskId, setRescheduleTaskId] = useState<string | null>(null);
@@ -156,6 +168,31 @@ export function ActiveOverdueModal({
     };
   }, [tasks, nowMillis]);
 
+  const displayedEntriesForBulk = mode === 'overdue' ? overdueEntries : activeTodayEntries;
+  const visibleModalTaskIds = useMemo(
+    () =>
+      displayedEntriesForBulk
+        .filter((e): e is { kind: 'task'; key: string; priority: TaskPriority; dueAtMillis: number; task: TaskItem } => e.kind === 'task')
+        .map((e) => e.task.id),
+    [displayedEntriesForBulk],
+  );
+  useRegisterBulkVisibleIds('tasks', visibleModalTaskIds, null, null, isBulkTasksActive);
+
+  const activeLegacySubParentId =
+    bulkSession?.scope === 'legacySubtasks' ? bulkSession.containerId : null;
+  const visibleLegacySubIds = useMemo(() => {
+    if (!activeLegacySubParentId) return [];
+    const owner = tasks.find((t) => t.id === activeLegacySubParentId);
+    return (owner?.subtasks ?? []).map((s) => s.id);
+  }, [activeLegacySubParentId, tasks]);
+  useRegisterBulkVisibleIds(
+    'legacySubtasks',
+    visibleLegacySubIds,
+    activeLegacySubParentId,
+    null,
+    Boolean(activeLegacySubParentId),
+  );
+
   async function handleConfirmMove(target: ModalEntry) {
     if (!rescheduleDate) {
       setRescheduleError('Select a new date.');
@@ -197,52 +234,75 @@ export function ActiveOverdueModal({
     const expanded = Boolean(expandedTaskIds[task.id]);
     const isRescheduling = rescheduleTaskId === task.id;
     const dueLabel = formatDueAtMillis(task.dueAtMillis);
+    const isTaskBulkSelected =
+      isBulkTasksActive && isBulkSelected('tasks', task.id);
 
     return (
       <div
         key={task.id}
-        onClick={() =>
+        onClick={() => {
+          if (isBulkTasksActive) {
+            toggleBulkItem(task.id);
+            return;
+          }
           setExpandedTaskIds((prev) => ({
             ...prev,
             [task.id]: !prev[task.id],
-          }))
+          }));
+        }}
+        {...(!isBulkTasksActive
+          ? getDoubleTap(
+              `aotask_${task.id}`,
+              onOpenTaskJournal
+                ? () => onOpenTaskJournal(task, null)
+                : () => onOpenTaskEditor(task),
+            )
+          : {})}
+        title={
+          isBulkTasksActive
+            ? 'Click to select or deselect task'
+            : 'Double-tap to open Task Progress Journal'
         }
-        {...getDoubleTap(
-          `aotask_${task.id}`,
-          onOpenTaskJournal
-            ? () => onOpenTaskJournal(task, null)
-            : () => onOpenTaskEditor(task),
-        )}
-        title="Double-tap to open Task Progress Journal"
-        className="py-3 px-1 space-y-2.5 cursor-pointer select-none"
+        className={`py-3 px-2 space-y-2.5 cursor-pointer select-none rounded-xl transition-colors ${
+          isTaskBulkSelected ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A]' : ''
+        }`}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (locked) {
-                  setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
-                }
-                onToggleTask(task);
-              }}
-              onDoubleClick={(e) => e.stopPropagation()}
-              aria-label={`Toggle "${task.title}"`}
-              className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
-                doneToday
-                  ? 'bg-[#149E73] border-[#149E73] text-white'
-                  : locked
-                    ? 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-[#5E6678]'
-                    : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA]'
-              }`}
-            >
-              {doneToday ? (
-                <Check className="w-3.5 h-3.5" />
-              ) : locked ? (
-                <Lock className="w-3 h-3" />
-              ) : null}
-            </button>
+            {isBulkTasksActive ? (
+              <BulkSelectCheckbox
+                checked={isTaskBulkSelected}
+                onToggle={() => toggleBulkItem(task.id)}
+                label={`task "${task.title}"`}
+                className="mt-0.5"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (locked) {
+                    setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
+                  }
+                  onToggleTask(task);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+                aria-label={`Toggle "${task.title}"`}
+                className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
+                  doneToday
+                    ? 'bg-[#149E73] border-[#149E73] text-white'
+                    : locked
+                      ? 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-[#5E6678]'
+                      : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA]'
+                }`}
+              >
+                {doneToday ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : locked ? (
+                  <Lock className="w-3 h-3" />
+                ) : null}
+              </button>
+            )}
 
             <div className="min-w-0 flex-1">
               <p
@@ -413,28 +473,52 @@ export function ActiveOverdueModal({
               const subCat = resolveSubtaskCategory(sub, effectiveParent);
               const subDue = formatDueAtMillis(sub.dueAtMillis);
               const subOver = !subDone && sub.dueAtMillis != null && sub.dueAtMillis < nowMillis;
+              const isSubBulkActive = isBulkScopeActive('legacySubtasks', task.id);
+              const isSubBulkSelected =
+                isSubBulkActive && isBulkSelected('legacySubtasks', sub.id, task.id);
               return (
                 <li
                   key={sub.id}
-                  {...getDoubleTap(
-                    `aosub_${task.id}_${sub.id}`,
-                    onOpenTaskJournal
-                      ? () => onOpenTaskJournal(task, sub)
-                      : onOpenSubtaskEditor
-                        ? () => onOpenSubtaskEditor(task, sub)
-                        : undefined,
-                  )}
-                  title="Double-tap to open Subtask Progress Journal"
-                  className="text-xs flex items-start justify-between gap-2 py-2 px-3 first:rounded-t-xl last:rounded-b-xl hover:bg-[#EEF1F7] dark:hover:bg-[#1F2430] transition-colors cursor-pointer"
+                  onClick={isSubBulkActive ? () => toggleBulkItem(sub.id) : undefined}
+                  {...(!isSubBulkActive
+                    ? getDoubleTap(
+                        `aosub_${task.id}_${sub.id}`,
+                        onOpenTaskJournal
+                          ? () => onOpenTaskJournal(task, sub)
+                          : onOpenSubtaskEditor
+                            ? () => onOpenSubtaskEditor(task, sub)
+                            : undefined,
+                      )
+                    : {})}
+                  title={
+                    isSubBulkActive
+                      ? 'Click to select or deselect subtask'
+                      : 'Double-tap to open Subtask Progress Journal'
+                  }
+                  className={`text-xs flex items-start justify-between gap-2 py-2 px-3 first:rounded-t-xl last:rounded-b-xl transition-colors cursor-pointer ${
+                    isSubBulkSelected
+                      ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A]'
+                      : 'hover:bg-[#EEF1F7] dark:hover:bg-[#1F2430]'
+                  }`}
                 >
                   <div className="flex items-start gap-2 min-w-0 flex-1">
-                    <input
-                      type="checkbox"
-                      checked={subDone}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      onChange={() => void onToggleSubtask(task, sub.id)}
-                      className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
-                    />
+                    {isSubBulkActive ? (
+                      <BulkSelectCheckbox
+                        size="sm"
+                        checked={isSubBulkSelected}
+                        onToggle={() => toggleBulkItem(sub.id)}
+                        label={`subtask "${sub.title}"`}
+                        className="mt-0.5"
+                      />
+                    ) : (
+                      <input
+                        type="checkbox"
+                        checked={subDone}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onChange={() => void onToggleSubtask(task, sub.id)}
+                        className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                      />
+                    )}
                     <div className="min-w-0 flex-1">
                       <span
                         className={`block truncate ${
@@ -497,35 +581,57 @@ export function ActiveOverdueModal({
   function renderSubtaskEntryRow(entry: ProjectedSubtaskEntry, isOverdue: boolean) {
     const isRescheduling = rescheduleTaskId === entry.key;
     const dueLabel = formatDueAtMillis(entry.dueAtMillis);
+    const isSubBulkActive = isBulkScopeActive('legacySubtasks', entry.parentTask.id);
+    const isSubBulkSelected =
+      isSubBulkActive &&
+      isBulkSelected('legacySubtasks', entry.subtask.id, entry.parentTask.id);
 
     return (
       <div
         key={entry.key}
-        {...getDoubleTap(
-          `aops_${entry.key}`,
-          onOpenTaskJournal
-            ? () => onOpenTaskJournal(entry.parentTask, entry.subtask)
-            : onOpenSubtaskEditor
-              ? () => onOpenSubtaskEditor(entry.parentTask, entry.subtask)
-              : undefined,
-        )}
-        title="Double-tap to open Subtask Progress Journal"
-        className="py-3 px-1 space-y-2.5 cursor-pointer select-none"
+        onClick={isSubBulkActive ? () => toggleBulkItem(entry.subtask.id) : undefined}
+        {...(!isSubBulkActive
+          ? getDoubleTap(
+              `aops_${entry.key}`,
+              onOpenTaskJournal
+                ? () => onOpenTaskJournal(entry.parentTask, entry.subtask)
+                : onOpenSubtaskEditor
+                  ? () => onOpenSubtaskEditor(entry.parentTask, entry.subtask)
+                  : undefined,
+            )
+          : {})}
+        title={
+          isSubBulkActive
+            ? 'Click to select or deselect subtask'
+            : 'Double-tap to open Subtask Progress Journal'
+        }
+        className={`py-3 px-2 space-y-2.5 cursor-pointer select-none rounded-xl transition-colors ${
+          isSubBulkSelected ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A]' : ''
+        }`}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void onToggleSubtask(entry.parentTask, entry.subtask.id);
-              }}
-              onDoubleClick={(e) => e.stopPropagation()}
-              aria-label={`Toggle subtask "${entry.title}"`}
-              className="mt-0.5 w-5 h-5 rounded-md border-[1.5px] border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA] flex items-center justify-center shrink-0 cursor-pointer"
-            >
-              {entry.completed ? <Check className="w-3.5 h-3.5" /> : null}
-            </button>
+            {isSubBulkActive ? (
+              <BulkSelectCheckbox
+                checked={isSubBulkSelected}
+                onToggle={() => toggleBulkItem(entry.subtask.id)}
+                label={`subtask "${entry.title}"`}
+                className="mt-0.5"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onToggleSubtask(entry.parentTask, entry.subtask.id);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+                aria-label={`Toggle subtask "${entry.title}"`}
+                className="mt-0.5 w-5 h-5 rounded-md border-[1.5px] border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA] flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                {entry.completed ? <Check className="w-3.5 h-3.5" /> : null}
+              </button>
+            )}
 
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate">

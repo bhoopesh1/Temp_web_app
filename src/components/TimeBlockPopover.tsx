@@ -42,6 +42,11 @@ import {
   type TimeBlockItem,
 } from '../types/cadence';
 import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
+import {
+  BulkSelectCheckbox,
+  useBulkSelect,
+  useRegisterBulkVisibleIds,
+} from './BulkSelectContext';
 
 export type PopoverPlacement = 'side-right' | 'side-left' | 'down' | 'up';
 
@@ -110,6 +115,22 @@ export function TimeBlockPopover({
     setSubtaskDraft('');
     setNoteStepDraft('');
   }, [block?.id]);
+
+  const {
+    isScopeActive: isBulkScopeActive,
+    isSelected: isBulkSelected,
+    toggleItem: toggleBulkItem,
+  } = useBulkSelect();
+  const isSubBulkActive = Boolean(
+    linkedTask && isBulkScopeActive('legacySubtasks', linkedTask.id),
+  );
+  useRegisterBulkVisibleIds(
+    'legacySubtasks',
+    (linkedTask?.subtasks ?? []).map((s) => s.id),
+    linkedTask?.id ?? null,
+    null,
+    Boolean(anchorEl && block && isSubBulkActive),
+  );
 
   const isDirty = subtaskDraft.length > 0 || noteStepDraft.length > 0;
   const dismissGuard = useModalDismissGuard({
@@ -488,29 +509,46 @@ export function TimeBlockPopover({
                   const subDue = formatDueAtMillis(sub.dueAtMillis);
                   const subOver =
                     !subDone && sub.dueAtMillis != null && sub.dueAtMillis < Date.now();
+                  const isSubBulkSelected =
+                    isSubBulkActive &&
+                    isBulkSelected('legacySubtasks', sub.id, linkedTask.id);
                   return (
                     <li
                       key={sub.id}
+                      onClick={isSubBulkActive ? () => toggleBulkItem(sub.id) : undefined}
                       onDoubleClick={() => {
+                        if (isSubBulkActive) return;
                         if (onOpenSubtaskEditor) {
                           onClose();
                           onOpenSubtaskEditor(linkedTask, sub);
                         }
                       }}
                       className={`flex items-start justify-between gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border cursor-pointer ${
-                        linkedSubtask?.id === sub.id
-                          ? 'bg-[#E7EEFF]/45 dark:bg-[#1E326E]/30 border-[#4772FA]/45'
-                          : 'bg-[#F6F7FB] dark:bg-[#181B22] border-[#E7ECF3] dark:border-[#272C38]'
+                        isSubBulkSelected
+                          ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] border-[#4772FA] dark:border-[#6C92FF]'
+                          : linkedSubtask?.id === sub.id
+                            ? 'bg-[#E7EEFF]/45 dark:bg-[#1E326E]/30 border-[#4772FA]/45'
+                            : 'bg-[#F6F7FB] dark:bg-[#181B22] border-[#E7ECF3] dark:border-[#272C38]'
                       }`}
                     >
                       <div className="flex items-start gap-2 min-w-0 flex-1">
-                        <input
-                          type="checkbox"
-                          checked={subDone}
-                          onDoubleClick={(e) => e.stopPropagation()}
-                          onChange={() => void onToggleSubtask(linkedTask, sub.id, block.dayKey)}
-                          className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
-                        />
+                        {isSubBulkActive ? (
+                          <BulkSelectCheckbox
+                            size="sm"
+                            checked={isSubBulkSelected}
+                            onToggle={() => toggleBulkItem(sub.id)}
+                            label={`subtask "${sub.title}"`}
+                            className="mt-0.5"
+                          />
+                        ) : (
+                          <input
+                            type="checkbox"
+                            checked={subDone}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            onChange={() => void onToggleSubtask(linkedTask, sub.id, block.dayKey)}
+                            className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                          />
+                        )}
                         <div className="min-w-0 flex-1">
                           <span
                             className={`block break-words ${

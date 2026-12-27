@@ -134,6 +134,10 @@ interface DiscardConfirmDialogProps {
   message?: string;
   confirmLabel?: string;
   cancelLabel?: string;
+  secondaryAction?: {
+    label: string;
+    onClick: () => void;
+  };
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -144,6 +148,7 @@ export function DiscardConfirmDialog({
   message = 'You have entered changes in this window. If you close it now, your unsaved input will be lost.',
   confirmLabel = 'Discard & close',
   cancelLabel = 'Keep editing',
+  secondaryAction,
   onCancel,
   onConfirm,
 }: DiscardConfirmDialogProps) {
@@ -166,7 +171,7 @@ export function DiscardConfirmDialog({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="cadence-modal w-full max-w-sm bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2E3442] rounded-2xl shadow-xl p-5 space-y-4"
+        className="cadence-modal w-full max-w-md bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2E3442] rounded-2xl shadow-xl p-5 space-y-4"
       >
         <div className="flex items-start gap-3">
           <div className="w-9 h-9 rounded-xl bg-[#FDE8E9] dark:bg-[#561B21] text-[#E13B44] dark:text-[#FF6B72] flex items-center justify-center shrink-0">
@@ -185,7 +190,16 @@ export function DiscardConfirmDialog({
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 pt-1">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          {secondaryAction && (
+            <button
+              type="button"
+              onClick={secondaryAction.onClick}
+              className="px-3.5 py-2 rounded-xl border border-[#C7D6FE] dark:border-[#3A4D7C] bg-[#EEF3FF] dark:bg-[#1E2A4A] hover:bg-[#E1EAFF] dark:hover:bg-[#26365E] text-xs font-medium text-[#2F5BE3] dark:text-[#A8C0FF] whitespace-nowrap cursor-pointer mr-auto"
+            >
+              {secondaryAction.label}
+            </button>
+          )}
           <button
             type="button"
             autoFocus

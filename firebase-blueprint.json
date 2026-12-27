@@ -232,8 +232,13 @@
         },
         "mood": {
           "type": "string",
-          "enum": ["RADIANT", "GOOD", "CALM", "REFLECTIVE", "TIRED", "STRESSED"],
+          "enum": ["RADIANT", "GOOD", "CALM", "REFLECTIVE", "TIRED", "STRESSED", "OTHER"],
           "description": "Emotional state check-in for the journal entry."
+        },
+        "customMood": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional user-defined mood label when mood is OTHER (0-32 characters)."
         },
         "energyLevel": {
           "type": "integer",

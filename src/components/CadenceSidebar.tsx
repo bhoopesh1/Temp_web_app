@@ -9,7 +9,6 @@ import {
   Sun,
   Target,
   View,
-  Wifi,
 } from 'lucide-react';
 import type { CadenceTab } from '../types/cadence';
 
@@ -42,8 +41,8 @@ export function CadenceSidebar({
   userDisplayName,
   userEmail,
   isGuest,
-  wifiHostOnline,
-  onOpenWifiHost,
+  wifiHostOnline: _wifiHostOnline,
+  onOpenWifiHost: _onOpenWifiHost,
   onSignOut,
 }: CadenceSidebarProps) {
   const navItems: {
@@ -132,31 +131,8 @@ export function CadenceSidebar({
         </nav>
       </div>
 
-      {/* Wi-Fi Host Status + Account Footer */}
-      <div className="p-3.5 border-t border-[#DCE2EC] dark:border-[#242936] space-y-2.5">
-        <button
-          type="button"
-          onClick={onOpenWifiHost}
-          className="w-full min-h-[38px] px-3 py-2 rounded-xl border border-[#D5DCE6] dark:border-[#2C3240] bg-white/90 dark:bg-[#1C2029] hover:bg-white dark:hover:bg-[#232834] hover:border-[#BFC8D8] dark:hover:border-[#3A4254] flex items-center justify-between gap-2 text-xs transition-colors duration-150 cursor-pointer"
-        >
-          <span className="flex items-center gap-2 min-w-0">
-            <Wifi
-              className={`w-3.5 h-3.5 shrink-0 ${
-                wifiHostOnline
-                  ? 'text-[#149E73] dark:text-[#34D399]'
-                  : 'text-[#D97706] dark:text-[#FBBF24]'
-              }`}
-            />
-            <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8] truncate">
-              {wifiHostOnline ? 'Wi-Fi Host Ready' : 'Wi-Fi Connecting'}
-            </span>
-          </span>
-          <span
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              wifiHostOnline ? 'bg-[#149E73]' : 'bg-[#D97706]'
-            }`}
-          />
-        </button>
+      {/* Account Footer */}
+      <div className="p-3.5 border-t border-[#DCE2EC] dark:border-[#242936]">
 
         <div className="flex items-center justify-between gap-2 px-1">
           <div className="min-w-0">

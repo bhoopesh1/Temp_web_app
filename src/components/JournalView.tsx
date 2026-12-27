@@ -16,7 +16,6 @@ import {
   Plus,
   Repeat,
   Search,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -49,8 +48,8 @@ import {
 } from '../lib/cadenceLogic';
 import {
   CADENCE_LIMITS,
-  GUIDED_PROMPTS,
-  JOURNAL_MOOD_META,
+  PRESET_JOURNAL_MOODS,
+  resolveJournalMoodMeta,
   type AimItem,
   type JournalEntryItem,
   type JournalMood,
@@ -67,6 +66,7 @@ import { JournalAllotmentCalendar } from './JournalAllotmentCalendar';
 import { LendingRentalsSection } from './LendingRentalsSection';
 import { WeeklyProgressSection } from './WeeklyProgressSection';
 import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard';
+import { MoodSelector } from './MoodSelector';
 
 export type JournalSection = 'reflections' | 'weekly' | 'ledger';
 
@@ -78,6 +78,7 @@ const DAILY_PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
 
 interface JournalViewProps {
   entries: JournalEntryItem[];
+  customMoods?: string[];
   ledgerEntries: LedgerEntryItem[];
   aims?: AimItem[];
   tasks?: TaskItem[];
@@ -120,17 +121,9 @@ interface JournalViewProps {
   onCreateDailyTask?: () => void;
 }
 
-const ALL_MOODS: JournalMood[] = [
-  'RADIANT',
-  'GOOD',
-  'CALM',
-  'REFLECTIVE',
-  'TIRED',
-  'STRESSED',
-];
-
 export function JournalView({
   entries,
+  customMoods = [],
   ledgerEntries,
   aims = [],
   tasks = [],
@@ -171,6 +164,7 @@ export function JournalView({
   const getDoubleTap = useDoubleTapList();
   const [section, setSection] = useState<JournalSection>('reflections');
   const [selectedMood, setSelectedMood] = useState<JournalMood | null>(null);
+  const [selectedCustomMood, setSelectedCustomMood] = useState<string | null>(null);
   const [entryScope, setEntryScope] = useState<'ALL' | 'DAILY' | 'TASKS' | 'MILESTONES'>('ALL');
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -187,10 +181,9 @@ export function JournalView({
   const [formDayKey, setFormDayKey] = useState(todayKey);
   const [formTitle, setFormTitle] = useState('');
   const [formMood, setFormMood] = useState<JournalMood>('CALM');
+  const [formCustomMood, setFormCustomMood] = useState('');
   const [formEnergy, setFormEnergy] = useState(4);
   const [formGratitude, setFormGratitude] = useState('');
-  const [formPromptQ, setFormPromptQ] = useState<string>(GUIDED_PROMPTS[0]);
-  const [formPromptA, setFormPromptA] = useState('');
   const [formContent, setFormContent] = useState('');
   const [formTags, setFormTags] = useState<string[]>([]);
   const [formTagInput, setFormTagInput] = useState('');
@@ -202,10 +195,9 @@ export function JournalView({
     dayKey: string;
     title: string;
     mood: JournalMood;
+    customMood: string;
     energy: number;
     gratitude: string;
-    promptQ: string;
-    promptA: string;
     content: string;
     tags: string[];
     tagInput: string;
@@ -218,10 +210,9 @@ export function JournalView({
         dayKey: formDayKey,
         title: formTitle,
         mood: formMood,
+        customMood: formCustomMood,
         energy: formEnergy,
         gratitude: formGratitude,
-        promptQ: formPromptQ,
-        promptA: formPromptA,
         content: formContent,
         tags: formTags,
         tagInput: formTagInput,
@@ -231,10 +222,9 @@ export function JournalView({
       formDayKey,
       formTitle,
       formMood,
+      formCustomMood,
       formEnergy,
       formGratitude,
-      formPromptQ,
-      formPromptA,
       formContent,
       formTags,
       formTagInput,
@@ -256,10 +246,9 @@ export function JournalView({
     setFormDayKey(prefillDayKey);
     setFormTitle('');
     setFormMood('CALM');
+    setFormCustomMood('');
     setFormEnergy(4);
     setFormGratitude('');
-    setFormPromptQ(GUIDED_PROMPTS[0]);
-    setFormPromptA('');
     setFormContent('');
     setFormTags([]);
     setFormTagInput('');
@@ -269,10 +258,9 @@ export function JournalView({
         dayKey: prefillDayKey,
         title: '',
         mood: 'CALM',
+        customMood: '',
         energy: 4,
         gratitude: '',
-        promptQ: GUIDED_PROMPTS[0],
-        promptA: '',
         content: '',
         tags: [],
         tagInput: '',
@@ -293,6 +281,7 @@ export function JournalView({
     if (!externalSelectEntryId) return;
     setSection('reflections');
     setSelectedMood(null);
+    setSelectedCustomMood(null);
     setEntryScope('ALL');
     setPinnedOnly(false);
     setSearchQuery('');
@@ -341,7 +330,12 @@ export function JournalView({
   const metrics = useMemo(() => computeJournalMetrics(entries, todayKey), [entries, todayKey]);
 
   const filteredEntries = useMemo(() => {
-    const base = filterAndSortJournalEntries(entries, selectedMood, searchQuery);
+    const base = filterAndSortJournalEntries(
+      entries,
+      selectedMood,
+      searchQuery,
+      selectedCustomMood,
+    );
     const scoped =
       entryScope === 'TASKS'
         ? base.filter((e) => Boolean(e.taskId))
@@ -351,7 +345,7 @@ export function JournalView({
             ? base.filter((e) => !e.milestoneId && !e.taskId)
             : base;
     return pinnedOnly ? scoped.filter((e) => e.pinned) : scoped;
-  }, [entries, selectedMood, searchQuery, entryScope, pinnedOnly]);
+  }, [entries, selectedMood, selectedCustomMood, searchQuery, entryScope, pinnedOnly]);
 
   useEffect(() => {
     const pending = pendingSelectMatchRef.current;
@@ -957,10 +951,9 @@ export function JournalView({
     setFormDayKey(targetDay);
     setFormTitle('');
     setFormMood('CALM');
+    setFormCustomMood('');
     setFormEnergy(4);
     setFormGratitude('');
-    setFormPromptQ(GUIDED_PROMPTS[0]);
-    setFormPromptA('');
     setFormContent('');
     setFormTags([]);
     setFormTagInput('');
@@ -970,10 +963,9 @@ export function JournalView({
         dayKey: targetDay,
         title: '',
         mood: 'CALM',
+        customMood: '',
         energy: 4,
         gratitude: '',
-        promptQ: GUIDED_PROMPTS[0],
-        promptA: '',
         content: '',
         tags: [],
         tagInput: '',
@@ -984,15 +976,14 @@ export function JournalView({
   }
 
   function openEditEntry(entry: JournalEntryItem) {
-    const promptQ = entry.promptQuestion || GUIDED_PROMPTS[0];
+    const customMood = entry.mood === 'OTHER' ? (entry.customMood ?? '') : '';
     setEditingEntry(entry);
     setFormDayKey(entry.dayKey);
     setFormTitle(entry.title);
     setFormMood(entry.mood);
+    setFormCustomMood(customMood);
     setFormEnergy(entry.energyLevel);
     setFormGratitude(entry.gratitude);
-    setFormPromptQ(promptQ);
-    setFormPromptA(entry.promptAnswer);
     setFormContent(entry.content);
     setFormTags(entry.tags);
     setFormTagInput('');
@@ -1002,10 +993,9 @@ export function JournalView({
         dayKey: entry.dayKey,
         title: entry.title,
         mood: entry.mood,
+        customMood,
         energy: entry.energyLevel,
         gratitude: entry.gratitude,
-        promptQ,
-        promptA: entry.promptAnswer,
         content: entry.content,
         tags: entry.tags,
         tagInput: '',
@@ -1024,25 +1014,22 @@ export function JournalView({
     setFormTagInput('');
   }
 
-  function handleCyclePrompt() {
-    const idx = GUIDED_PROMPTS.indexOf(formPromptQ as (typeof GUIDED_PROMPTS)[number]);
-    const next = GUIDED_PROMPTS[(idx + 1) % GUIDED_PROMPTS.length];
-    setFormPromptQ(next);
-  }
-
   async function handleSave(e: FormEvent) {
     e.preventDefault();
     if (!formTitle.trim() || isSaving) return;
+    if (formMood === 'OTHER' && !formCustomMood.trim()) return;
     setIsSaving(true);
     const payload: JournalEntryInput = {
       dayKey: formDayKey,
       title: formTitle.trim(),
       content: formContent,
       mood: formMood,
+      customMood:
+        formMood === 'OTHER' ? formCustomMood.trim().slice(0, CADENCE_LIMITS.CUSTOM_MOOD_MAX) : null,
       energyLevel: formEnergy,
       gratitude: formGratitude,
-      promptQuestion: formPromptQ,
-      promptAnswer: formPromptA,
+      promptQuestion: '',
+      promptAnswer: '',
       tags: formTags,
       pinned: formPinned,
       ...(editingEntry?.aimId ? { aimId: editingEntry.aimId } : {}),
@@ -1186,20 +1173,43 @@ export function JournalView({
               );
             })}
           </div>
-          {ALL_MOODS.map((m) => {
-            const active = selectedMood === m;
+          {PRESET_JOURNAL_MOODS.map((m) => {
+            const active = selectedMood === m && !selectedCustomMood;
             return (
               <button
                 key={m}
                 type="button"
-                onClick={() => setSelectedMood(active ? null : m)}
+                onClick={() => {
+                  setSelectedCustomMood(null);
+                  setSelectedMood(active ? null : m);
+                }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
                   active
                     ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E326E] text-[#153494] dark:text-[#DDE6FF]'
                     : 'border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#5E6678] dark:text-[#A2ABB9]'
                 }`}
               >
-                {JOURNAL_MOOD_META[m].label}
+                {resolveJournalMoodMeta(m).label}
+              </button>
+            );
+          })}
+          {customMoods.map((label) => {
+            const active = selectedCustomMood?.toLowerCase() === label.toLowerCase();
+            return (
+              <button
+                key={`custom_filter_${label}`}
+                type="button"
+                onClick={() => {
+                  setSelectedMood(null);
+                  setSelectedCustomMood(active ? null : label);
+                }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'border-[#7C3AED] bg-[#F5F3FF] dark:bg-[#2E1065]/60 text-[#6D28D9] dark:text-[#DDD6FE]'
+                    : 'border-[#D5DCE6] dark:border-[#343A48] bg-white dark:bg-[#1C2029] text-[#5E6678] dark:text-[#A2ABB9]'
+                }`}
+              >
+                {label}
               </button>
             );
           })}
@@ -1317,6 +1327,7 @@ export function JournalView({
                       onClick={() => {
                         setEntryScope('ALL');
                         setSelectedMood(null);
+                        setSelectedCustomMood(null);
                         setPinnedOnly(false);
                         setSearchQuery('');
                         setSelectedEntryId(refl.id);
@@ -1326,8 +1337,8 @@ export function JournalView({
                       <span className="truncate font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
                         {refl.title}
                       </span>
-                      <span className={`shrink-0 text-[11px] ${JOURNAL_MOOD_META[refl.mood].toneClass}`}>
-                        {JOURNAL_MOOD_META[refl.mood].label}
+                      <span className={`shrink-0 text-[11px] ${resolveJournalMoodMeta(refl.mood, refl.customMood).toneClass}`}>
+                        {resolveJournalMoodMeta(refl.mood, refl.customMood).label}
                       </span>
                     </button>
                   ))}
@@ -1526,7 +1537,8 @@ export function JournalView({
             <div className="divide-y divide-[#E7ECF3] dark:divide-[#272C38] max-h-[640px] overflow-y-auto">
               {filteredEntries.map((entry, idx) => {
                 const isSelected = entry.id === activeEntry.id;
-                const snippet = entry.content || entry.gratitude || entry.promptAnswer;
+                const snippet = entry.content || entry.gratitude;
+                const moodMeta = resolveJournalMoodMeta(entry.mood, entry.customMood);
                 return (
                   <button
                     key={entry.id}
@@ -1542,8 +1554,8 @@ export function JournalView({
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="font-mono tabular-nums">{entry.dayKey}</span>
                         <span aria-hidden="true">·</span>
-                        <span className={`font-medium ${JOURNAL_MOOD_META[entry.mood].toneClass}`}>
-                          {JOURNAL_MOOD_META[entry.mood].label}
+                        <span className={`font-medium ${moodMeta.toneClass}`}>
+                          {moodMeta.label}
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -1677,8 +1689,8 @@ export function JournalView({
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">{activeEntry.dayKey}</span>
                     <span aria-hidden="true">·</span>
-                    <span className={`font-semibold ${JOURNAL_MOOD_META[activeEntry.mood].toneClass}`}>
-                      {JOURNAL_MOOD_META[activeEntry.mood].label}
+                    <span className={`font-semibold ${resolveJournalMoodMeta(activeEntry.mood, activeEntry.customMood).toneClass}`}>
+                      {resolveJournalMoodMeta(activeEntry.mood, activeEntry.customMood).label}
                     </span>
                   </div>
 
@@ -1842,18 +1854,6 @@ export function JournalView({
                 </section>
               )}
 
-              {/* Guided Prompt Q&A */}
-              {activeEntry.promptAnswer && (
-                <section className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-4 space-y-1.5">
-                  <p className="text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                    {activeEntry.promptQuestion || 'Guided Prompt'}
-                  </p>
-                  <p className="text-sm text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed whitespace-pre-wrap break-words">
-                    {activeEntry.promptAnswer}
-                  </p>
-                </section>
-              )}
-
               {/* Daily Tasks Embedded Inside Reflection Card */}
               {renderDailyTasksSection(activeEntry.dayKey, false)}
 
@@ -1958,22 +1958,19 @@ export function JournalView({
                   <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
                     Mood Check-In
                   </span>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {ALL_MOODS.map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setFormMood(m)}
-                        className={`py-1.5 px-2 rounded-lg text-xs font-medium border cursor-pointer ${
-                          formMood === m
-                            ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E326E] text-[#153494] dark:text-[#DDE6FF]'
-                            : 'border-[#D5DCE6] dark:border-[#343A48] text-[#5E6678] dark:text-[#A2ABB9]'
-                        }`}
-                      >
-                        {JOURNAL_MOOD_META[m].label}
-                      </button>
-                    ))}
-                  </div>
+                  <MoodSelector
+                    variant="grid"
+                    size="md"
+                    mood={formMood}
+                    customMood={formCustomMood}
+                    customMoods={customMoods}
+                    ariaLabel="Mood Check-In"
+                    columnsClassName="grid-cols-3"
+                    onChange={(nextMood, nextCustom) => {
+                      setFormMood(nextMood);
+                      setFormCustomMood(nextCustom);
+                    }}
+                  />
                 </div>
 
                 <div className="space-y-1.5">
@@ -2013,31 +2010,6 @@ export function JournalView({
                   className="w-full text-sm bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3.5 py-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
                 />
               </label>
-
-              <div className="bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-3.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-                    {formPromptQ}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCyclePrompt}
-                    className="inline-flex items-center gap-1 text-xs text-[#4772FA] dark:text-[#6C92FF] whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    <span>Swap prompt</span>
-                  </button>
-                </div>
-                <textarea
-                  rows={2}
-                  autoCapitalize="sentences"
-                  value={formPromptA}
-                  maxLength={CADENCE_LIMITS.PROMPT_A_MAX}
-                  onChange={(e) => setFormPromptA(capitalizeLeadingLetter(e.target.value))}
-                  placeholder="Your response..."
-                  className="w-full text-sm bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl p-2.5 text-[#1A1D24] dark:text-[#F2F4F8]"
-                />
-              </div>
 
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-[#5E6678] dark:text-[#A2ABB9]">
@@ -2117,7 +2089,11 @@ export function JournalView({
                 </button>
                 <button
                   type="submit"
-                  disabled={!formTitle.trim() || isSaving}
+                  disabled={
+                    !formTitle.trim() ||
+                    isSaving ||
+                    (formMood === 'OTHER' && !formCustomMood.trim())
+                  }
                   className="px-4 py-2 rounded-xl bg-[#4772FA] hover:bg-[#3860DF] disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
                 >
                   {isSaving ? 'Saving...' : editingEntry ? 'Save Changes' : 'Save Entry'}

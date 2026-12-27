@@ -12,7 +12,8 @@ export type JournalMood =
   | 'CALM'
   | 'REFLECTIVE'
   | 'TIRED'
-  | 'STRESSED';
+  | 'STRESSED'
+  | 'OTHER';
 export type IntervalNotificationMode = 'OFF' | 'SPECIFIED' | 'RANDOM';
 export type DesktopStorageMode = 'local' | 'cloud';
 export type CadenceTab =
@@ -167,6 +168,7 @@ export interface JournalEntryItem {
   title: string;
   content: string;
   mood: JournalMood;
+  customMood?: string | null;
   energyLevel: number;
   gratitude: string;
   promptQuestion: string;
@@ -282,6 +284,7 @@ export interface WeeklyReflectionSummary {
   dayKey: string;
   title: string;
   mood: JournalMood;
+  customMood?: string | null;
   energyLevel: number;
 }
 
@@ -330,6 +333,8 @@ export interface CadencePreferences {
   wifiPhoneUrl: string;
   wifiAutoSync: boolean;
   defaultCurrencySymbol: string;
+  motivationLabel: string;
+  customMoods: string[];
   lastRefreshedWeekEndKey?: string;
 }
 
@@ -354,6 +359,8 @@ export const DEFAULT_CADENCE_PREFERENCES: CadencePreferences = {
   wifiPhoneUrl: '',
   wifiAutoSync: true,
   defaultCurrencySymbol: '',
+  motivationLabel: 'Motivation',
+  customMoods: [],
   lastRefreshedWeekEndKey: '',
 };
 
@@ -401,6 +408,15 @@ export const JUMP_HOURS = [
   { label: '9 PM', minute: 1260 },
 ] as const;
 
+export const PRESET_JOURNAL_MOODS: Exclude<JournalMood, 'OTHER'>[] = [
+  'RADIANT',
+  'GOOD',
+  'CALM',
+  'REFLECTIVE',
+  'TIRED',
+  'STRESSED',
+];
+
 export const JOURNAL_MOOD_META: Record<
   JournalMood,
   { label: string; toneClass: string }
@@ -411,7 +427,28 @@ export const JOURNAL_MOOD_META: Record<
   REFLECTIVE: { label: 'Reflective', toneClass: 'text-[#5E6678] dark:text-[#A2ABB9]' },
   TIRED: { label: 'Tired', toneClass: 'text-[#5E6678] dark:text-[#A2ABB9]' },
   STRESSED: { label: 'Stressed', toneClass: 'text-[#E13B44] dark:text-[#FF6B72]' },
+  OTHER: { label: 'Other', toneClass: 'text-[#7C3AED] dark:text-[#C4B5FD]' },
 };
+
+export function resolveJournalMoodMeta(
+  mood: JournalMood,
+  customMood?: string | null,
+): { label: string; toneClass: string } {
+  if (mood === 'OTHER') {
+    const clean = (customMood ?? '').trim();
+    return {
+      label: clean || JOURNAL_MOOD_META.OTHER.label,
+      toneClass: JOURNAL_MOOD_META.OTHER.toneClass,
+    };
+  }
+  return JOURNAL_MOOD_META[mood] ?? JOURNAL_MOOD_META.CALM;
+}
+
+export function normalizeCustomMoodLabel(raw: string): string {
+  const trimmed = raw.trim().replace(/\s+/g, ' ').slice(0, 32);
+  if (!trimmed) return '';
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
 
 export const GUIDED_PROMPTS = [
   'What gave you the most energy today?',
@@ -452,6 +489,8 @@ export const CADENCE_LIMITS = {
   LEDGER_CURRENCY_MAX: 8,
   LEDGER_AMOUNT_MAX: 1_000_000_000_000,
   LEDGER_RATE_MAX: 1000,
+  CUSTOM_MOOD_MAX: 32,
+  CUSTOM_MOODS_MAX: 30,
   MOTIVATIONS_MAX: 3,
   MOTIVATION_TITLE_MAX: 100,
   MOTIVATION_BODY_MAX: 1000,

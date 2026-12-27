@@ -11,7 +11,6 @@ import {
   Pencil,
   Pin,
   Plus,
-  RefreshCw,
   Trash2,
   TrendingUp,
   X,
@@ -51,9 +50,13 @@ import { TaskRowActionsMenu } from './TaskRowActionsMenu';
 import { NestedTaskTree } from './NestedTaskTree';
 import { MoveTaskModal } from './MoveTaskModal';
 import {
+  BulkSelectCheckbox,
+  useBulkSelect,
+  useRegisterBulkVisibleIds,
+} from './BulkSelectContext';
+import {
   CADENCE_LIMITS,
-  GUIDED_PROMPTS,
-  JOURNAL_MOOD_META,
+  resolveJournalMoodMeta,
   type AimItem,
   type JournalEntryItem,
   type JournalMood,
@@ -63,6 +66,7 @@ import {
   type TimeBlockItem,
 } from '../types/cadence';
 import type { JournalEntryInput } from '../lib/cadenceFirestore';
+import { MoodSelector } from './MoodSelector';
 
 interface TaskProgressJournalViewProps {
   task: TaskItem;
@@ -71,6 +75,7 @@ interface TaskProgressJournalViewProps {
   aims: AimItem[];
   blocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
+  customMoods?: string[];
   backLabel: string;
   onBack: () => void;
   onSwitchTarget: (task: TaskItem, subtask: SubtaskItem | null) => void;
@@ -109,15 +114,6 @@ const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
   MEDIUM: 'text-[#D97706] dark:text-[#FBBF24] font-semibold',
   LOW: 'text-[#4772FA] dark:text-[#6C92FF] font-semibold',
 };
-
-const ALL_MOODS: JournalMood[] = [
-  'RADIANT',
-  'GOOD',
-  'CALM',
-  'REFLECTIVE',
-  'TIRED',
-  'STRESSED',
-];
 
 function ProgressTrendChart({
   points,
@@ -299,6 +295,7 @@ export function TaskProgressJournalView({
   aims,
   blocks,
   journalEntries,
+  customMoods = [],
   backLabel,
   onBack,
   onSwitchTarget,
@@ -324,6 +321,12 @@ export function TaskProgressJournalView({
 }: TaskProgressJournalViewProps) {
   const todayKey = getTodayDayKey();
   const daily = isGeneralTask(task);
+  const {
+    session: bulkSession,
+    isScopeActive: isBulkScopeActive,
+    isSelected: isBulkSelected,
+    toggleItem: toggleBulkItem,
+  } = useBulkSelect();
   const taskListForTree = useMemo(
     () => (allTasks.length > 0 ? allTasks : [task]),
     [allTasks, task],
@@ -493,9 +496,8 @@ export function TaskProgressJournalView({
   const [logTitle, setLogTitle] = useState('');
   const [logContent, setLogContent] = useState('');
   const [logGratitude, setLogGratitude] = useState('');
-  const [logPromptQ, setLogPromptQ] = useState<string>(GUIDED_PROMPTS[0]);
-  const [logPromptA, setLogPromptA] = useState('');
   const [logMood, setLogMood] = useState<JournalMood>('GOOD');
+  const [logCustomMood, setLogCustomMood] = useState('');
   const [logEnergy, setLogEnergy] = useState(4);
   const [logTags, setLogTags] = useState<string[]>([]);
   const [tagDraft, setTagDraft] = useState('');
@@ -562,9 +564,8 @@ export function TaskProgressJournalView({
     setLogTitle('');
     setLogContent('');
     setLogGratitude('');
-    setLogPromptQ(GUIDED_PROMPTS[0]);
-    setLogPromptA('');
     setLogMood('GOOD');
+    setLogCustomMood('');
     setLogEnergy(4);
     setLogTags([]);
     setTagDraft('');
@@ -577,19 +578,13 @@ export function TaskProgressJournalView({
     setLogTitle(entry.title);
     setLogContent(entry.content);
     setLogGratitude(entry.gratitude);
-    setLogPromptQ(entry.promptQuestion || GUIDED_PROMPTS[0]);
-    setLogPromptA(entry.promptAnswer);
     setLogMood(entry.mood);
+    setLogCustomMood(entry.mood === 'OTHER' ? (entry.customMood ?? '') : '');
     setLogEnergy(entry.energyLevel);
     setLogTags(entry.tags ?? []);
     setTagDraft('');
     setLogPinned(entry.pinned);
     setMobileSection('journal');
-  }
-
-  function handleCyclePrompt() {
-    const idx = GUIDED_PROMPTS.indexOf(logPromptQ as (typeof GUIDED_PROMPTS)[number]);
-    setLogPromptQ(GUIDED_PROMPTS[(idx + 1) % GUIDED_PROMPTS.length]);
   }
 
   function handleAddTag() {
@@ -607,6 +602,7 @@ export function TaskProgressJournalView({
     e.preventDefault();
     const cleanTitle = logTitle.trim().slice(0, CADENCE_LIMITS.TITLE_MAX);
     if (!cleanTitle || savingLog) return;
+    if (logMood === 'OTHER' && !logCustomMood.trim()) return;
     setSavingLog(true);
     try {
       const payload: JournalEntryInput = {
@@ -614,10 +610,14 @@ export function TaskProgressJournalView({
         title: cleanTitle,
         content: logContent.trim().slice(0, CADENCE_LIMITS.JOURNAL_CONTENT_MAX),
         mood: logMood,
+        customMood:
+          logMood === 'OTHER'
+            ? logCustomMood.trim().slice(0, CADENCE_LIMITS.CUSTOM_MOOD_MAX)
+            : null,
         energyLevel: logEnergy,
         gratitude: logGratitude.trim().slice(0, CADENCE_LIMITS.GRATITUDE_MAX),
-        promptQuestion: logPromptQ.trim().slice(0, CADENCE_LIMITS.PROMPT_Q_MAX),
-        promptAnswer: logPromptA.trim().slice(0, CADENCE_LIMITS.PROMPT_A_MAX),
+        promptQuestion: '',
+        promptAnswer: '',
         tags: logTags,
         pinned: logPinned,
         aimId: editingEntry ? (editingEntry.aimId ?? task.aimId ?? null) : (task.aimId ?? null),
@@ -663,15 +663,51 @@ export function TaskProgressJournalView({
   const subtasksList = task.subtasks ?? [];
   const childrenList = subtask?.children ?? [];
 
+  const isLegacySubsBulkActive =
+    !subtask && isBulkScopeActive('legacySubtasks', task.id);
+  const visibleLegacySubIds = useMemo(
+    () => (subtask ? [] : (task.subtasks ?? []).map((s) => s.id)),
+    [subtask, task.subtasks],
+  );
+  useRegisterBulkVisibleIds(
+    'legacySubtasks',
+    visibleLegacySubIds,
+    task.id,
+    null,
+    isLegacySubsBulkActive,
+  );
+
+  const activeChildSubId =
+    bulkSession?.scope === 'legacySubtaskChildren' && bulkSession.containerId === task.id
+      ? bulkSession.subContainerId ?? null
+      : null;
+  const visibleLegacyChildIds = useMemo(() => {
+    if (!activeChildSubId) return [];
+    const ownerSub = (task.subtasks ?? []).find((s) => s.id === activeChildSubId);
+    return (ownerSub?.children ?? []).map((c) => c.id);
+  }, [activeChildSubId, task.subtasks]);
+  useRegisterBulkVisibleIds(
+    'legacySubtaskChildren',
+    visibleLegacyChildIds,
+    task.id,
+    activeChildSubId,
+    Boolean(activeChildSubId),
+  );
+
   const hasUnsavedDrafts = Boolean(
     newSubtaskDraft.trim() ||
       (!editingEntry &&
-        (logTitle.trim() || logContent.trim() || logGratitude.trim() || logPromptA.trim())) ||
+        (logTitle.trim() ||
+          logContent.trim() ||
+          logGratitude.trim() ||
+          (logMood === 'OTHER' && logCustomMood.trim()))) ||
       (editingEntry &&
         (logTitle !== editingEntry.title ||
           logContent !== editingEntry.content ||
           logGratitude !== editingEntry.gratitude ||
-          logPromptA !== editingEntry.promptAnswer)) ||
+          logMood !== editingEntry.mood ||
+          (logMood === 'OTHER' ? logCustomMood : '') !==
+            (editingEntry.mood === 'OTHER' ? (editingEntry.customMood ?? '') : ''))) ||
       (daily && dailyNoteDraft !== (activeDailyLog?.note ?? '')),
   );
 
@@ -1031,27 +1067,57 @@ export function TaskProgressJournalView({
                     const chDone = daily
                       ? isChildCompletedForDay(task, subtask.id, ch, selectedDayKey)
                       : ch.completed;
+                    const isChildBulkActive = isBulkScopeActive(
+                      'legacySubtaskChildren',
+                      task.id,
+                      subtask.id,
+                    );
+                    const isChildBulkSelected =
+                      isChildBulkActive &&
+                      isBulkSelected('legacySubtaskChildren', ch.id, task.id, subtask.id);
                     return (
-                      <li key={ch.id} className="py-2.5 flex items-start gap-2.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void onToggleSubtaskChild(
-                              task,
-                              subtask.id,
-                              ch.id,
-                              daily ? selectedDayKey : undefined,
-                            )
-                          }
-                          aria-label={`Toggle subtask "${ch.title}"`}
-                          className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                            chDone
-                              ? 'bg-[#149E73] border-[#149E73] text-white'
-                              : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                          }`}
-                        >
-                          {chDone && <Check className="w-2.5 h-2.5" />}
-                        </button>
+                      <li
+                        key={ch.id}
+                        onClick={
+                          isChildBulkActive ? () => toggleBulkItem(ch.id) : undefined
+                        }
+                        className={`py-2.5 flex items-start gap-2.5 rounded-lg transition-colors ${
+                          isChildBulkSelected
+                            ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] px-2 -mx-2 cursor-pointer'
+                            : isChildBulkActive
+                              ? 'cursor-pointer'
+                              : ''
+                        }`}
+                      >
+                        {isChildBulkActive ? (
+                          <BulkSelectCheckbox
+                            size="sm"
+                            checked={isChildBulkSelected}
+                            onToggle={() => toggleBulkItem(ch.id)}
+                            label={`subtask "${ch.title}"`}
+                            className="mt-0.5"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onToggleSubtaskChild(
+                                task,
+                                subtask.id,
+                                ch.id,
+                                daily ? selectedDayKey : undefined,
+                              )
+                            }
+                            aria-label={`Toggle subtask "${ch.title}"`}
+                            className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                              chDone
+                                ? 'bg-[#149E73] border-[#149E73] text-white'
+                                : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                            }`}
+                          >
+                            {chDone && <Check className="w-2.5 h-2.5" />}
+                          </button>
+                        )}
                         <div className="min-w-0 flex-1">
                           <p
                             className={`text-xs break-words ${
@@ -1139,24 +1205,49 @@ export function TaskProgressJournalView({
                     const sPrio = resolveSubtaskPriority(sub, { priority: effectivePriority });
                     const sCat = resolveSubtaskCategory(sub, { category: task.category });
                     const chs = sub.children ?? [];
+                    const isSubBulkSelected =
+                      isLegacySubsBulkActive &&
+                      isBulkSelected('legacySubtasks', sub.id, task.id);
                     return (
-                      <li key={sub.id} className="py-3 first:pt-0 space-y-2">
+                      <li
+                        key={sub.id}
+                        onClick={
+                          isLegacySubsBulkActive ? () => toggleBulkItem(sub.id) : undefined
+                        }
+                        className={`py-3 first:pt-0 space-y-2 rounded-lg transition-colors ${
+                          isSubBulkSelected
+                            ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] px-2 -mx-2 cursor-pointer'
+                            : isLegacySubsBulkActive
+                              ? 'cursor-pointer'
+                              : ''
+                        }`}
+                      >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void onToggleSubtask(task, sub.id, daily ? selectedDayKey : undefined)
-                              }
-                              aria-label={`Toggle subtask "${sub.title}"`}
-                              className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                                subDone
-                                  ? 'bg-[#149E73] border-[#149E73] text-white'
-                                  : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                              }`}
-                            >
-                              {subDone && <Check className="w-2.5 h-2.5" />}
-                            </button>
+                            {isLegacySubsBulkActive ? (
+                              <BulkSelectCheckbox
+                                size="sm"
+                                checked={isSubBulkSelected}
+                                onToggle={() => toggleBulkItem(sub.id)}
+                                label={`subtask "${sub.title}"`}
+                                className="mt-0.5"
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onToggleSubtask(task, sub.id, daily ? selectedDayKey : undefined)
+                                }
+                                aria-label={`Toggle subtask "${sub.title}"`}
+                                className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                  subDone
+                                    ? 'bg-[#149E73] border-[#149E73] text-white'
+                                    : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                                }`}
+                              >
+                                {subDone && <Check className="w-2.5 h-2.5" />}
+                              </button>
+                            )}
                             <div className="min-w-0 flex-1">
                               <p
                                 className={`text-xs font-medium break-words ${
@@ -1227,27 +1318,62 @@ export function TaskProgressJournalView({
                               const chDone = daily
                                 ? isChildCompletedForDay(task, sub.id, ch, selectedDayKey)
                                 : ch.completed;
+                              const isChildBulkActive = isBulkScopeActive(
+                                'legacySubtaskChildren',
+                                task.id,
+                                sub.id,
+                              );
+                              const isChildBulkSelected =
+                                isChildBulkActive &&
+                                isBulkSelected('legacySubtaskChildren', ch.id, task.id, sub.id);
                               return (
-                                <li key={ch.id} className="flex items-start gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void onToggleSubtaskChild(
-                                        task,
-                                        sub.id,
-                                        ch.id,
-                                        daily ? selectedDayKey : undefined,
-                                      )
-                                    }
-                                    aria-label={`Toggle subtask "${ch.title}"`}
-                                    className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                                      chDone
-                                        ? 'bg-[#149E73] border-[#149E73] text-white'
-                                        : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                                    }`}
-                                  >
-                                    {chDone && <Check className="w-2.5 h-2.5" />}
-                                  </button>
+                                <li
+                                  key={ch.id}
+                                  onClick={
+                                    isChildBulkActive
+                                      ? (e) => {
+                                          e.stopPropagation();
+                                          toggleBulkItem(ch.id);
+                                        }
+                                      : undefined
+                                  }
+                                  className={`flex items-start gap-2 rounded-md transition-colors ${
+                                    isChildBulkSelected
+                                      ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] px-1.5 py-0.5 -mx-1.5 cursor-pointer'
+                                      : isChildBulkActive
+                                        ? 'cursor-pointer'
+                                        : ''
+                                  }`}
+                                >
+                                  {isChildBulkActive ? (
+                                    <BulkSelectCheckbox
+                                      size="sm"
+                                      checked={isChildBulkSelected}
+                                      onToggle={() => toggleBulkItem(ch.id)}
+                                      label={`subtask "${ch.title}"`}
+                                      className="mt-0.5"
+                                    />
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void onToggleSubtaskChild(
+                                          task,
+                                          sub.id,
+                                          ch.id,
+                                          daily ? selectedDayKey : undefined,
+                                        )
+                                      }
+                                      aria-label={`Toggle subtask "${ch.title}"`}
+                                      className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                        chDone
+                                          ? 'bg-[#149E73] border-[#149E73] text-white'
+                                          : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
+                                      }`}
+                                    >
+                                      {chDone && <Check className="w-2.5 h-2.5" />}
+                                    </button>
+                                  )}
                                   <span
                                     className={`text-[11px] break-words flex-1 min-w-0 ${
                                       chDone
@@ -1409,24 +1535,20 @@ export function TaskProgressJournalView({
 
             {/* Mood & Energy */}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {ALL_MOODS.map((m) => {
-                  const active = logMood === m;
-                  return (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setLogMood(m)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
-                        active
-                          ? 'border-[#4772FA] bg-[#E7EEFF] dark:bg-[#1E326E] text-[#153494] dark:text-[#DDE6FF]'
-                          : 'border-[#D5DCE6] dark:border-[#343A48] text-[#5E6678] dark:text-[#A2ABB9]'
-                      }`}
-                    >
-                      {JOURNAL_MOOD_META[m].label}
-                    </button>
-                  );
-                })}
+              <div className="flex-1 min-w-[220px]">
+                <MoodSelector
+                  variant="grid"
+                  size="sm"
+                  mood={logMood}
+                  customMood={logCustomMood}
+                  customMoods={customMoods}
+                  ariaLabel="Mood"
+                  columnsClassName="grid-cols-3 sm:grid-cols-4"
+                  onChange={(nextMood, nextCustom) => {
+                    setLogMood(nextMood);
+                    setLogCustomMood(nextCustom);
+                  }}
+                />
               </div>
 
               <div className="flex items-center gap-1.5">
@@ -1479,31 +1601,6 @@ export function TaskProgressJournalView({
               />
             </label>
 
-            {/* Guided Prompt */}
-            <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#181B22] border border-[#E7ECF3] dark:border-[#272C38] p-3 space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-[11px] font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-                  {logPromptQ}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleCyclePrompt}
-                  className="inline-flex items-center gap-1 text-[11px] text-[#4772FA] dark:text-[#6C92FF] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>New prompt</span>
-                </button>
-              </div>
-              <textarea
-                rows={2}
-                value={logPromptA}
-                maxLength={CADENCE_LIMITS.PROMPT_A_MAX}
-                onChange={(e) => setLogPromptA(e.target.value)}
-                placeholder="Optional response to the guided prompt..."
-                className="w-full text-xs bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none resize-y"
-              />
-            </div>
-
             {/* Tags + Pin + Save */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
@@ -1549,7 +1646,11 @@ export function TaskProgressJournalView({
                 </button>
                 <button
                   type="submit"
-                  disabled={!logTitle.trim() || savingLog}
+                  disabled={
+                    !logTitle.trim() ||
+                    savingLog ||
+                    (logMood === 'OTHER' && !logCustomMood.trim())
+                  }
                   className="px-4 py-1.5 rounded-xl bg-[#4772FA] hover:bg-[#3A63E6] text-white text-xs font-semibold disabled:opacity-45 whitespace-nowrap cursor-pointer transition-colors"
                 >
                   {savingLog ? 'Saving...' : editingEntry ? 'Update Entry' : 'Save Log'}
@@ -1643,8 +1744,8 @@ export function TaskProgressJournalView({
                             {j && (
                               <>
                                 <span aria-hidden="true">·</span>
-                                <span className={`font-medium ${JOURNAL_MOOD_META[j.mood].toneClass}`}>
-                                  {JOURNAL_MOOD_META[j.mood].label}
+                                <span className={`font-medium ${resolveJournalMoodMeta(j.mood, j.customMood).toneClass}`}>
+                                  {resolveJournalMoodMeta(j.mood, j.customMood).label}
                                 </span>
                                 <span aria-hidden="true">·</span>
                                 <span className="font-mono">Energy {j.energyLevel}/5</span>
@@ -1749,14 +1850,6 @@ export function TaskProgressJournalView({
                             Gratitude:{' '}
                           </span>
                           {j.gratitude}
-                        </p>
-                      )}
-                      {j && j.promptAnswer && (
-                        <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed whitespace-pre-wrap break-words">
-                          <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
-                            {j.promptQuestion || 'Prompt'}:{' '}
-                          </span>
-                          {j.promptAnswer}
                         </p>
                       )}
                       {j && j.tags.length > 0 && (

@@ -109,7 +109,8 @@ export interface SyncJournalEntryDto {
   dayKey: string;
   title: string;
   content: string;
-  mood: 'RADIANT' | 'GOOD' | 'CALM' | 'REFLECTIVE' | 'TIRED' | 'STRESSED';
+  mood: 'RADIANT' | 'GOOD' | 'CALM' | 'REFLECTIVE' | 'TIRED' | 'STRESSED' | 'OTHER';
+  customMood?: string | null;
   energyLevel: number;
   gratitude: string;
   promptQuestion: string;
@@ -359,7 +360,7 @@ function clampAimStatus(raw: unknown): 'ACTIVE' | 'PAUSED' | 'ACHIEVED' {
 
 function clampMood(
   raw: unknown,
-): 'RADIANT' | 'GOOD' | 'CALM' | 'REFLECTIVE' | 'TIRED' | 'STRESSED' {
+): 'RADIANT' | 'GOOD' | 'CALM' | 'REFLECTIVE' | 'TIRED' | 'STRESSED' | 'OTHER' {
   if (typeof raw !== 'string') return 'CALM';
   const upper = raw.trim().toUpperCase();
   if (
@@ -368,7 +369,8 @@ function clampMood(
     upper === 'CALM' ||
     upper === 'REFLECTIVE' ||
     upper === 'TIRED' ||
-    upper === 'STRESSED'
+    upper === 'STRESSED' ||
+    upper === 'OTHER'
   ) {
     return upper;
   }
@@ -780,6 +782,10 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
         title,
         content: typeof j.content === 'string' ? j.content.trim().slice(0, 5000) : '',
         mood: clampMood(j.mood),
+        customMood:
+          clampMood(j.mood) === 'OTHER' && typeof j.customMood === 'string' && j.customMood.trim()
+            ? j.customMood.trim().slice(0, 32)
+            : null,
         energyLevel:
           typeof j.energyLevel === 'number'
             ? Math.max(1, Math.min(5, Math.round(j.energyLevel)))

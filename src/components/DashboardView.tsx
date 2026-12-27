@@ -9,7 +9,6 @@ import {
   Check,
   CheckSquare,
   Clock,
-  Compass,
   FileText,
   Flame,
   Link2,
@@ -59,6 +58,11 @@ import {
 } from '../types/cadence';
 import { TimeBlockPopover } from './TimeBlockPopover';
 import { WeeklyCompletedModal } from './WeeklyCompletedModal';
+import {
+  BulkSelectCheckbox,
+  useBulkSelect,
+  useRegisterBulkVisibleIds,
+} from './BulkSelectContext';
 
 interface DashboardViewProps {
   tasks: TaskItem[];
@@ -66,6 +70,7 @@ interface DashboardViewProps {
   journalEntries: JournalEntryItem[];
   aims?: AimItem[];
   motivations?: MotivationItem[];
+  motivationLabel?: string;
   onOpenMotivation?: () => void;
   scheduledBlockTaskIds: Set<string>;
   onToggleTask: (task: TaskItem) => void;
@@ -100,7 +105,8 @@ export function DashboardView({
   blocks,
   journalEntries,
   aims = [],
-  motivations = [],
+  motivations: _motivations = [],
+  motivationLabel,
   onOpenMotivation,
   scheduledBlockTaskIds,
   onToggleTask,
@@ -121,6 +127,13 @@ export function DashboardView({
   onScheduleTaskAsBlock,
 }: DashboardViewProps) {
   const getDoubleTap = useDoubleTapList();
+  const {
+    session: bulkSession,
+    isScopeActive: isBulkScopeActive,
+    isSelected: isBulkSelected,
+    toggleItem: toggleBulkItem,
+  } = useBulkSelect();
+  const isBulkTasksActive = isBulkScopeActive('tasks');
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
   const [activePopover, setActivePopover] = useState<{
     blockId: string;
@@ -133,22 +146,32 @@ export function DashboardView({
   const todayKey = getTodayDayKey();
   const metrics = computeDashboardMetrics(tasks, nowMillis);
   const journalMetrics = computeJournalMetrics(journalEntries, todayKey);
+  const visibleFocusTaskIds = useMemo(
+    () => metrics.focusTasks.map((t) => t.id),
+    [metrics.focusTasks],
+  );
+  useRegisterBulkVisibleIds('tasks', visibleFocusTaskIds, null, null, isBulkTasksActive);
+
+  const activeLegacySubParentId =
+    bulkSession?.scope === 'legacySubtasks' ? bulkSession.containerId : null;
+  const visibleLegacySubIds = useMemo(() => {
+    if (!activeLegacySubParentId) return [];
+    const owner = metrics.focusTasks.find((t) => t.id === activeLegacySubParentId);
+    return (owner?.subtasks ?? []).map((s) => s.id);
+  }, [activeLegacySubParentId, metrics.focusTasks]);
+  useRegisterBulkVisibleIds(
+    'legacySubtasks',
+    visibleLegacySubIds,
+    activeLegacySubParentId,
+    null,
+    Boolean(activeLegacySubParentId) &&
+      metrics.focusTasks.some((t) => t.id === activeLegacySubParentId),
+  );
   const topActiveAims = useMemo(
     () => filterAndSortAims(aims, 'ACTIVE').slice(0, 3),
     [aims],
   );
-  const orderedMotivations = useMemo(
-    () =>
-      [...motivations]
-        .sort((a, b) => {
-          if (a.slotOrder !== b.slotOrder) return a.slotOrder - b.slotOrder;
-          const aCreated = a.createdAt?.toDate().getTime() ?? a.localCreatedAtMillis ?? 0;
-          const bCreated = b.createdAt?.toDate().getTime() ?? b.localCreatedAtMillis ?? 0;
-          return aCreated - bCreated;
-        })
-        .slice(0, CADENCE_LIMITS.MOTIVATIONS_MAX),
-    [motivations],
-  );
+  const resolvedMotivationLabel = motivationLabel?.trim() || 'Motivation';
   const todayBlocks = blocks
     .filter((b) => b.dayKey === todayKey)
     .sort((a, b) => a.startMinuteOfDay - b.startMinuteOfDay);
@@ -196,62 +219,16 @@ export function DashboardView({
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-      {/* Compact Motivation Strip (Double-tap to open focus carousel) */}
+      {/* Minimal Motivation Label Trigger (Double-tap to open) */}
       {onOpenMotivation && (
         <section
-          aria-label="Motivation driving forces"
-          title="Double-tap to open Motivation"
+          aria-label={resolvedMotivationLabel}
           {...getDoubleTap('dashboard_motivation_strip', onOpenMotivation)}
-          className="bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2C3240] hover:border-[#BFC9DC] dark:hover:border-[#3A4357] rounded-2xl px-4 sm:px-5 py-3 flex items-center justify-between gap-3 select-none transition-colors duration-150 cursor-pointer"
+          className="bg-white dark:bg-[#1C2029] border border-[#DCE2EC] dark:border-[#2C3240] hover:border-[#BFC9DC] dark:hover:border-[#3A4357] rounded-2xl px-5 py-3.5 select-none transition-colors duration-150 cursor-pointer"
         >
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            <div className="w-8 h-8 rounded-xl bg-[#EEF3FF] dark:bg-[#1E2A4A] text-[#4772FA] dark:text-[#7DA0FF] flex items-center justify-center shrink-0">
-              <Compass className="w-4 h-4 stroke-[2]" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
-                <span className="font-display text-xs font-semibold text-[#1A1D24] dark:text-[#F2F4F8] shrink-0">
-                  Motivation
-                </span>
-                <span className="text-[11px] text-[#7C8596] dark:text-[#8E97A8] tabular-nums shrink-0">
-                  {orderedMotivations.length}/{CADENCE_LIMITS.MOTIVATIONS_MAX}
-                </span>
-              </div>
-              {orderedMotivations.length > 0 ? (
-                <p className="text-xs text-[#4B5364] dark:text-[#C5CCD8] truncate mt-0.5">
-                  {orderedMotivations.map((m, idx) => (
-                    <span key={m.id}>
-                      {idx > 0 && (
-                        <span aria-hidden="true" className="mx-1.5 text-[#9CA5B4] dark:text-[#667085]">
-                          ·
-                        </span>
-                      )}
-                      <span>{m.title}</span>
-                    </span>
-                  ))}
-                </p>
-              ) : (
-                <p className="text-xs text-[#7C8596] dark:text-[#8E97A8] truncate mt-0.5">
-                  Add up to 3 driving forces with text and an optional image
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden sm:inline text-[11px] text-[#7C8596] dark:text-[#8E97A8] whitespace-nowrap">
-              Double-tap to open
-            </span>
-            <button
-              type="button"
-              onClick={onOpenMotivation}
-              aria-label="Open Motivation window"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#DCE2EC] dark:border-[#2E3442] bg-[#F8F9FC] dark:bg-[#181B22] hover:bg-[#EEF3FF] hover:border-[#C5D4FA] dark:hover:bg-[#1E2A4A] dark:hover:border-[#3A4D7C] text-[11px] font-medium text-[#1A1D24] dark:text-[#F2F4F8] whitespace-nowrap transition-colors duration-150 cursor-pointer"
-            >
-              <span>Open</span>
-              <ArrowRight className="w-3 h-3 text-[#4772FA] dark:text-[#7DA0FF]" />
-            </button>
-          </div>
+          <span className="font-display text-sm font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+            {resolvedMotivationLabel}
+          </span>
         </section>
       )}
 
@@ -628,14 +605,9 @@ export function DashboardView({
         <div className="lg:col-span-7 space-y-6">
           <section className="bg-white dark:bg-[#1C2029] border border-[#D5DCE6] dark:border-[#343A48] rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <div>
-                <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                  Focus Queue
-                </h2>
-                <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                  Single-tap a task to check off subtasks · Double-tap to edit
-                </p>
-              </div>
+              <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
+                Focus Queue
+              </h2>
               <button
                 type="button"
                 onClick={() => onNavigate('tasks')}
@@ -678,59 +650,84 @@ export function DashboardView({
                   const lockedBySubtasks = !doneToday && hasIncompleteSubtasksForDay(task, todayKey);
                   const inBlocks = scheduledBlockTaskIds.has(task.id);
                   const isExpanded = Boolean(expandedTaskIds[task.id]);
+                  const isTaskBulkSelected =
+                    isBulkTasksActive && isBulkSelected('tasks', task.id);
 
                   return (
                     <div
                       key={task.id}
-                      onClick={() =>
+                      onClick={() => {
+                        if (isBulkTasksActive) {
+                          toggleBulkItem(task.id);
+                          return;
+                        }
                         setExpandedTaskIds((prev) => ({
                           ...prev,
                           [task.id]: !prev[task.id],
-                        }))
+                        }));
+                      }}
+                      {...(!isBulkTasksActive
+                        ? getDoubleTap(
+                            `dtask_${task.id}`,
+                            onOpenTaskJournal
+                              ? () => onOpenTaskJournal(task, null)
+                              : () => onOpenTaskEditor(task),
+                          )
+                        : {})}
+                      title={
+                        isBulkTasksActive
+                          ? 'Click to select or deselect task'
+                          : 'Double-tap to open Task Progress Journal'
                       }
-                      {...getDoubleTap(
-                        `dtask_${task.id}`,
-                        onOpenTaskJournal
-                          ? () => onOpenTaskJournal(task, null)
-                          : () => onOpenTaskEditor(task),
-                      )}
-                      title="Double-tap to open Task Progress Journal"
-                      className="py-3.5 space-y-2.5 cursor-pointer select-none"
+                      className={`py-3.5 space-y-2.5 cursor-pointer select-none transition-colors ${
+                        isTaskBulkSelected
+                          ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] -mx-2 px-2 rounded-xl'
+                          : ''
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-4">
                         <div className="flex items-start gap-3 min-w-0">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (lockedBySubtasks) {
-                                setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
+                          {isBulkTasksActive ? (
+                            <BulkSelectCheckbox
+                              checked={isTaskBulkSelected}
+                              onToggle={() => toggleBulkItem(task.id)}
+                              label={`task "${task.title}"`}
+                              className="mt-0.5"
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (lockedBySubtasks) {
+                                  setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
+                                }
+                                onToggleTask(task);
+                              }}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              title={
+                                lockedBySubtasks
+                                  ? `Complete all subtasks first (${doneSubs}/${totalSubs} done)`
+                                  : doneToday
+                                    ? `Mark "${task.title}" incomplete`
+                                    : `Complete "${task.title}"`
                               }
-                              onToggleTask(task);
-                            }}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                            title={
-                              lockedBySubtasks
-                                ? `Complete all subtasks first (${doneSubs}/${totalSubs} done)`
-                                : doneToday
-                                  ? `Mark "${task.title}" incomplete`
-                                  : `Complete "${task.title}"`
-                            }
-                            aria-label={`Complete "${task.title}"`}
-                            className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
-                              doneToday
-                                ? 'bg-[#149E73] border-[#149E73] text-white'
-                                : lockedBySubtasks
-                                  ? 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-[#5E6678] dark:text-[#A2ABB9]'
-                                  : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA]'
-                            }`}
-                          >
-                            {doneToday ? (
-                              <Check className="w-3.5 h-3.5" />
-                            ) : lockedBySubtasks ? (
-                              <Lock className="w-3 h-3" />
-                            ) : null}
-                          </button>
+                              aria-label={`Complete "${task.title}"`}
+                              className={`mt-0.5 w-5 h-5 rounded-md border-[1.5px] flex items-center justify-center shrink-0 cursor-pointer ${
+                                doneToday
+                                  ? 'bg-[#149E73] border-[#149E73] text-white'
+                                  : lockedBySubtasks
+                                    ? 'border-[#D5DCE6] dark:border-[#343A48] bg-[#F6F7FB] dark:bg-[#181B22] text-[#5E6678] dark:text-[#A2ABB9]'
+                                    : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#4772FA]'
+                              }`}
+                            >
+                              {doneToday ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : lockedBySubtasks ? (
+                                <Lock className="w-3 h-3" />
+                              ) : null}
+                            </button>
+                          )}
                           <div className="min-w-0">
                             <p
                               className={`text-sm font-medium truncate ${
@@ -843,28 +840,60 @@ export function DashboardView({
                                   !subDone &&
                                   sub.dueAtMillis != null &&
                                   sub.dueAtMillis < nowMillis;
+                                const isSubBulkActive = isBulkScopeActive(
+                                  'legacySubtasks',
+                                  task.id,
+                                );
+                                const isSubBulkSelected =
+                                  isSubBulkActive &&
+                                  isBulkSelected('legacySubtasks', sub.id, task.id);
                                 return (
                                   <li
                                     key={sub.id}
-                                    {...getDoubleTap(
-                                      `dsub_${task.id}_${sub.id}`,
-                                      onOpenTaskJournal
-                                        ? () => onOpenTaskJournal(task, sub)
-                                        : onOpenSubtaskEditor
-                                          ? () => onOpenSubtaskEditor(task, sub)
-                                          : undefined,
-                                    )}
-                                    title="Double-tap to open Subtask Progress Journal"
-                                    className="group/sub flex items-start justify-between gap-2 text-xs px-3 py-2 hover:bg-[#EEF1F7] dark:hover:bg-[#1F242F] first:rounded-t-xl last:rounded-b-xl transition-colors cursor-pointer"
+                                    onClick={
+                                      isSubBulkActive
+                                        ? () => toggleBulkItem(sub.id)
+                                        : undefined
+                                    }
+                                    {...(!isSubBulkActive
+                                      ? getDoubleTap(
+                                          `dsub_${task.id}_${sub.id}`,
+                                          onOpenTaskJournal
+                                            ? () => onOpenTaskJournal(task, sub)
+                                            : onOpenSubtaskEditor
+                                              ? () => onOpenSubtaskEditor(task, sub)
+                                              : undefined,
+                                        )
+                                      : {})}
+                                    title={
+                                      isSubBulkActive
+                                        ? 'Click to select or deselect subtask'
+                                        : 'Double-tap to open Subtask Progress Journal'
+                                    }
+                                    className={`group/sub flex items-start justify-between gap-2 text-xs px-3 py-2 first:rounded-t-xl last:rounded-b-xl transition-colors cursor-pointer ${
+                                      isSubBulkSelected
+                                        ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A]'
+                                        : 'hover:bg-[#EEF1F7] dark:hover:bg-[#1F242F]'
+                                    }`}
                                   >
                                     <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                                      <input
-                                        type="checkbox"
-                                        checked={subDone}
-                                        onDoubleClick={(e) => e.stopPropagation()}
-                                        onChange={() => void onToggleSubtask(task, sub.id)}
-                                        className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
-                                      />
+                                      {isSubBulkActive ? (
+                                        <BulkSelectCheckbox
+                                          size="sm"
+                                          checked={isSubBulkSelected}
+                                          onToggle={() => toggleBulkItem(sub.id)}
+                                          label={`subtask "${sub.title}"`}
+                                          className="mt-0.5"
+                                        />
+                                      ) : (
+                                        <input
+                                          type="checkbox"
+                                          checked={subDone}
+                                          onDoubleClick={(e) => e.stopPropagation()}
+                                          onChange={() => void onToggleSubtask(task, sub.id)}
+                                          className="mt-0.5 w-3.5 h-3.5 accent-[#149E73] cursor-pointer shrink-0"
+                                        />
+                                      )}
                                       <div className="min-w-0 flex-1">
                                         <span
                                           className={`block truncate ${
