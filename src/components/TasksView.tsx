@@ -316,6 +316,7 @@ export function TasksView({
     () =>
       filteredEntries.filter((entry) => {
         if (entry.kind !== 'task') return true;
+        if (entry.task.manualActive || entry.task.dueAtMillis != null) return true;
         const pId = entry.task.parentTaskId ?? null;
         return !pId || !visibleRootTaskIds.has(pId);
       }),

@@ -29,6 +29,7 @@ import {
   groupAimsByCategory,
   normalizeAimHorizonYears,
   reorderListItems,
+  resolveEffectiveTaskPriority,
   type AimProgressMetrics,
 } from '../lib/cadenceLogic';
 import type { AimPayloadInput } from '../lib/cadenceFirestore';
@@ -337,15 +338,41 @@ export function AimsView({
   );
 
   const inspectedProgress = inspectedAim ? progressByAimId[inspectedAim.id] : null;
-  const inspectedLinkedTasks = useMemo(
-    () =>
-      inspectedAim
-        ? tasks
-            .filter((t) => t.aimId === inspectedAim.id && !t.milestoneId)
-            .sort((a, b) => Number(a.completed) - Number(b.completed))
-        : [],
-    [tasks, inspectedAim],
-  );
+  const allTaskIds = useMemo(() => new Set(tasks.map((t) => t.id)), [tasks]);
+  const inspectedMilestoneTaskCount = useMemo(() => {
+    if (!inspectedAim) return 0;
+    return tasks.filter(
+      (t) =>
+        t.aimId === inspectedAim.id &&
+        Boolean(t.milestoneId) &&
+        (!t.parentTaskId || !allTaskIds.has(t.parentTaskId)),
+    ).length;
+  }, [tasks, inspectedAim, allTaskIds]);
+  const inspectedLinkedTasks = useMemo(() => {
+    if (!inspectedAim) return [];
+    const prioOrder: Record<TaskPriority, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+    return tasks
+      .filter(
+        (t) =>
+          t.aimId === inspectedAim.id &&
+          !t.milestoneId &&
+          (!t.parentTaskId || !allTaskIds.has(t.parentTaskId)),
+      )
+      .sort((a, b) => {
+        if (a.completed !== b.completed) return a.completed ? 1 : -1;
+        const aHasOrder = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);
+        const bHasOrder = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder);
+        if (aHasOrder || bHasOrder) {
+          const ao = aHasOrder ? (a.sortOrder as number) : Number.MAX_SAFE_INTEGER;
+          const bo = bHasOrder ? (b.sortOrder as number) : Number.MAX_SAFE_INTEGER;
+          if (ao !== bo) return ao - bo;
+        }
+        const pa = prioOrder[resolveEffectiveTaskPriority(a)];
+        const pb = prioOrder[resolveEffectiveTaskPriority(b)];
+        if (pa !== pb) return pa - pb;
+        return a.title.localeCompare(b.title);
+      });
+  }, [tasks, inspectedAim, allTaskIds]);
 
   const isBulkAimsActive = isBulkScopeActive('aims');
   const isBulkMilestonesActive = inspectedAim
@@ -1129,6 +1156,30 @@ export function AimsView({
                 </span>
               </div>
 
+              {(inspectedAim.milestones ?? []).length < CADENCE_LIMITS.AIM_MILESTONES_MAX && (
+                <form
+                  onSubmit={(e) => void handleInspectorMilestoneSubmit(e)}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    autoCapitalize="sentences"
+                    value={milestoneDraft}
+                    maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
+                    onChange={(e) => setMilestoneDraft(capitalizeLeadingLetter(e.target.value))}
+                    placeholder="Add milestone..."
+                    className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!milestoneDraft.trim()}
+                    className="px-3 py-1.5 rounded-lg bg-[#4772FA] disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
+                  >
+                    Add
+                  </button>
+                </form>
+              )}
+
               {(inspectedAim.milestones ?? []).length > 0 ? (
                 <ul className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
                   {(inspectedAim.milestones ?? []).map((ms) => {
@@ -1286,30 +1337,6 @@ export function AimsView({
                   track nested tasks and progress logs.
                 </p>
               )}
-
-              {(inspectedAim.milestones ?? []).length < CADENCE_LIMITS.AIM_MILESTONES_MAX && (
-                <form
-                  onSubmit={(e) => void handleInspectorMilestoneSubmit(e)}
-                  className="flex items-center gap-2"
-                >
-                  <input
-                    type="text"
-                    autoCapitalize="sentences"
-                    value={milestoneDraft}
-                    maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
-                    onChange={(e) => setMilestoneDraft(capitalizeLeadingLetter(e.target.value))}
-                    placeholder="Add milestone..."
-                    className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-lg px-2.5 py-1.5 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!milestoneDraft.trim()}
-                    className="px-3 py-1.5 rounded-lg bg-[#4772FA] disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
-                  >
-                    Add
-                  </button>
-                </form>
-              )}
             </div>
 
             {/* Linked Tasks */}
@@ -1318,9 +1345,9 @@ export function AimsView({
                 <span className="font-medium text-[#1A1D24] dark:text-[#F2F4F8] tabular-nums">
                   Linked Tasks ({inspectedLinkedTasks.filter((t) => t.completed).length}/
                   {inspectedLinkedTasks.length})
-                  {inspectedProgress && inspectedProgress.totalTasks > inspectedLinkedTasks.length && (
+                  {inspectedMilestoneTaskCount > 0 && (
                     <span className="ml-1.5 font-normal text-[11px] text-[#5E6678] dark:text-[#A2ABB9]">
-                      · {inspectedProgress.totalTasks - inspectedLinkedTasks.length} in milestones
+                      · {inspectedMilestoneTaskCount} in milestones
                     </span>
                   )}
                 </span>

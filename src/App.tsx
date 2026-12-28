@@ -500,6 +500,7 @@ function CadenceWorkspace() {
   const [toast, setToast] = useState<{
     message: string;
     undoTask?: TaskItem;
+    undoTasks?: TaskItem[];
     undoLedgerEntry?: LedgerEntryItem;
     actionLabel?: string;
     onAction?: () => void;
@@ -1574,9 +1575,18 @@ function CadenceWorkspace() {
   ]);
 
   const todayKey = getTodayDayKey();
+  const allTaskIds = useMemo(() => new Set(tasks.map((t) => t.id)), [tasks]);
   const normalTasks = useMemo(
-    () => tasks.filter((t) => !isAimInternalTask(t)),
-    [tasks],
+    () =>
+      tasks.filter((t) => {
+        if (isAimInternalTask(t)) return false;
+        const isExplicitlySurfaced = Boolean(t.manualActive) || t.dueAtMillis != null;
+        if (!isExplicitlySurfaced && t.parentTaskId && allTaskIds.has(t.parentTaskId)) {
+          return false;
+        }
+        return true;
+      }),
+    [tasks, allTaskIds],
   );
   const activeTasksCount = useMemo(
     () => normalTasks.filter((t) => !isGeneralTask(t) && !t.completed).length,
@@ -2183,6 +2193,11 @@ function CadenceWorkspace() {
         milestoneId: input.milestoneId ?? null,
         aimOnly: Boolean(input.aimOnly),
         manualActive: Boolean(input.manualActive),
+        parentTaskId: input.parentTaskId ? input.parentTaskId.slice(0, 128) : null,
+        sortOrder:
+          typeof input.sortOrder === 'number' && Number.isFinite(input.sortOrder)
+            ? Math.max(0, Math.min(1000000, Math.round(input.sortOrder)))
+            : null,
         dueAtMillis: input.dueAtMillis ?? null,
         reminderEnabled: Boolean(input.reminderEnabled),
         dailyReminderEnabled: Boolean(input.dailyReminderEnabled),
@@ -2236,6 +2251,7 @@ function CadenceWorkspace() {
             priority: resolveEffectiveTaskPriority(nextTask),
             category: nextTask.category,
             linkedTaskId: newId,
+            linkedSubtaskId: null,
             aimId: nextTask.aimId ?? null,
             completed: false,
             createdAt: null,
@@ -2350,12 +2366,24 @@ function CadenceWorkspace() {
 
     if (isGeneralTask(freshTask)) {
       const doneToday = isTaskCompletedForDay(freshTask, targetDay);
-      if (!doneToday && hasIncompleteSubtasksForDay(freshTask, targetDay)) {
-        const { done, total } = getSubtaskProgressForDay(freshTask, targetDay);
-        setToast({
-          message: `Complete all subtasks first (${done}/${total} done) before clearing "${freshTask.title}"`,
-        });
-        return;
+      if (!doneToday) {
+        const treeProgress = getTaskTreeProgress(
+          freshTask,
+          buildChildrenMap(latestDataRef.current.tasks),
+        );
+        if (treeProgress.hasIncompleteChildren) {
+          setToast({
+            message: `Complete all nested subtasks first (${treeProgress.directDone}/${treeProgress.directTotal} done) before clearing "${freshTask.title}"`,
+          });
+          return;
+        }
+        if (hasIncompleteSubtasksForDay(freshTask, targetDay)) {
+          const { done, total } = getSubtaskProgressForDay(freshTask, targetDay);
+          setToast({
+            message: `Complete all subtasks first (${done}/${total} done) before clearing "${freshTask.title}"`,
+          });
+          return;
+        }
       }
       const existingLog = getDailyLogForDay(freshTask, targetDay);
       const nextCompleted = !doneToday;
@@ -2806,6 +2834,7 @@ function CadenceWorkspace() {
       return null;
     });
 
+    const deletedTasksSnapshot = curTasks.filter((t) => idSet.has(t.id));
     const suffix =
       descendantIds.length > 0
         ? ` and ${descendantIds.length} nested ${descendantIds.length === 1 ? 'subtask' : 'subtasks'}`
@@ -2813,7 +2842,11 @@ function CadenceWorkspace() {
 
     if (isLocalMode) {
       setTasks((prev) => prev.filter((t) => !idSet.has(t.id)));
-      setToast({ message: `Deleted "${task.title}"${suffix}`, undoTask: task });
+      setToast({
+        message: `Deleted "${task.title}"${suffix}`,
+        undoTask: task,
+        undoTasks: deletedTasksSnapshot,
+      });
       return;
     }
 
@@ -2823,7 +2856,11 @@ function CadenceWorkspace() {
       } else {
         await deleteCadenceTask(uid, task.id);
       }
-      setToast({ message: `Deleted "${task.title}"${suffix}`, undoTask: task });
+      setToast({
+        message: `Deleted "${task.title}"${suffix}`,
+        undoTask: task,
+        undoTasks: deletedTasksSnapshot,
+      });
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -2883,23 +2920,30 @@ function CadenceWorkspace() {
       return;
     }
 
-    if (!toast.undoTask) return;
-    const target = toast.undoTask;
+    const targets =
+      toast.undoTasks && toast.undoTasks.length > 0
+        ? toast.undoTasks
+        : toast.undoTask
+          ? [toast.undoTask]
+          : [];
+    if (targets.length === 0) return;
     setToast(null);
     setTombstones((prev) => {
       const nextDeleted = { ...prev.deletedTasks };
-      delete nextDeleted[target.id];
+      for (const item of targets) delete nextDeleted[item.id];
       return { ...prev, deletedTasks: nextDeleted };
     });
 
     if (isLocalMode) {
       const now = Date.now();
-      setTasks((prev) => [{ ...target, localUpdatedAtMillis: now }, ...prev]);
+      const restoredIds = new Set(targets.map((item) => item.id));
+      const restored = targets.map((item) => ({ ...item, localUpdatedAtMillis: now }));
+      setTasks((prev) => [...restored, ...prev.filter((t) => !restoredIds.has(t.id))]);
       return;
     }
 
     try {
-      await restoreCadenceTask(uid, target);
+      await Promise.all(targets.map((item) => restoreCadenceTask(uid, item)));
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -3019,12 +3063,24 @@ function CadenceWorkspace() {
     if (!uid) return;
     if (!block.completed && block.linkedTaskId) {
       const linkedTask = latestDataRef.current.tasks.find((t) => t.id === block.linkedTaskId);
-      if (linkedTask && hasIncompleteSubtasksForDay(linkedTask, block.dayKey)) {
-        const { done, total } = getSubtaskProgressForDay(linkedTask, block.dayKey);
-        setToast({
-          message: `Complete all subtasks first (${done}/${total} done) before clearing "${block.title}"`,
-        });
-        return;
+      if (linkedTask) {
+        const treeProgress = getTaskTreeProgress(
+          linkedTask,
+          buildChildrenMap(latestDataRef.current.tasks),
+        );
+        if (treeProgress.hasIncompleteChildren) {
+          setToast({
+            message: `Complete all nested subtasks first (${treeProgress.directDone}/${treeProgress.directTotal} done) before clearing "${block.title}"`,
+          });
+          return;
+        }
+        if (hasIncompleteSubtasksForDay(linkedTask, block.dayKey)) {
+          const { done, total } = getSubtaskProgressForDay(linkedTask, block.dayKey);
+          setToast({
+            message: `Complete all subtasks first (${done}/${total} done) before clearing "${block.title}"`,
+          });
+          return;
+        }
       }
     }
 
@@ -3668,7 +3724,8 @@ function CadenceWorkspace() {
 
   async function handleReorderTasks(orderedSubsetIds: string[]) {
     if (!uid || orderedSubsetIds.length < 2) return;
-    const currentGlobal = sortTasksBySharedOrder(tasks);
+    const latestTasks = latestDataRef.current.tasks;
+    const currentGlobal = sortTasksBySharedOrder(latestTasks);
     const taskById = new Map(currentGlobal.map((t) => [t.id, t]));
     const validOrderedIds = orderedSubsetIds.filter((id) => taskById.has(id));
     if (validOrderedIds.length < 2) return;
@@ -3701,7 +3758,7 @@ function CadenceWorkspace() {
     }
     if (updates.length === 0) return;
 
-    const prevTasks = tasks;
+    const prevTasks = latestTasks;
     const now = Date.now();
     setTasks((prev) =>
       prev.map((t) =>
@@ -4632,6 +4689,14 @@ function CadenceWorkspace() {
               : null,
           aimOnly: Boolean(t.aimOnly),
           manualActive: Boolean(t.manualActive),
+          parentTaskId:
+            typeof t.parentTaskId === 'string' && t.parentTaskId.trim()
+              ? t.parentTaskId.trim().slice(0, 128)
+              : null,
+          sortOrder:
+            typeof t.sortOrder === 'number' && Number.isFinite(t.sortOrder)
+              ? Math.max(0, Math.min(1000000, Math.round(t.sortOrder)))
+              : null,
           dueAtMillis: typeof t.dueAtMillis === 'number' ? t.dueAtMillis : null,
           reminderEnabled: Boolean(t.reminderEnabled),
           dailyReminderEnabled: Boolean(t.dailyReminderEnabled),
@@ -4970,6 +5035,7 @@ function CadenceWorkspace() {
               {activeTab === 'dashboard' && (
                 <DashboardView
                   tasks={normalTasks}
+                  allTasks={tasks}
                   blocks={blocks}
                   journalEntries={journalEntries}
                   aims={aims}
@@ -5562,7 +5628,7 @@ function CadenceWorkspace() {
           }`}
         >
           <span className="max-w-[320px] truncate">{toast.message}</span>
-          {(toast.undoTask || toast.undoLedgerEntry) && (
+          {(toast.undoTask || (toast.undoTasks && toast.undoTasks.length > 0) || toast.undoLedgerEntry) && (
             <button
               type="button"
               onClick={handleUndoDelete}

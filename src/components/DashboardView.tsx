@@ -63,6 +63,7 @@ import {
 
 interface DashboardViewProps {
   tasks: TaskItem[];
+  allTasks?: TaskItem[];
   blocks: TimeBlockItem[];
   journalEntries: JournalEntryItem[];
   aims?: AimItem[];
@@ -100,6 +101,7 @@ const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
 
 export function DashboardView({
   tasks,
+  allTasks,
   blocks,
   journalEntries,
   aims = [],
@@ -142,7 +144,10 @@ export function DashboardView({
   const todayKey = getTodayDayKey();
   const metrics = computeDashboardMetrics(tasks, nowMillis);
   const journalMetrics = computeJournalMetrics(journalEntries, todayKey);
-  const childrenMap = useMemo(() => buildChildrenMap(tasks), [tasks]);
+  const childrenMap = useMemo(
+    () => buildChildrenMap(allTasks ?? tasks),
+    [allTasks, tasks],
+  );
   const visibleFocusTaskIds = useMemo(
     () => metrics.focusTasks.map((t) => t.id),
     [metrics.focusTasks],

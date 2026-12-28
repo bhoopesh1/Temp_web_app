@@ -45,6 +45,7 @@ import {
   type ReparentTarget,
 } from '../lib/taskTreeLogic';
 import { TaskProgressCalendar } from './TaskProgressCalendar';
+import { useDoubleTapList } from '../lib/useDoubleTap';
 import { DiscardConfirmDialog } from './ModalDismissGuard';
 import { TaskRowActionsMenu } from './TaskRowActionsMenu';
 import { NestedTaskTree } from './NestedTaskTree';
@@ -330,6 +331,7 @@ export function TaskProgressJournalView({
 }: TaskProgressJournalViewProps) {
   const todayKey = getTodayDayKey();
   const daily = isGeneralTask(task);
+  const getDoubleTap = useDoubleTapList();
   const {
     session: bulkSession,
     isScopeActive: isBulkScopeActive,
@@ -495,7 +497,7 @@ export function TaskProgressJournalView({
     return pts;
   }, [journalEntries, task.id, subtask]);
 
-  const [mobileSection, setMobileSection] = useState<'steps' | 'journal'>('journal');
+  const [mobileSection, setMobileSection] = useState<'steps' | 'journal'>('steps');
   const [newSubtaskDraft, setNewSubtaskDraft] = useState('');
   const [addingSubtask, setAddingSubtask] = useState(false);
 
@@ -904,7 +906,13 @@ export function TaskProgressJournalView({
       <section className="bg-white dark:bg-[#1C2029] border border-[#E7ECF3] dark:border-[#272C38] rounded-2xl p-6 space-y-5">
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
-            <span>{subtask ? 'Subtask Progress Journal' : daily ? 'Daily Task Progress Journal' : 'Task Progress Journal'}</span>
+            <span>
+              {subtask || immediateParent
+                ? 'Subtask Progress Journal'
+                : daily
+                  ? 'Daily Task Progress Journal'
+                  : 'Task Progress Journal'}
+            </span>
             <span aria-hidden="true">·</span>
             <span className={PRIORITY_TEXT_CLASS[displayPriority]}>{displayPriority}</span>
             <span aria-hidden="true">·</span>
@@ -1182,13 +1190,39 @@ export function TaskProgressJournalView({
             </div>
           ) : (
             <div className="space-y-4">
+              {(Boolean(onCreateChildTask) || subtasksList.length < CADENCE_LIMITS.SUBTASKS_MAX) && (
+                <form onSubmit={(e) => void handleAddSubtaskSubmit(e)} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    autoCapitalize="sentences"
+                    value={newSubtaskDraft}
+                    maxLength={onCreateChildTask ? CADENCE_LIMITS.TITLE_MAX : CADENCE_LIMITS.SUBTASK_TITLE_MAX}
+                    onChange={(e) => setNewSubtaskDraft(capitalizeLeadingLetter(e.target.value))}
+                    placeholder="Add subtask..."
+                    className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newSubtaskDraft.trim() || addingSubtask}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-medium disabled:opacity-45 whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                </form>
+              )}
+
               {directChildren.length === 0 && subtasksList.length === 0 ? (
-                <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9] leading-relaxed">
-                  Add subtasks below. Single-click any subtask to expand inside it, or double-tap
-                  it to open its own full window.
-                </p>
+                <div className="rounded-xl border border-dashed border-[#D5DCE6] dark:border-[#343A48] p-5 text-center space-y-1">
+                  <p className="text-xs font-medium text-[#1A1D24] dark:text-[#F2F4F8]">
+                    No subtasks yet
+                  </p>
+                  <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
+                    Add subtasks above. Double-tap any item to open it and add subtasks inside.
+                  </p>
+                </div>
               ) : (
-                <div className="space-y-3">
+                <div>
                   {directChildren.length > 0 && onCreateChildTask && (
                     <NestedTaskTree
                       isRoot
@@ -1211,7 +1245,7 @@ export function TaskProgressJournalView({
                   {subtasksList.length > 0 && (
                     <ul
                       className={`divide-y divide-[#E7ECF3] dark:divide-[#272C38] ${
-                        directChildren.length > 0 ? 'pt-2 border-t border-[#E7ECF3] dark:border-[#272C38]' : ''
+                        directChildren.length > 0 ? 'border-t border-[#E7ECF3] dark:border-[#272C38]' : ''
                       }`}
                     >
                       {subtasksList.map((sub, idx) => {
@@ -1222,7 +1256,6 @@ export function TaskProgressJournalView({
                     const subLogs = getTaskJournalLogCount(journalEntries, task.id, sub.id);
                     const sPrio = resolveSubtaskPriority(sub, { priority: effectivePriority });
                     const sCat = resolveSubtaskCategory(sub, { category: task.category });
-                    const chs = sub.children ?? [];
                     const isSubBulkSelected =
                       isLegacySubsBulkActive &&
                       isBulkSelected('legacySubtasks', sub.id, task.id);
@@ -1240,21 +1273,27 @@ export function TaskProgressJournalView({
                         onClick={
                           isLegacySubsBulkActive ? () => toggleBulkItem(sub.id) : undefined
                         }
-                        className={`py-3 first:pt-0 space-y-2 rounded-lg transition-colors ${subDragRow.className} ${
+                        {...(!isLegacySubsBulkActive
+                          ? getDoubleTap(`legacy_sub_${sub.id}`, () => onSwitchTarget(task, sub))
+                          : {})}
+                        title={
+                          isLegacySubsBulkActive
+                            ? 'Click to select or deselect'
+                            : 'Double-tap to open and manage subtasks'
+                        }
+                        className={`py-3.5 cursor-pointer select-none transition-colors ${subDragRow.className} ${
                           isSubBulkSelected
-                            ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] px-2 -mx-2 cursor-pointer'
-                            : isLegacySubsBulkActive
-                              ? 'cursor-pointer'
-                              : ''
+                            ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] -mx-2 px-2 rounded-xl'
+                            : 'hover:bg-[#F7F8FC] dark:hover:bg-[#20242F]/70'
                         }`}
                       >
-                        <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start justify-between gap-2.5">
                           <div className="flex items-start gap-2 min-w-0 flex-1">
                             {legacySubDrag.isEnabled && (
-                              <div className="mt-0.5 -ml-1">
+                              <div className="mt-0.5">
                                 <DragGripHandle
                                   size="sm"
-                                  ariaLabel={`Reorder subtask "${sub.title}"`}
+                                  ariaLabel={`Reorder "${sub.title}"`}
                                   {...subDragHandle}
                                 />
                               </div>
@@ -1270,9 +1309,11 @@ export function TaskProgressJournalView({
                             ) : (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  void onToggleSubtask(task, sub.id, daily ? selectedDayKey : undefined)
-                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void onToggleSubtask(task, sub.id, daily ? selectedDayKey : undefined);
+                                }}
+                                onDoubleClick={(e) => e.stopPropagation()}
                                 aria-label={`Toggle subtask "${sub.title}"`}
                                 className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                                   subDone
@@ -1280,31 +1321,36 @@ export function TaskProgressJournalView({
                                     : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
                                 }`}
                               >
-                                {subDone && <Check className="w-2.5 h-2.5" />}
+                                {subDone && <Check className="w-3 h-3" />}
                               </button>
                             )}
                             <div className="min-w-0 flex-1">
                               <p
-                                className={`text-xs font-medium break-words ${
+                                className={`text-sm font-medium break-words ${
                                   subDone
                                     ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
                                     : 'text-[#1A1D24] dark:text-[#F2F4F8]'
                                 }`}
                               >
-                                <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
-                                  #{idx + 1}
-                                </span>
                                 {sub.title}
                               </p>
-                              <p className="mt-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] flex flex-wrap items-center gap-1 tabular-nums">
+                              <p className="mt-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] flex flex-wrap items-center gap-1.5 tabular-nums">
                                 <span className={PRIORITY_TEXT_CLASS[sPrio]}>{sPrio}</span>
                                 <span aria-hidden="true">·</span>
                                 <span>{sCat}</span>
                                 {cp.total > 0 && (
                                   <>
                                     <span aria-hidden="true">·</span>
-                                    <span className="font-mono text-[#4772FA] dark:text-[#6C92FF]">
-                                      {cp.done}/{cp.total} steps
+                                    <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
+                                      {cp.done}/{cp.total}
+                                    </span>
+                                  </>
+                                )}
+                                {subLogs > 0 && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono tabular-nums">
+                                      {subLogs} {subLogs === 1 ? 'log' : 'logs'}
                                     </span>
                                   </>
                                 )}
@@ -1312,14 +1358,18 @@ export function TaskProgressJournalView({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-0.5 shrink-0">
+                          <div
+                            className="flex items-center gap-1 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                          >
                             <TaskRowActionsMenu
                               size="sm"
-                              ariaLabel={`Options for subtask "${sub.title}"`}
+                              ariaLabel={`Options for "${sub.title}"`}
                               items={[
                                 {
                                   key: 'journal',
-                                  label: 'Progress journal',
+                                  label: 'Open window',
                                   icon: <BookOpen className="w-3.5 h-3.5" />,
                                   badge: subLogs > 0 ? subLogs : null,
                                   tone: 'accent',
@@ -1343,7 +1393,7 @@ export function TaskProgressJournalView({
                                   : []),
                                 {
                                   key: 'edit',
-                                  label: 'Edit subtask',
+                                  label: 'Edit',
                                   icon: <Pencil className="w-3.5 h-3.5" />,
                                   onSelect: () => onOpenSubtaskEditor(task, sub),
                                 },
@@ -1352,137 +1402,25 @@ export function TaskProgressJournalView({
                             {onDeleteSubtask && (
                               <button
                                 type="button"
-                                onClick={() => void onDeleteSubtask(task, sub.id)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void onDeleteSubtask(task, sub.id);
+                                }}
                                 aria-label={`Delete subtask "${sub.title}"`}
                                 title="Delete subtask"
-                                className="p-1.5 rounded-lg text-[#5E6678] dark:text-[#A2ABB9] hover:text-[#E13B44] dark:hover:text-[#FF6B72] hover:bg-[#EDF0F7] dark:hover:bg-[#232732] transition-colors cursor-pointer"
+                                className="p-1.5 rounded-lg text-[#5E6678] dark:text-[#9CA5B4] hover:text-[#E13B44] dark:hover:text-[#FF6B72] hover:bg-[#FDE8E9] dark:hover:bg-[#491C22] transition-colors cursor-pointer"
                               >
-                                <Trash2 className="w-3 h-3" />
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             )}
                           </div>
                         </div>
-
-                        {chs.length > 0 && (
-                          <ul className="pl-6 space-y-1">
-                            {chs.map((ch, cIdx) => {
-                              const chDone = daily
-                                ? isChildCompletedForDay(task, sub.id, ch, selectedDayKey)
-                                : ch.completed;
-                              const isChildBulkActive = isBulkScopeActive(
-                                'legacySubtaskChildren',
-                                task.id,
-                                sub.id,
-                              );
-                              const isChildBulkSelected =
-                                isChildBulkActive &&
-                                isBulkSelected('legacySubtaskChildren', ch.id, task.id, sub.id);
-                              return (
-                                <li
-                                  key={ch.id}
-                                  onClick={
-                                    isChildBulkActive
-                                      ? (e) => {
-                                          e.stopPropagation();
-                                          toggleBulkItem(ch.id);
-                                        }
-                                      : undefined
-                                  }
-                                  className={`flex items-start gap-2 rounded-md transition-colors ${
-                                    isChildBulkSelected
-                                      ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] px-1.5 py-0.5 -mx-1.5 cursor-pointer'
-                                      : isChildBulkActive
-                                        ? 'cursor-pointer'
-                                        : ''
-                                  }`}
-                                >
-                                  {isChildBulkActive ? (
-                                    <BulkSelectCheckbox
-                                      size="sm"
-                                      checked={isChildBulkSelected}
-                                      onToggle={() => toggleBulkItem(ch.id)}
-                                      label={`subtask "${ch.title}"`}
-                                      className="mt-0.5"
-                                    />
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void onToggleSubtaskChild(
-                                          task,
-                                          sub.id,
-                                          ch.id,
-                                          daily ? selectedDayKey : undefined,
-                                        )
-                                      }
-                                      aria-label={`Toggle subtask "${ch.title}"`}
-                                      className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                                        chDone
-                                          ? 'bg-[#149E73] border-[#149E73] text-white'
-                                          : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                                      }`}
-                                    >
-                                      {chDone && <Check className="w-2.5 h-2.5" />}
-                                    </button>
-                                  )}
-                                  <span
-                                    className={`text-[11px] break-words flex-1 min-w-0 ${
-                                      chDone
-                                        ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
-                                        : 'text-[#1A1D24] dark:text-[#E5E9F0]'
-                                    }`}
-                                  >
-                                    <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
-                                      #{idx + 1}.{cIdx + 1}
-                                    </span>
-                                    {ch.title}
-                                  </span>
-                                  {onDeleteSubtaskChild && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void onDeleteSubtaskChild(task, sub.id, ch.id)
-                                      }
-                                      aria-label={`Delete subtask "${ch.title}"`}
-                                      title="Delete subtask"
-                                      className="p-0.5 text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] shrink-0 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-2.5 h-2.5" />
-                                    </button>
-                                  )}
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        )}
                       </li>
                     );
                   })}
                     </ul>
                   )}
                 </div>
-              )}
-
-              {(Boolean(onCreateChildTask) || subtasksList.length < CADENCE_LIMITS.SUBTASKS_MAX) && (
-                <form onSubmit={(e) => void handleAddSubtaskSubmit(e)} className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    autoCapitalize="sentences"
-                    value={newSubtaskDraft}
-                    maxLength={onCreateChildTask ? CADENCE_LIMITS.TITLE_MAX : CADENCE_LIMITS.SUBTASK_TITLE_MAX}
-                    onChange={(e) => setNewSubtaskDraft(capitalizeLeadingLetter(e.target.value))}
-                    placeholder="Add subtask..."
-                    className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!newSubtaskDraft.trim() || addingSubtask}
-                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-medium disabled:opacity-45 whitespace-nowrap cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add</span>
-                  </button>
-                </form>
               )}
             </div>
           )}

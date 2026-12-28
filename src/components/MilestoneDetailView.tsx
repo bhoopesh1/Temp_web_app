@@ -339,10 +339,10 @@ export function MilestoneDetailView({
 
   const milestoneTasks = useMemo(() => {
     const prioOrder: Record<TaskPriority, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+    const allTaskIds = new Set(tasks.map((t) => t.id));
     const inMilestone = tasks.filter((t) => t.milestoneId === milestone.id);
-    const inMilestoneIds = new Set(inMilestone.map((t) => t.id));
     return inMilestone
-      .filter((t) => !t.parentTaskId || !inMilestoneIds.has(t.parentTaskId))
+      .filter((t) => !t.parentTaskId || !allTaskIds.has(t.parentTaskId))
       .sort((a, b) => {
         if (a.completed !== b.completed) return a.completed ? 1 : -1;
         const aHasOrder = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);

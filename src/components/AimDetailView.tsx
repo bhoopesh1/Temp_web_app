@@ -471,12 +471,12 @@ export function AimDetailView({
     [tasks, aim.id],
   );
 
-  const allAimTaskIds = useMemo(() => new Set(allAimTasks.map((t) => t.id)), [allAimTasks]);
+  const allTaskIds = useMemo(() => new Set(tasks.map((t) => t.id)), [tasks]);
 
   const linkedTasks = useMemo(() => {
     const prioOrder: Record<TaskPriority, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
     return allAimTasks
-      .filter((t) => !t.milestoneId && (!t.parentTaskId || !allAimTaskIds.has(t.parentTaskId)))
+      .filter((t) => !t.milestoneId && (!t.parentTaskId || !allTaskIds.has(t.parentTaskId)))
       .sort((a, b) => {
         if (a.completed !== b.completed) return a.completed ? 1 : -1;
         const aHasOrder = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);
@@ -491,7 +491,7 @@ export function AimDetailView({
         if (pa !== pb) return pa - pb;
         return a.title.localeCompare(b.title);
       });
-  }, [allAimTasks, allAimTaskIds]);
+  }, [allAimTasks, allTaskIds]);
 
   const linkedTasksCompleted = useMemo(
     () => linkedTasks.filter((t) => t.completed).length,
@@ -934,9 +934,34 @@ export function AimDetailView({
               </span>
             </div>
 
+            {milestones.length < CADENCE_LIMITS.AIM_MILESTONES_MAX && (
+              <form
+                onSubmit={(e) => void handleAddMilestoneSubmit(e)}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  autoCapitalize="sentences"
+                  value={newMilestoneTitle}
+                  maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
+                  onChange={(e) => setNewMilestoneTitle(capitalizeLeadingLetter(e.target.value))}
+                  placeholder="Add milestone..."
+                  className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!newMilestoneTitle.trim() || addingMilestone}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-medium disabled:opacity-45 whitespace-nowrap cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add</span>
+                </button>
+              </form>
+            )}
+
             {milestones.length === 0 ? (
               <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                Break this aim into concrete milestones below. Each milestone opens its own workspace with nested tasks and a calendar.
+                Break this aim into concrete milestones above. Each milestone opens its own workspace with nested tasks and a calendar.
               </p>
             ) : (
               <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
@@ -1100,31 +1125,6 @@ export function AimDetailView({
                 })}
               </ul>
             )}
-
-            {milestones.length < CADENCE_LIMITS.AIM_MILESTONES_MAX && (
-              <form
-                onSubmit={(e) => void handleAddMilestoneSubmit(e)}
-                className="flex items-center gap-2"
-              >
-                <input
-                  type="text"
-                  autoCapitalize="sentences"
-                  value={newMilestoneTitle}
-                  maxLength={CADENCE_LIMITS.SUBTASK_TITLE_MAX}
-                  onChange={(e) => setNewMilestoneTitle(capitalizeLeadingLetter(e.target.value))}
-                  placeholder="Add milestone..."
-                  className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={!newMilestoneTitle.trim() || addingMilestone}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-medium disabled:opacity-45 whitespace-nowrap cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add</span>
-                </button>
-              </form>
-            )}
           </section>
 
           {/* Linked Tasks Card */}
@@ -1137,11 +1137,16 @@ export function AimDetailView({
                 <span className="text-xs font-mono tabular-nums text-[#5E6678] dark:text-[#A2ABB9]">
                   {linkedTasksCompleted}/{linkedTasks.length}
                 </span>
-                {allAimTasks.length > linkedTasks.length && (
-                  <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
-                    · {allAimTasks.length - linkedTasks.length} in milestones
-                  </span>
-                )}
+                {(() => {
+                  const milestoneTaskCount = allAimTasks.filter(
+                    (t) => Boolean(t.milestoneId) && (!t.parentTaskId || !allTaskIds.has(t.parentTaskId)),
+                  ).length;
+                  return milestoneTaskCount > 0 ? (
+                    <span className="text-[11px] text-[#5E6678] dark:text-[#A2ABB9] tabular-nums">
+                      · {milestoneTaskCount} in milestones
+                    </span>
+                  ) : null;
+                })()}
               </div>
               <button
                 type="button"
@@ -1188,9 +1193,32 @@ export function AimDetailView({
               </div>
             )}
 
+            <form
+              onSubmit={(e) => void handleAddTaskSubmit(e)}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                autoCapitalize="sentences"
+                value={newTaskTitle}
+                maxLength={CADENCE_LIMITS.TITLE_MAX}
+                onChange={(e) => setNewTaskTitle(capitalizeLeadingLetter(e.target.value))}
+                placeholder="Add task to this aim..."
+                className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!newTaskTitle.trim() || addingTask}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-medium disabled:opacity-45 whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add</span>
+              </button>
+            </form>
+
             {linkedTasks.length === 0 ? (
               <p className="text-xs text-[#5E6678] dark:text-[#A2ABB9]">
-                No tasks linked to this aim yet. Create one below or link an existing task.
+                No tasks linked to this aim yet. Create one above or link an existing task.
               </p>
             ) : (
               <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
@@ -1430,29 +1458,6 @@ export function AimDetailView({
                 })}
               </ul>
             )}
-
-            <form
-              onSubmit={(e) => void handleAddTaskSubmit(e)}
-              className="flex items-center gap-2"
-            >
-              <input
-                type="text"
-                autoCapitalize="sentences"
-                value={newTaskTitle}
-                maxLength={CADENCE_LIMITS.TITLE_MAX}
-                onChange={(e) => setNewTaskTitle(capitalizeLeadingLetter(e.target.value))}
-                placeholder="Add task to this aim..."
-                className="flex-1 text-xs bg-[#F6F7FB] dark:bg-[#181B22] border border-[#D5DCE6] dark:border-[#343A48] rounded-xl px-3 py-2 text-[#1A1D24] dark:text-[#F2F4F8] focus:border-[#4772FA] focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!newTaskTitle.trim() || addingTask}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#4772FA] text-white text-xs font-medium disabled:opacity-45 whitespace-nowrap cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add</span>
-              </button>
-            </form>
           </section>
         </div>
 
