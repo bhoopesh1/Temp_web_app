@@ -11,6 +11,7 @@ import {
 } from './lib/firebase';
 import {
   applyMergedLanPayloadToFirestore,
+  batchUpdateTaskSortOrders,
   cleanDailyLogs,
   cleanMilestones,
   cleanSubtasks,
@@ -87,8 +88,10 @@ import {
   resolveLedgerCurrencySymbol,
   resolveSubtaskCategory,
   resolveSubtaskPriority,
+  sortTasksBySharedOrder,
   upsertDailyLogEntry,
 } from './lib/cadenceLogic';
+import { reorderIdsByIndex } from './components/DragReorder';
 import {
   buildMoveTaskExecutionPlan,
   type MoveTaskDestination,
@@ -3658,6 +3661,70 @@ function CadenceWorkspace() {
     await handleUpdateAimMilestonesList(aim, next);
   }
 
+  async function handleReorderAimMilestones(aim: AimItem, fromIndex: number, toIndex: number) {
+    const next = reorderIdsByIndex(aim.milestones ?? [], fromIndex, toIndex);
+    await handleUpdateAimMilestonesList(aim, next);
+  }
+
+  async function handleReorderTasks(orderedSubsetIds: string[]) {
+    if (!uid || orderedSubsetIds.length < 2) return;
+    const currentGlobal = sortTasksBySharedOrder(tasks);
+    const taskById = new Map(currentGlobal.map((t) => [t.id, t]));
+    const validOrderedIds = orderedSubsetIds.filter((id) => taskById.has(id));
+    if (validOrderedIds.length < 2) return;
+
+    const subsetSet = new Set(validOrderedIds);
+    const slots: number[] = [];
+    for (let i = 0; i < currentGlobal.length; i += 1) {
+      if (subsetSet.has(currentGlobal[i].id)) {
+        slots.push(i);
+      }
+    }
+    if (slots.length !== validOrderedIds.length) return;
+
+    const nextGlobal = [...currentGlobal];
+    for (let i = 0; i < slots.length; i += 1) {
+      const task = taskById.get(validOrderedIds[i]);
+      if (task) {
+        nextGlobal[slots[i]] = task;
+      }
+    }
+
+    const updates: Array<{ taskId: string; sortOrder: number }> = [];
+    const nextOrderMap = new Map<string, number>();
+    for (let i = 0; i < nextGlobal.length; i += 1) {
+      const t = nextGlobal[i];
+      if (t.sortOrder !== i) {
+        updates.push({ taskId: t.id, sortOrder: i });
+        nextOrderMap.set(t.id, i);
+      }
+    }
+    if (updates.length === 0) return;
+
+    const prevTasks = tasks;
+    const now = Date.now();
+    setTasks((prev) =>
+      prev.map((t) =>
+        nextOrderMap.has(t.id)
+          ? {
+              ...t,
+              sortOrder: nextOrderMap.get(t.id)!,
+              ...(isLocalMode ? { localUpdatedAtMillis: now } : {}),
+            }
+          : t,
+      ),
+    );
+
+    if (isLocalMode) return;
+
+    try {
+      await batchUpdateTaskSortOrders(uid, updates);
+    } catch (err) {
+      setTasks(prevTasks);
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
   async function handleUpdateAimMilestone(
     aim: AimItem,
     milestoneId: string,
@@ -4626,8 +4693,9 @@ function CadenceWorkspace() {
     );
   }
 
+  const resolvedMotivationLabel = preferences.motivationLabel?.trim() || 'Motivation';
   const headerMeta = activeMotivationOpen
-    ? { title: 'Motivation', subtitle: 'Your 3 driving forces — saved locally, in cloud, and synced to Android' }
+    ? { title: resolvedMotivationLabel, subtitle: 'Your 3 driving forces — saved locally, in cloud, and synced to Android' }
     : TAB_TITLES[activeTab];
   const todayFormatted = new Date().toLocaleDateString('en-US', {
     weekday: 'long',
@@ -4754,6 +4822,7 @@ function CadenceWorkspace() {
               {activeMotivationOpen ? (
                 <MotivationView
                   motivations={motivations}
+                  label={resolvedMotivationLabel}
                   onBack={() => setActiveMotivationOpen(false)}
                   onCreate={handleCreateMotivation}
                   onUpdate={handleUpdateMotivation}
@@ -4843,6 +4912,8 @@ function CadenceWorkspace() {
                     setActiveTab('journal');
                   }}
                   onSaveDailyLogNote={handleSaveDailyLogNote}
+                  onReorderTasks={handleReorderTasks}
+                  onReorderSubtasks={handleReorderSubtasks}
                 />
               ) : dayJournalTarget ? (
                 <DayJournalView
@@ -4912,6 +4983,7 @@ function CadenceWorkspace() {
                   onAddSubtask={handleAddSubtask}
                   onDeleteSubtask={confirmDeleteSubtask}
                   onReorderSubtasks={handleReorderSubtasks}
+                  onReorderTasks={handleReorderTasks}
                   onToggleBlockCompleted={handleToggleBlockCompleted}
                   onUpdateBlock={handleUpdateBlock}
                   onDeleteBlock={confirmDeleteBlock}
@@ -4991,6 +5063,7 @@ function CadenceWorkspace() {
                         activeAimId,
                       )
                     }
+                    onReorderTasks={handleReorderTasks}
                   />
                 ) : resolvedActiveAim ? (
                   <AimDetailView
@@ -5041,6 +5114,8 @@ function CadenceWorkspace() {
                       setJournalExternalSection('reflections');
                       setActiveTab('journal');
                     }}
+                    onReorderTasks={handleReorderTasks}
+                    onReorderMilestones={handleReorderAimMilestones}
                   />
                 ) : (
                   <AimsView
@@ -5128,6 +5203,7 @@ function CadenceWorkspace() {
                   onOpenTaskJournal={(task, subtask) =>
                     handleOpenTaskJournal(task, subtask, 'tasks', 'Tasks')
                   }
+                  onReorderTasks={handleReorderTasks}
                 />
               )}
 

@@ -107,6 +107,10 @@
           "type": "string",
           "description": "Optional ID of a parent Task document, enabling unlimited recursive nesting where every subtask has all normal task properties (max 128 chars)."
         },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Optional shared manual display ordering index (0-1000000) used consistently across all task views and sibling child task lists."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

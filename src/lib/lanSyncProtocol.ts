@@ -50,6 +50,7 @@ export interface SyncTaskDto {
   aimId?: string | null;
   milestoneId?: string | null;
   parentTaskId?: string | null;
+  sortOrder?: number | null;
   aimOnly?: boolean;
   manualActive?: boolean;
   dueAtMillis?: number | null;
@@ -652,6 +653,9 @@ export function normalizeSyncPayload(raw: unknown): SyncPayloadDto {
         aimId: sanitizeSyncId(t.aimId),
         milestoneId: sanitizeSyncId(t.milestoneId),
         parentTaskId: sanitizeSyncId(t.parentTaskId),
+        ...(typeof t.sortOrder === 'number' && Number.isFinite(t.sortOrder)
+          ? { sortOrder: Math.max(0, Math.min(1000000, Math.round(t.sortOrder))) }
+          : {}),
         ...(t.aimOnly !== undefined ? { aimOnly: Boolean(t.aimOnly) } : {}),
         ...(t.manualActive !== undefined ? { manualActive: Boolean(t.manualActive) } : {}),
         dueAtMillis,
@@ -1236,6 +1240,7 @@ export function mergeSyncPayloads(
       aimId: string | null;
       milestoneId: string | null;
       parentTaskId: string | null;
+      sortOrder?: number | null;
       aimOnly?: boolean;
       manualActive?: boolean;
     }
@@ -1246,6 +1251,7 @@ export function mergeSyncPayloads(
         aimId: t.aimId ?? null,
         milestoneId: t.milestoneId ?? null,
         parentTaskId: t.parentTaskId ?? null,
+        sortOrder: t.sortOrder,
         aimOnly: t.aimOnly,
         manualActive: t.manualActive,
       },
@@ -1268,6 +1274,11 @@ export function mergeSyncPayloads(
       milestoneId:
         t.milestoneId ?? (nextAimId === fallback?.aimId ? (fallback?.milestoneId ?? null) : null),
       parentTaskId: t.parentTaskId !== undefined ? t.parentTaskId : (fallback?.parentTaskId ?? null),
+      ...(typeof t.sortOrder === 'number' && Number.isFinite(t.sortOrder)
+        ? { sortOrder: Math.max(0, Math.min(1000000, Math.round(t.sortOrder))) }
+        : typeof fallback?.sortOrder === 'number' && Number.isFinite(fallback.sortOrder)
+          ? { sortOrder: Math.max(0, Math.min(1000000, Math.round(fallback.sortOrder))) }
+          : {}),
       ...(t.aimOnly !== undefined
         ? { aimOnly: Boolean(t.aimOnly) }
         : fallback?.aimOnly !== undefined
@@ -1781,6 +1792,11 @@ export function commitMasterChoices(
         aimId: nextAimId,
         milestoneId: nextMilestoneId,
         parentTaskId: chosenTask.parentTaskId !== undefined ? chosenTask.parentTaskId : (dt?.parentTaskId ?? null),
+        ...(typeof chosenTask.sortOrder === 'number' && Number.isFinite(chosenTask.sortOrder)
+          ? { sortOrder: Math.max(0, Math.min(1000000, Math.round(chosenTask.sortOrder))) }
+          : typeof dt?.sortOrder === 'number' && Number.isFinite(dt.sortOrder)
+            ? { sortOrder: Math.max(0, Math.min(1000000, Math.round(dt.sortOrder))) }
+            : {}),
         ...(chosenTask.aimOnly !== undefined
           ? { aimOnly: Boolean(chosenTask.aimOnly) }
           : dt?.aimOnly !== undefined

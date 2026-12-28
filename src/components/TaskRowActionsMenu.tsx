@@ -8,6 +8,7 @@ export interface TaskRowActionItem {
   icon: ReactNode;
   badge?: string | number | null;
   tone?: 'default' | 'accent' | 'warning' | 'danger';
+  disabled?: boolean;
   onSelect: () => void;
 }
 
@@ -142,13 +143,17 @@ export function TaskRowActionsMenu({
                 key={item.key}
                 type="button"
                 role="menuitem"
+                disabled={item.disabled}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (item.disabled) return;
                   setOpen(false);
                   item.onSelect();
                 }}
-                className={`w-full px-3 py-2 text-left text-xs font-medium flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
-                  toneClasses[item.tone ?? 'default']
+                className={`w-full px-3 py-2 text-left text-xs font-medium flex items-center justify-between gap-2.5 transition-colors ${
+                  item.disabled
+                    ? 'opacity-40 cursor-not-allowed text-[#5E6678] dark:text-[#9CA5B4]'
+                    : `cursor-pointer ${toneClasses[item.tone ?? 'default']}`
                 }`}
               >
                 <span className="inline-flex items-center gap-2.5 min-w-0">

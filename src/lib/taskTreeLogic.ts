@@ -100,6 +100,13 @@ export function buildChildrenMap(tasks: TaskItem[]): Map<string, TaskItem[]> {
   for (const list of map.values()) {
     list.sort((a, b) => {
       if (a.completed !== b.completed) return a.completed ? 1 : -1;
+      const aHasOrder = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);
+      const bHasOrder = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder);
+      if (aHasOrder || bHasOrder) {
+        const ao = aHasOrder ? (a.sortOrder as number) : Number.MAX_SAFE_INTEGER;
+        const bo = bHasOrder ? (b.sortOrder as number) : Number.MAX_SAFE_INTEGER;
+        if (ao !== bo) return ao - bo;
+      }
       const diff = getTaskCreatedMs(a) - getTaskCreatedMs(b);
       if (diff !== 0) return diff;
       return a.title.localeCompare(b.title);

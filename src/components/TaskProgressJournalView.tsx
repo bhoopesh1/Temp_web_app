@@ -55,6 +55,11 @@ import {
   useRegisterBulkVisibleIds,
 } from './BulkSelectContext';
 import {
+  DragGripHandle,
+  buildReorderMenuItems,
+  useDragReorderList,
+} from './DragReorder';
+import {
   CADENCE_LIMITS,
   resolveJournalMoodMeta,
   type AimItem,
@@ -107,6 +112,8 @@ interface TaskProgressJournalViewProps {
   onDeleteJournalLog: (entry: JournalEntryItem) => void;
   onOpenJournalEntry: (entry: JournalEntryItem) => void;
   onSaveDailyLogNote?: (task: TaskItem, dayKey: string, note: string) => Promise<void> | void;
+  onReorderTasks?: (orderedTaskIds: string[]) => Promise<void> | void;
+  onReorderSubtasks?: (task: TaskItem, fromIndex: number, toIndex: number) => Promise<void> | void;
 }
 
 const PRIORITY_TEXT_CLASS: Record<TaskPriority, string> = {
@@ -318,6 +325,8 @@ export function TaskProgressJournalView({
   onDeleteJournalLog,
   onOpenJournalEntry,
   onSaveDailyLogNote,
+  onReorderTasks,
+  onReorderSubtasks,
 }: TaskProgressJournalViewProps) {
   const todayKey = getTodayDayKey();
   const daily = isGeneralTask(task);
@@ -668,6 +677,14 @@ export function TaskProgressJournalView({
   const visibleLegacySubIds = useMemo(
     () => (subtask ? [] : (task.subtasks ?? []).map((s) => s.id)),
     [subtask, task.subtasks],
+  );
+  const legacySubDrag = useDragReorderList(
+    visibleLegacySubIds,
+    (fromIdx, toIdx) => {
+      if (!onReorderSubtasks) return;
+      void onReorderSubtasks(task, fromIdx, toIdx);
+    },
+    !isLegacySubsBulkActive && Boolean(onReorderSubtasks),
   );
   useRegisterBulkVisibleIds(
     'legacySubtasks',
@@ -1188,6 +1205,7 @@ export function TaskProgressJournalView({
                       onOpenTaskJournal={(ch) => onSwitchTarget(ch, null)}
                       onScheduleTask={onScheduleTaskBlock}
                       onMoveTask={onReparentTask ? (ch) => setMovingTask(ch) : undefined}
+                      onReorderChildTasks={onReorderTasks}
                     />
                   )}
                   {subtasksList.length > 0 && (
@@ -1208,13 +1226,21 @@ export function TaskProgressJournalView({
                     const isSubBulkSelected =
                       isLegacySubsBulkActive &&
                       isBulkSelected('legacySubtasks', sub.id, task.id);
+                    const subDragRow = legacySubDrag.getRowProps(sub.id, idx);
+                    const subDragHandle = legacySubDrag.getHandleProps(sub.id);
                     return (
                       <li
                         key={sub.id}
+                        draggable={subDragRow.draggable}
+                        onDragStart={subDragRow.onDragStart}
+                        onDragOver={subDragRow.onDragOver}
+                        onDragLeave={subDragRow.onDragLeave}
+                        onDrop={subDragRow.onDrop}
+                        onDragEnd={subDragRow.onDragEnd}
                         onClick={
                           isLegacySubsBulkActive ? () => toggleBulkItem(sub.id) : undefined
                         }
-                        className={`py-3 first:pt-0 space-y-2 rounded-lg transition-colors ${
+                        className={`py-3 first:pt-0 space-y-2 rounded-lg transition-colors ${subDragRow.className} ${
                           isSubBulkSelected
                             ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] px-2 -mx-2 cursor-pointer'
                             : isLegacySubsBulkActive
@@ -1223,7 +1249,16 @@ export function TaskProgressJournalView({
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            {legacySubDrag.isEnabled && (
+                              <div className="mt-0.5 -ml-1">
+                                <DragGripHandle
+                                  size="sm"
+                                  ariaLabel={`Reorder subtask "${sub.title}"`}
+                                  {...subDragHandle}
+                                />
+                              </div>
+                            )}
                             {isLegacySubsBulkActive ? (
                               <BulkSelectCheckbox
                                 size="sm"
@@ -1290,6 +1325,22 @@ export function TaskProgressJournalView({
                                   tone: 'accent',
                                   onSelect: () => onSwitchTarget(task, sub),
                                 },
+                                ...(onReorderSubtasks &&
+                                !isLegacySubsBulkActive &&
+                                subtasksList.length > 1
+                                  ? buildReorderMenuItems({
+                                      canMoveUp: idx > 0,
+                                      canMoveDown: idx < subtasksList.length - 1,
+                                      onMoveUp: () => {
+                                        if (idx <= 0) return;
+                                        void onReorderSubtasks(task, idx, idx - 1);
+                                      },
+                                      onMoveDown: () => {
+                                        if (idx >= subtasksList.length - 1) return;
+                                        void onReorderSubtasks(task, idx, idx + 1);
+                                      },
+                                    })
+                                  : []),
                                 {
                                   key: 'edit',
                                   label: 'Edit subtask',

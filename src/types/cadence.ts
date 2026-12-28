@@ -120,6 +120,7 @@ export interface TaskItem {
   aimOnly?: boolean;
   manualActive?: boolean;
   parentTaskId?: string | null;
+  sortOrder?: number | null;
   dueAtMillis?: number | null;
   reminderEnabled: boolean;
   dailyReminderEnabled?: boolean;

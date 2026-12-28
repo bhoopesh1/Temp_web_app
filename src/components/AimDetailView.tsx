@@ -6,8 +6,6 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Clock,
   FolderInput,
   Link2,
@@ -62,6 +60,12 @@ import { DiscardConfirmDialog, useModalDismissGuard } from './ModalDismissGuard'
 import { MoveTaskModal } from './MoveTaskModal';
 import { MoodSelector } from './MoodSelector';
 import { TaskRowActionsMenu, type TaskRowActionItem } from './TaskRowActionsMenu';
+import {
+  DragGripHandle,
+  buildReorderMenuItems,
+  reorderIdsByIndex,
+  useDragReorderList,
+} from './DragReorder';
 import type { MoveTaskDestination } from '../lib/moveTaskLogic';
 import {
   buildChildrenMap,
@@ -86,6 +90,7 @@ interface AimDetailViewProps {
   onAddMilestone: (aim: AimItem, title: string) => Promise<void>;
   onToggleMilestone: (aim: AimItem, milestoneId: string) => Promise<void>;
   onDeleteMilestone: (aim: AimItem, milestoneId: string) => Promise<void>;
+  onReorderMilestones?: (aim: AimItem, fromIndex: number, toIndex: number) => Promise<void> | void;
   onOpenMilestone: (aim: AimItem, milestone: SubtaskItem) => void;
   onCreateTaskForAim: (aim: AimItem, title: string) => Promise<void>;
   onCreateChildTask?: (parentTask: TaskItem, title: string) => Promise<void> | void;
@@ -97,6 +102,7 @@ interface AimDetailViewProps {
   ) => Promise<void>;
   onMoveTask?: (sourceTask: TaskItem, destination: MoveTaskDestination) => Promise<void>;
   onReparentTask?: (sourceTask: TaskItem, target: ReparentTarget) => Promise<void>;
+  onReorderTasks?: (orderedTaskIds: string[]) => Promise<void> | void;
   onToggleTask: (task: TaskItem) => void;
   onDeleteTask?: (task: TaskItem) => void;
   onOpenTaskEditor: (task: TaskItem) => void;
@@ -298,13 +304,15 @@ export function AimDetailView({
   onAddMilestone,
   onToggleMilestone,
   onDeleteMilestone,
+  onReorderMilestones,
   onOpenMilestone,
   onCreateTaskForAim,
-  onCreateChildTask,
+  onCreateChildTask: _onCreateChildTask,
   onLinkTaskToAim,
   onLinkTaskToMilestone,
   onMoveTask,
   onReparentTask,
+  onReorderTasks,
   onToggleTask,
   onDeleteTask,
   onOpenTaskEditor,
@@ -336,7 +344,6 @@ export function AimDetailView({
   const [addingTask, setAddingTask] = useState(false);
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [linkSearch, setLinkSearch] = useState('');
-  const [expandedMilestoneIds, setExpandedMilestoneIds] = useState<Record<string, boolean>>({});
   const [movingTask, setMovingTask] = useState<TaskItem | null>(null);
 
   // Inline Edit Aim modal
@@ -466,13 +473,25 @@ export function AimDetailView({
 
   const allAimTaskIds = useMemo(() => new Set(allAimTasks.map((t) => t.id)), [allAimTasks]);
 
-  const linkedTasks = useMemo(
-    () =>
-      allAimTasks.filter(
-        (t) => !t.milestoneId && (!t.parentTaskId || !allAimTaskIds.has(t.parentTaskId)),
-      ),
-    [allAimTasks, allAimTaskIds],
-  );
+  const linkedTasks = useMemo(() => {
+    const prioOrder: Record<TaskPriority, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+    return allAimTasks
+      .filter((t) => !t.milestoneId && (!t.parentTaskId || !allAimTaskIds.has(t.parentTaskId)))
+      .sort((a, b) => {
+        if (a.completed !== b.completed) return a.completed ? 1 : -1;
+        const aHasOrder = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);
+        const bHasOrder = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder);
+        if (aHasOrder || bHasOrder) {
+          const ao = aHasOrder ? (a.sortOrder as number) : Number.MAX_SAFE_INTEGER;
+          const bo = bHasOrder ? (b.sortOrder as number) : Number.MAX_SAFE_INTEGER;
+          if (ao !== bo) return ao - bo;
+        }
+        const pa = prioOrder[resolveEffectiveTaskPriority(a)];
+        const pb = prioOrder[resolveEffectiveTaskPriority(b)];
+        if (pa !== pb) return pa - pb;
+        return a.title.localeCompare(b.title);
+      });
+  }, [allAimTasks, allAimTaskIds]);
 
   const linkedTasksCompleted = useMemo(
     () => linkedTasks.filter((t) => t.completed).length,
@@ -642,21 +661,39 @@ export function AimDetailView({
   const isBulkTasksActive = isBulkScopeActive('tasks');
 
   const visibleMilestoneIds = useMemo(() => milestones.map((m) => m.id), [milestones]);
-  const visibleAimTaskIds = useMemo(() => {
-    const ids: string[] = [];
-    for (const t of linkedTasks) ids.push(t.id);
-    for (const ms of milestones) {
-      if (expandedMilestoneIds[ms.id]) {
-        for (const t of allAimTasks) {
-          if (t.milestoneId === ms.id) ids.push(t.id);
-        }
-      }
-    }
-    return ids;
-  }, [linkedTasks, milestones, expandedMilestoneIds, allAimTasks]);
+  const visibleAimTaskIds = useMemo(() => linkedTasks.map((t) => t.id), [linkedTasks]);
 
   useRegisterBulkVisibleIds('milestones', visibleMilestoneIds, aim.id, null, isBulkMilestonesActive);
   useRegisterBulkVisibleIds('tasks', visibleAimTaskIds, null, null, isBulkTasksActive);
+
+  const milestoneDrag = useDragReorderList(
+    visibleMilestoneIds,
+    (fromIdx, toIdx) => {
+      if (!onReorderMilestones) return;
+      void onReorderMilestones(aim, fromIdx, toIdx);
+    },
+    !isBulkMilestonesActive && Boolean(onReorderMilestones),
+  );
+
+  const linkedTaskById = useMemo(() => {
+    const map = new Map<string, TaskItem>();
+    for (const t of linkedTasks) map.set(t.id, t);
+    return map;
+  }, [linkedTasks]);
+
+  const linkedTaskDrag = useDragReorderList(
+    visibleAimTaskIds,
+    (fromIdx, toIdx) => {
+      if (!onReorderTasks) return;
+      void onReorderTasks(reorderIdsByIndex(visibleAimTaskIds, fromIdx, toIdx));
+    },
+    !isBulkTasksActive && Boolean(onReorderTasks),
+    (fromId, toId) => {
+      const a = linkedTaskById.get(fromId);
+      const b = linkedTaskById.get(toId);
+      return Boolean(a && b && a.completed === b.completed);
+    },
+  );
 
   const hasUnsavedDrafts = Boolean(
     newMilestoneTitle.trim() ||
@@ -903,15 +940,26 @@ export function AimDetailView({
               </p>
             ) : (
               <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
-                {milestones.map((ms) => {
+                {milestones.map((ms, msIdx) => {
                   const mp = computeMilestoneProgress(ms, allAimTasks, blocks, journalEntries);
-                  const msTasks = allAimTasks.filter((t) => t.milestoneId === ms.id);
-                  const isExpanded = Boolean(expandedMilestoneIds[ms.id]);
                   const isMsBulkSelected =
                     isBulkMilestonesActive && isBulkSelected('milestones', ms.id, aim.id);
+                  const dragRow = milestoneDrag.getRowProps(ms.id, msIdx);
+                  const canMoveUp =
+                    Boolean(onReorderMilestones) && !isBulkMilestonesActive && msIdx > 0;
+                  const canMoveDown =
+                    Boolean(onReorderMilestones) &&
+                    !isBulkMilestonesActive &&
+                    msIdx < milestones.length - 1;
                   return (
                     <li
                       key={ms.id}
+                      draggable={dragRow.draggable}
+                      onDragStart={dragRow.onDragStart}
+                      onDragOver={dragRow.onDragOver}
+                      onDragLeave={dragRow.onDragLeave}
+                      onDrop={dragRow.onDrop}
+                      onDragEnd={dragRow.onDragEnd}
                       onClick={
                         isBulkMilestonesActive ? () => toggleBulkItem(ms.id) : undefined
                       }
@@ -923,14 +971,22 @@ export function AimDetailView({
                           ? 'Click to select or deselect milestone'
                           : 'Double-tap to open Milestone Workspace'
                       }
-                      className={`py-3 first:pt-0 space-y-2 cursor-pointer transition-colors ${
+                      className={`py-3 first:pt-0 space-y-2 cursor-pointer select-none transition-colors ${
                         isMsBulkSelected
                           ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] -mx-2 px-2 rounded-xl'
                           : ''
-                      }`}
+                      } ${dragRow.className}`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <div className="flex items-start gap-2 min-w-0 flex-1">
+                          {milestoneDrag.isEnabled && (
+                            <div className="mt-0.5">
+                              <DragGripHandle
+                                ariaLabel={`Reorder milestone "${ms.title}"`}
+                                {...milestoneDrag.getHandleProps(ms.id)}
+                              />
+                            </div>
+                          )}
                           {isBulkMilestonesActive ? (
                             <BulkSelectCheckbox
                               size="sm"
@@ -942,7 +998,11 @@ export function AimDetailView({
                           ) : (
                             <button
                               type="button"
-                              onClick={() => void onToggleMilestone(aim, ms.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onToggleMilestone(aim, ms.id);
+                              }}
+                              onDoubleClick={(e) => e.stopPropagation()}
                               aria-label={`Toggle milestone "${ms.title}"`}
                               className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
                                 ms.completed
@@ -964,31 +1024,9 @@ export function AimDetailView({
                               {ms.title}
                             </p>
                             <p className="mt-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] font-mono tabular-nums flex flex-wrap items-center gap-x-1">
-                              {msTasks.length > 0 ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedMilestoneIds((prev) => ({
-                                      ...prev,
-                                      [ms.id]: !isExpanded,
-                                    }))
-                                  }
-                                  className="inline-flex items-center gap-0.5 hover:text-[#4772FA] dark:hover:text-[#6C92FF] cursor-pointer"
-                                >
-                                  {isExpanded ? (
-                                    <ChevronDown className="w-3 h-3" />
-                                  ) : (
-                                    <ChevronRight className="w-3 h-3" />
-                                  )}
-                                  <span>
-                                    {mp.completedTasks}/{mp.totalTasks} tasks
-                                  </span>
-                                </button>
-                              ) : (
-                                <span>
-                                  {mp.completedTasks}/{mp.totalTasks} tasks
-                                </span>
-                              )}
+                              <span>
+                                {mp.completedTasks}/{mp.totalTasks} tasks
+                              </span>
                               <span>
                                 · {mp.logCount} {mp.logCount === 1 ? 'log' : 'logs'}
                                 {ms.targetDateKey ? ` · Target ${ms.targetDateKey}` : ''}
@@ -997,7 +1035,11 @@ export function AimDetailView({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div
+                          className="flex items-center gap-1 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                        >
                           <button
                             type="button"
                             onClick={() => onOpenMilestone(aim, ms)}
@@ -1006,6 +1048,27 @@ export function AimDetailView({
                             <span>Open</span>
                             <ArrowUpRight className="w-3 h-3" />
                           </button>
+                          {onReorderMilestones && !isBulkMilestonesActive && milestones.length > 1 && (
+                            <TaskRowActionsMenu
+                              size="sm"
+                              ariaLabel={`Options for milestone "${ms.title}"`}
+                              items={[
+                                {
+                                  key: 'open',
+                                  label: 'Open milestone',
+                                  icon: <ArrowUpRight className="w-3.5 h-3.5" />,
+                                  tone: 'accent',
+                                  onSelect: () => onOpenMilestone(aim, ms),
+                                },
+                                ...buildReorderMenuItems({
+                                  canMoveUp,
+                                  canMoveDown,
+                                  onMoveUp: () => void onReorderMilestones(aim, msIdx, msIdx - 1),
+                                  onMoveDown: () => void onReorderMilestones(aim, msIdx, msIdx + 1),
+                                }),
+                              ]}
+                            />
+                          )}
                           <button
                             type="button"
                             onClick={() => void onDeleteMilestone(aim, ms.id)}
@@ -1017,7 +1080,7 @@ export function AimDetailView({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 pl-6">
+                      <div className={`flex items-center gap-2 ${milestoneDrag.isEnabled ? 'pl-11' : 'pl-6'}`}>
                         <div className="flex-1 h-1.5 rounded-full bg-[#EDF0F7] dark:bg-[#181B22] overflow-hidden">
                           <div
                             className={`h-full rounded-full ${
@@ -1032,143 +1095,6 @@ export function AimDetailView({
                           {mp.progressPercent}%
                         </span>
                       </div>
-
-                      {isExpanded && msTasks.length > 0 && (() => {
-                        const msIds = new Set(msTasks.map((t) => t.id));
-                        const rootMsTasks = msTasks.filter(
-                          (t) => !t.parentTaskId || !msIds.has(t.parentTaskId),
-                        );
-                        return (
-                        <ul className="pl-6 pt-1 space-y-1.5">
-                          {rootMsTasks.map((mt) => {
-                            const mtTree = getTaskTreeProgress(mt, childrenMap);
-                            const mtLocked = !mt.completed && (hasIncompleteSubtasks(mt) || mtTree.hasIncompleteChildren);
-                            const mtSub = getSubtaskProgress(mt);
-                            const isMtBulkSelected =
-                              isBulkTasksActive && isBulkSelected('tasks', mt.id);
-                            return (
-                              <li
-                                key={mt.id}
-                                onClick={
-                                  isBulkTasksActive
-                                    ? (e) => {
-                                        e.stopPropagation();
-                                        toggleBulkItem(mt.id);
-                                      }
-                                    : undefined
-                                }
-                                className={`rounded-lg px-2.5 py-1.5 transition-colors ${
-                                  isMtBulkSelected
-                                    ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] cursor-pointer'
-                                    : isBulkTasksActive
-                                      ? 'bg-[#F6F7FB]/80 dark:bg-[#171A22] cursor-pointer'
-                                      : 'bg-[#F6F7FB]/80 dark:bg-[#171A22]'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 min-w-0 flex-1">
-                                  {isBulkTasksActive ? (
-                                    <BulkSelectCheckbox
-                                      size="sm"
-                                      checked={isMtBulkSelected}
-                                      onToggle={() => toggleBulkItem(mt.id)}
-                                      label={`task "${mt.title}"`}
-                                    />
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => onToggleTask(mt)}
-                                      aria-label={`Toggle "${mt.title}"`}
-                                      className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
-                                        mt.completed
-                                          ? 'bg-[#149E73] border-[#149E73] text-white'
-                                          : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                                      }`}
-                                    >
-                                      {mt.completed ? (
-                                        <Check className="w-2.5 h-2.5" />
-                                      ) : mtLocked ? (
-                                        <Lock className="w-2 h-2 text-[#5E6678]" />
-                                      ) : null}
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (isBulkTasksActive) {
-                                        toggleBulkItem(mt.id);
-                                        return;
-                                      }
-                                      onOpenTaskJournal(mt, null);
-                                    }}
-                                    className={`text-left text-[11px] truncate cursor-pointer hover:text-[#4772FA] ${
-                                      mt.completed
-                                        ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
-                                        : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                                    }`}
-                                  >
-                                    {mt.title}
-                                  </button>
-                                  {mtTree.directTotal + mtSub.total > 0 && (
-                                    <span className="text-[10px] font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF] shrink-0">
-                                      {mtTree.directDone + mtSub.done}/{mtTree.directTotal + mtSub.total}
-                                    </span>
-                                  )}
-                                </div>
-                                <div
-                                  className="flex items-center gap-0.5 shrink-0"
-                                  onClick={(e) => e.stopPropagation()}
-                                  onDoubleClick={(e) => e.stopPropagation()}
-                                  onPointerDown={(e) => e.stopPropagation()}
-                                >
-                                  <TaskRowActionsMenu
-                                    size="sm"
-                                    ariaLabel={`Options for "${mt.title}"`}
-                                    items={[
-                                      {
-                                        key: 'journal',
-                                        label: 'Progress journal',
-                                        icon: <BookOpen className="w-3.5 h-3.5" />,
-                                        tone: 'accent',
-                                        onSelect: () => onOpenTaskJournal(mt, null),
-                                      },
-                                      ...(onReparentTask || onMoveTask
-                                        ? [
-                                            {
-                                              key: 'move',
-                                              label: 'Move task…',
-                                              icon: <FolderInput className="w-3.5 h-3.5" />,
-                                              onSelect: () => setMovingTask(mt),
-                                            },
-                                          ]
-                                        : []),
-                                      {
-                                        key: 'edit',
-                                        label: 'Edit task',
-                                        icon: <Pencil className="w-3.5 h-3.5" />,
-                                        onSelect: () => onOpenTaskEditor(mt),
-                                      },
-                                    ]}
-                                  />
-                                  {onDeleteTask && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onDeleteTask(mt)}
-                                      aria-label={`Delete "${mt.title}"`}
-                                      title="Delete task"
-                                      className="p-1.5 rounded-lg text-[#5E6678] hover:text-[#E13B44] cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                    </button>
-                                  )}
-                                </div>
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                        );
-                      })()}
                     </li>
                   );
                 })}
@@ -1268,7 +1194,7 @@ export function AimDetailView({
               </p>
             ) : (
               <ul className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
-                {linkedTasks.map((task) => {
+                {linkedTasks.map((task, taskIdx) => {
                   const subProg = getSubtaskProgress(task);
                   const treeProg = getTaskTreeProgress(task, childrenMap);
                   const locked = !task.completed && (hasIncompleteSubtasks(task) || treeProg.hasIncompleteChildren);
@@ -1277,9 +1203,27 @@ export function AimDetailView({
                   const tLogs = getTaskJournalLogCount(journalEntries, task.id);
                   const isTaskBulkSelected =
                     isBulkTasksActive && isBulkSelected('tasks', task.id);
+                  const dragRow = linkedTaskDrag.getRowProps(task.id, taskIdx);
+                  const prevTask = taskIdx > 0 ? linkedTasks[taskIdx - 1] : null;
+                  const nextTask =
+                    taskIdx < linkedTasks.length - 1 ? linkedTasks[taskIdx + 1] : null;
+                  const canMoveUp =
+                    Boolean(onReorderTasks) &&
+                    !isBulkTasksActive &&
+                    Boolean(prevTask && prevTask.completed === task.completed);
+                  const canMoveDown =
+                    Boolean(onReorderTasks) &&
+                    !isBulkTasksActive &&
+                    Boolean(nextTask && nextTask.completed === task.completed);
                   return (
                     <li
                       key={task.id}
+                      draggable={dragRow.draggable}
+                      onDragStart={dragRow.onDragStart}
+                      onDragOver={dragRow.onDragOver}
+                      onDragLeave={dragRow.onDragLeave}
+                      onDrop={dragRow.onDrop}
+                      onDragEnd={dragRow.onDragEnd}
                       onClick={isBulkTasksActive ? () => toggleBulkItem(task.id) : undefined}
                       {...(!isBulkTasksActive
                         ? getDoubleTap(`aim_task_${task.id}`, () => onOpenTaskJournal(task, null))
@@ -1289,14 +1233,22 @@ export function AimDetailView({
                           ? 'Click to select or deselect task'
                           : 'Double-tap to open Task Progress Journal'
                       }
-                      className={`py-2.5 cursor-pointer transition-colors ${
+                      className={`py-2.5 cursor-pointer select-none transition-colors ${
                         isTaskBulkSelected
                           ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] -mx-2 px-2 rounded-xl'
                           : ''
-                      }`}
+                      } ${dragRow.className}`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
+                        {linkedTaskDrag.isEnabled && (
+                          <div className="mt-0.5">
+                            <DragGripHandle
+                              ariaLabel={`Reorder "${task.title}"`}
+                              {...linkedTaskDrag.getHandleProps(task.id)}
+                            />
+                          </div>
+                        )}
                         {isBulkTasksActive ? (
                           <BulkSelectCheckbox
                             size="sm"
@@ -1308,7 +1260,11 @@ export function AimDetailView({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => onToggleTask(task)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleTask(task);
+                            }}
+                            onDoubleClick={(e) => e.stopPropagation()}
                             aria-label={`Toggle "${task.title}"`}
                             className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
                               task.completed
@@ -1381,7 +1337,11 @@ export function AimDetailView({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-0.5 shrink-0">
+                      <div
+                        className="flex items-center gap-0.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                      >
                         {(() => {
                           const actionItems: TaskRowActionItem[] = [
                             {
@@ -1401,6 +1361,20 @@ export function AimDetailView({
                                     onSelect: () => onScheduleTaskBlock(task),
                                   },
                                 ]
+                              : []),
+                            ...(onReorderTasks && !isBulkTasksActive && linkedTasks.length > 1
+                              ? buildReorderMenuItems({
+                                  canMoveUp,
+                                  canMoveDown,
+                                  onMoveUp: () =>
+                                    void onReorderTasks(
+                                      reorderIdsByIndex(visibleAimTaskIds, taskIdx, taskIdx - 1),
+                                    ),
+                                  onMoveDown: () =>
+                                    void onReorderTasks(
+                                      reorderIdsByIndex(visibleAimTaskIds, taskIdx, taskIdx + 1),
+                                    ),
+                                })
                               : []),
                             ...(onReparentTask || (milestones.length > 0 && onMoveTask)
                               ? [

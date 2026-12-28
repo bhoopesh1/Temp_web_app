@@ -7,8 +7,6 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Clock,
   FolderInput,
   Link2,
@@ -31,7 +29,6 @@ import {
   formatDayChipLabel,
   formatDueAtMillis,
   formatDurationShort,
-  getSubtaskChildProgress,
   getSubtaskProgress,
   getTaskCreationDayKey,
   getTaskJournalLogCount,
@@ -39,13 +36,17 @@ import {
   hasIncompleteSubtasks,
   isGeneralTask,
   resolveEffectiveTaskPriority,
-  resolveSubtaskCategory,
-  resolveSubtaskPriority,
 } from '../lib/cadenceLogic';
 import { TaskProgressCalendar } from './TaskProgressCalendar';
 import { DiscardConfirmDialog } from './ModalDismissGuard';
 import { MoveTaskModal } from './MoveTaskModal';
 import { TaskRowActionsMenu, type TaskRowActionItem } from './TaskRowActionsMenu';
+import {
+  DragGripHandle,
+  buildReorderMenuItems,
+  reorderIdsByIndex,
+  useDragReorderList,
+} from './DragReorder';
 import type { MoveTaskDestination } from '../lib/moveTaskLogic';
 import {
   buildChildrenMap,
@@ -97,6 +98,7 @@ interface MilestoneDetailViewProps {
   ) => Promise<void> | void;
   onMoveTask?: (sourceTask: TaskItem, destination: MoveTaskDestination) => Promise<void>;
   onReparentTask?: (sourceTask: TaskItem, target: ReparentTarget) => Promise<void>;
+  onReorderTasks?: (orderedTaskIds: string[]) => Promise<void> | void;
   onToggleTask: (task: TaskItem) => void;
   onDeleteTask?: (task: TaskItem) => void;
   onToggleSubtask: (task: TaskItem, subtaskId: string) => Promise<void> | void;
@@ -273,15 +275,16 @@ export function MilestoneDetailView({
   onLinkTaskToMilestone,
   onMoveTask,
   onReparentTask,
+  onReorderTasks,
   onToggleTask,
   onDeleteTask,
-  onToggleSubtask,
-  onToggleSubtaskChild,
-  onAddSubtask,
-  onDeleteSubtask,
-  onDeleteSubtaskChild,
+  onToggleSubtask: _onToggleSubtask,
+  onToggleSubtaskChild: _onToggleSubtaskChild,
+  onAddSubtask: _onAddSubtask,
+  onDeleteSubtask: _onDeleteSubtask,
+  onDeleteSubtaskChild: _onDeleteSubtaskChild,
   onOpenTaskEditor,
-  onOpenSubtaskEditor,
+  onOpenSubtaskEditor: _onOpenSubtaskEditor,
   onScheduleTaskBlock,
   onCreateJournalLog,
   onTogglePinJournal,
@@ -293,7 +296,6 @@ export function MilestoneDetailView({
   const todayKey = getTodayDayKey();
   const getDoubleTap = useDoubleTapList();
   const {
-    session: bulkSession,
     isScopeActive: isBulkScopeActive,
     isSelected: isBulkSelected,
     toggleItem: toggleBulkItem,
@@ -310,7 +312,6 @@ export function MilestoneDetailView({
   const [isAddingTask, setIsAddingTask] = useState(false);
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [linkSearch, setLinkSearch] = useState('');
-  const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
   const [movingTask, setMovingTask] = useState<TaskItem | null>(null);
 
   // Progress Journal composer
@@ -344,6 +345,13 @@ export function MilestoneDetailView({
       .filter((t) => !t.parentTaskId || !inMilestoneIds.has(t.parentTaskId))
       .sort((a, b) => {
         if (a.completed !== b.completed) return a.completed ? 1 : -1;
+        const aHasOrder = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);
+        const bHasOrder = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder);
+        if (aHasOrder || bHasOrder) {
+          const ao = aHasOrder ? (a.sortOrder as number) : Number.MAX_SAFE_INTEGER;
+          const bo = bHasOrder ? (b.sortOrder as number) : Number.MAX_SAFE_INTEGER;
+          if (ao !== bo) return ao - bo;
+        }
         const pa = prioOrder[resolveEffectiveTaskPriority(a)];
         const pb = prioOrder[resolveEffectiveTaskPriority(b)];
         if (pa !== pb) return pa - pb;
@@ -354,39 +362,24 @@ export function MilestoneDetailView({
   const visibleTaskIds = useMemo(() => milestoneTasks.map((t) => t.id), [milestoneTasks]);
   useRegisterBulkVisibleIds('tasks', visibleTaskIds, null, null, isBulkTasksActive);
 
-  const activeLegacySubParentId =
-    bulkSession?.scope === 'legacySubtasks' ? bulkSession.containerId : null;
-  const visibleLegacySubIds = useMemo(() => {
-    if (!activeLegacySubParentId) return [];
-    const owner = milestoneTasks.find((t) => t.id === activeLegacySubParentId);
-    return (owner?.subtasks ?? []).map((s) => s.id);
-  }, [activeLegacySubParentId, milestoneTasks]);
-  useRegisterBulkVisibleIds(
-    'legacySubtasks',
-    visibleLegacySubIds,
-    activeLegacySubParentId,
-    null,
-    Boolean(activeLegacySubParentId) &&
-      milestoneTasks.some((t) => t.id === activeLegacySubParentId),
-  );
+  const milestoneTaskById = useMemo(() => {
+    const map = new Map<string, TaskItem>();
+    for (const t of milestoneTasks) map.set(t.id, t);
+    return map;
+  }, [milestoneTasks]);
 
-  const activeLegacyChildParentId =
-    bulkSession?.scope === 'legacySubtaskChildren' ? bulkSession.containerId : null;
-  const activeLegacyChildSubId =
-    bulkSession?.scope === 'legacySubtaskChildren' ? bulkSession.subContainerId ?? null : null;
-  const visibleLegacyChildIds = useMemo(() => {
-    if (!activeLegacyChildParentId || !activeLegacyChildSubId) return [];
-    const owner = milestoneTasks.find((t) => t.id === activeLegacyChildParentId);
-    const sub = (owner?.subtasks ?? []).find((s) => s.id === activeLegacyChildSubId);
-    return (sub?.children ?? []).map((c) => c.id);
-  }, [activeLegacyChildParentId, activeLegacyChildSubId, milestoneTasks]);
-  useRegisterBulkVisibleIds(
-    'legacySubtaskChildren',
-    visibleLegacyChildIds,
-    activeLegacyChildParentId,
-    activeLegacyChildSubId,
-    Boolean(activeLegacyChildParentId && activeLegacyChildSubId) &&
-      milestoneTasks.some((t) => t.id === activeLegacyChildParentId),
+  const milestoneDrag = useDragReorderList(
+    visibleTaskIds,
+    (fromIdx, toIdx) => {
+      if (!onReorderTasks) return;
+      void onReorderTasks(reorderIdsByIndex(visibleTaskIds, fromIdx, toIdx));
+    },
+    !isBulkTasksActive && Boolean(onReorderTasks),
+    (fromId, toId) => {
+      const a = milestoneTaskById.get(fromId);
+      const b = milestoneTaskById.get(toId);
+      return Boolean(a && b && a.completed === b.completed);
+    },
   );
 
   const linkableTasks = useMemo(() => {
@@ -835,7 +828,7 @@ export function MilestoneDetailView({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <h2 className="font-display text-base font-semibold text-[#1A1D24] dark:text-[#F2F4F8]">
-                Tasks &amp; Subtasks
+                Tasks
               </h2>
               <span className="font-mono tabular-nums text-xs text-[#5E6678] dark:text-[#A2ABB9]">
                 {progress.completedTasks}/{progress.totalTasks}
@@ -929,21 +922,38 @@ export function MilestoneDetailView({
             </div>
           ) : (
             <div className="divide-y divide-[#E7ECF3] dark:divide-[#272C38]">
-              {milestoneTasks.map((task) => {
+              {milestoneTasks.map((task, taskIdx) => {
                 const subProg = getSubtaskProgress(task);
                 const treeProg = getTaskTreeProgress(task, childrenMap);
                 const locked = !task.completed && (hasIncompleteSubtasks(task) || treeProg.hasIncompleteChildren);
-                const expanded = expandedTaskIds[task.id] ?? (task.subtasks ?? []).length > 0;
                 const effPrio = resolveEffectiveTaskPriority(task);
-                const effectiveParent = { ...task, priority: effPrio };
                 const dueLabel = formatDueAtMillis(task.dueAtMillis);
-                const subtasks = task.subtasks ?? [];
                 const isTaskBulkSelected =
                   isBulkTasksActive && isBulkSelected('tasks', task.id);
+                const dragRow = milestoneDrag.getRowProps(task.id, taskIdx);
+                const prevTask = taskIdx > 0 ? milestoneTasks[taskIdx - 1] : null;
+                const nextTask =
+                  taskIdx < milestoneTasks.length - 1 ? milestoneTasks[taskIdx + 1] : null;
+                const canMoveUp =
+                  Boolean(onReorderTasks) &&
+                  !isBulkTasksActive &&
+                  Boolean(prevTask && prevTask.completed === task.completed);
+                const canMoveDown =
+                  Boolean(onReorderTasks) &&
+                  !isBulkTasksActive &&
+                  Boolean(nextTask && nextTask.completed === task.completed);
+                const combinedDone = treeProg.directDone + subProg.done;
+                const combinedTotal = treeProg.directTotal + subProg.total;
 
                 return (
                   <div
                     key={task.id}
+                    draggable={dragRow.draggable}
+                    onDragStart={dragRow.onDragStart}
+                    onDragOver={dragRow.onDragOver}
+                    onDragLeave={dragRow.onDragLeave}
+                    onDrop={dragRow.onDrop}
+                    onDragEnd={dragRow.onDragEnd}
                     onClick={isBulkTasksActive ? () => toggleBulkItem(task.id) : undefined}
                     {...(!isBulkTasksActive
                       ? getDoubleTap(
@@ -958,14 +968,22 @@ export function MilestoneDetailView({
                         ? 'Click to select or deselect task'
                         : 'Double-tap to open Task Progress Journal'
                     }
-                    className={`py-3.5 space-y-2.5 cursor-pointer transition-colors ${
+                    className={`py-3.5 cursor-pointer select-none transition-colors ${
                       isTaskBulkSelected
                         ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] -mx-2 px-2 rounded-xl'
-                        : ''
-                    }`}
+                        : 'hover:bg-[#F7F8FC] dark:hover:bg-[#20242F]/70'
+                    } ${dragRow.className}`}
                   >
                     <div className="flex items-start justify-between gap-2.5">
-                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
+                        {milestoneDrag.isEnabled && (
+                          <div className="mt-0.5">
+                            <DragGripHandle
+                              ariaLabel={`Reorder "${task.title}"`}
+                              {...milestoneDrag.getHandleProps(task.id)}
+                            />
+                          </div>
+                        )}
                         {isBulkTasksActive ? (
                           <BulkSelectCheckbox
                             size="sm"
@@ -977,15 +995,14 @@ export function MilestoneDetailView({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => {
-                              if (locked) {
-                                setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
-                              }
+                            onClick={(e) => {
+                              e.stopPropagation();
                               onToggleTask(task);
                             }}
+                            onDoubleClick={(e) => e.stopPropagation()}
                             title={
                               locked
-                                ? `Complete all subtasks first (${subProg.done}/${subProg.total})`
+                                ? `Complete all subtasks first (${combinedDone}/${combinedTotal})`
                                 : 'Toggle task completed'
                             }
                             aria-label={`Toggle "${task.title}"`}
@@ -1006,38 +1023,25 @@ export function MilestoneDetailView({
                         )}
 
                         <div className="min-w-0 flex-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedTaskIds((prev) => ({ ...prev, [task.id]: !expanded }))
-                            }
-                            className="flex items-center gap-1.5 text-left w-full cursor-pointer"
+                          <p
+                            className={`text-sm font-medium break-words ${
+                              task.completed
+                                ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
+                                : 'text-[#1A1D24] dark:text-[#F2F4F8]'
+                            }`}
                           >
-                            {expanded ? (
-                              <ChevronDown className="w-3.5 h-3.5 text-[#5E6678] shrink-0" />
-                            ) : (
-                              <ChevronRight className="w-3.5 h-3.5 text-[#5E6678] shrink-0" />
-                            )}
-                            <span
-                              className={`text-sm font-medium break-words ${
-                                task.completed
-                                  ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
-                                  : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                              }`}
-                            >
-                              {task.title}
-                            </span>
-                          </button>
+                            {task.title}
+                          </p>
 
-                          <p className="mt-0.5 pl-5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] flex flex-wrap items-center gap-1.5">
+                          <p className="mt-0.5 text-[11px] text-[#5E6678] dark:text-[#A2ABB9] flex flex-wrap items-center gap-1.5">
                             <span className={PRIORITY_TEXT_CLASS[effPrio]}>{effPrio}</span>
                             <span>·</span>
                             <span>{task.category}</span>
-                            {treeProg.directTotal + subProg.total > 0 && (
+                            {combinedTotal > 0 && (
                               <>
                                 <span>·</span>
                                 <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
-                                  {treeProg.directDone + subProg.done}/{treeProg.directTotal + subProg.total} subtasks
+                                  {combinedDone}/{combinedTotal}
                                 </span>
                               </>
                             )}
@@ -1051,7 +1055,11 @@ export function MilestoneDetailView({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div
+                        className="flex items-center gap-1 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                      >
                         {(() => {
                           const tLogs = getTaskJournalLogCount(journalEntries, task.id);
                           const actionItems: TaskRowActionItem[] = [
@@ -1076,6 +1084,20 @@ export function MilestoneDetailView({
                                     onSelect: () => onScheduleTaskBlock(task),
                                   },
                                 ]
+                              : []),
+                            ...(onReorderTasks && !isBulkTasksActive && milestoneTasks.length > 1
+                              ? buildReorderMenuItems({
+                                  canMoveUp,
+                                  canMoveDown,
+                                  onMoveUp: () =>
+                                    void onReorderTasks(
+                                      reorderIdsByIndex(visibleTaskIds, taskIdx, taskIdx - 1),
+                                    ),
+                                  onMoveDown: () =>
+                                    void onReorderTasks(
+                                      reorderIdsByIndex(visibleTaskIds, taskIdx, taskIdx + 1),
+                                    ),
+                                })
                               : []),
                             ...(onMoveTask || onReparentTask
                               ? [
@@ -1127,261 +1149,6 @@ export function MilestoneDetailView({
                         )}
                       </div>
                     </div>
-
-                    {expanded && (
-                      <div className="pl-7 space-y-2 cadence-expand-in">
-                        {subtasks.length > 0 && (
-                          <ul className="space-y-1.5">
-                            {subtasks.map((sub, idx) => {
-                              const childProg = getSubtaskChildProgress(sub, task);
-                              const sPrio = resolveSubtaskPriority(sub, effectiveParent);
-                              const sCat = resolveSubtaskCategory(sub, effectiveParent);
-                              const children = sub.children ?? [];
-                              const isSubBulkActive = isBulkScopeActive(
-                                'legacySubtasks',
-                                task.id,
-                              );
-                              const isSubBulkSelected =
-                                isSubBulkActive &&
-                                isBulkSelected('legacySubtasks', sub.id, task.id);
-                              return (
-                                <li
-                                  key={sub.id}
-                                  onClick={
-                                    isSubBulkActive
-                                      ? (e) => {
-                                          e.stopPropagation();
-                                          toggleBulkItem(sub.id);
-                                        }
-                                      : undefined
-                                  }
-                                  {...(!isSubBulkActive
-                                    ? getDoubleTap(
-                                        `msub_${task.id}_${sub.id}`,
-                                        onOpenTaskJournal
-                                          ? () => onOpenTaskJournal(task, sub)
-                                          : () => onOpenSubtaskEditor(task, sub),
-                                      )
-                                    : {})}
-                                  title={
-                                    isSubBulkActive
-                                      ? 'Click to select or deselect subtask'
-                                      : 'Double-tap to open Subtask Progress Journal'
-                                  }
-                                  className={`rounded-lg px-3 py-2 space-y-1.5 cursor-pointer transition-colors ${
-                                    isSubBulkSelected
-                                      ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A]'
-                                      : 'bg-[#F6F7FB]/80 dark:bg-[#171A22]'
-                                  }`}
-                                >
-                                  <div className="flex items-start justify-between gap-2">
-                                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                                      {isSubBulkActive ? (
-                                        <BulkSelectCheckbox
-                                          size="sm"
-                                          checked={isSubBulkSelected}
-                                          onToggle={() => toggleBulkItem(sub.id)}
-                                          label={`subtask "${sub.title}"`}
-                                          className="mt-0.5"
-                                        />
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          onClick={() => void onToggleSubtask(task, sub.id)}
-                                          aria-label={`Toggle subtask "${sub.title}"`}
-                                          className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                                            sub.completed
-                                              ? 'bg-[#149E73] border-[#149E73] text-white'
-                                              : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                                          }`}
-                                        >
-                                          {sub.completed && <Check className="w-2.5 h-2.5" />}
-                                        </button>
-                                      )}
-                                      <div className="min-w-0">
-                                        <p
-                                          className={`text-xs break-words ${
-                                            sub.completed
-                                              ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
-                                              : 'text-[#1A1D24] dark:text-[#F2F4F8]'
-                                          }`}
-                                        >
-                                          <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
-                                            #{idx + 1}
-                                          </span>
-                                          {sub.title}
-                                        </p>
-                                        <p className="text-[10px] text-[#5E6678] dark:text-[#A2ABB9] flex flex-wrap items-center gap-1">
-                                          <span className={PRIORITY_TEXT_CLASS[sPrio]}>{sPrio}</span>
-                                          <span>·</span>
-                                          <span>{sCat}</span>
-                                          {childProg.total > 0 && (
-                                            <>
-                                              <span>·</span>
-                                              <span className="font-mono tabular-nums text-[#4772FA] dark:text-[#6C92FF]">
-                                                {childProg.done}/{childProg.total} subtasks
-                                              </span>
-                                            </>
-                                          )}
-                                        </p>
-                                      </div>
-                                    </div>
-                                    <div className="flex items-center gap-0.5 shrink-0">
-                                      {(() => {
-                                        const sLogs = getTaskJournalLogCount(
-                                          journalEntries,
-                                          task.id,
-                                          sub.id,
-                                        );
-                                        const subItems: TaskRowActionItem[] = [
-                                          ...(onOpenTaskJournal
-                                            ? [
-                                                {
-                                                  key: 'journal',
-                                                  label: 'Progress journal',
-                                                  icon: <BookOpen className="w-3.5 h-3.5" />,
-                                                  badge: sLogs > 0 ? sLogs : null,
-                                                  tone: 'accent' as const,
-                                                  onSelect: () => onOpenTaskJournal(task, sub),
-                                                },
-                                              ]
-                                            : []),
-                                          {
-                                            key: 'edit',
-                                            label: 'Edit subtask',
-                                            icon: <Pencil className="w-3.5 h-3.5" />,
-                                            onSelect: () => onOpenSubtaskEditor(task, sub),
-                                          },
-                                        ];
-                                        return (
-                                          <TaskRowActionsMenu
-                                            items={subItems}
-                                            ariaLabel={`Options for subtask "${sub.title}"`}
-                                            size="sm"
-                                          />
-                                        );
-                                      })()}
-                                      {onDeleteSubtask && (
-                                        <button
-                                          type="button"
-                                          onClick={() => void onDeleteSubtask(task, sub.id)}
-                                          aria-label={`Delete subtask "${sub.title}"`}
-                                          title="Delete subtask"
-                                          className="p-1.5 rounded-lg text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] cursor-pointer"
-                                        >
-                                          <Trash2 className="w-3 h-3" />
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  {children.length > 0 && (
-                                    <ul className="pl-5 space-y-1">
-                                      {children.map((ch, cIdx) => {
-                                        const isChildBulkActive = isBulkScopeActive(
-                                          'legacySubtaskChildren',
-                                          task.id,
-                                          sub.id,
-                                        );
-                                        const isChildBulkSelected =
-                                          isChildBulkActive &&
-                                          isBulkSelected(
-                                            'legacySubtaskChildren',
-                                            ch.id,
-                                            task.id,
-                                            sub.id,
-                                          );
-                                        return (
-                                          <li
-                                            key={ch.id}
-                                            onClick={
-                                              isChildBulkActive
-                                                ? (e) => {
-                                                    e.stopPropagation();
-                                                    toggleBulkItem(ch.id);
-                                                  }
-                                                : undefined
-                                            }
-                                            className={`flex items-start gap-2 rounded-md transition-colors ${
-                                              isChildBulkSelected
-                                                ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A] px-1.5 py-0.5 -mx-1.5 cursor-pointer'
-                                                : isChildBulkActive
-                                                  ? 'cursor-pointer'
-                                                  : ''
-                                            }`}
-                                          >
-                                            {isChildBulkActive ? (
-                                              <BulkSelectCheckbox
-                                                size="sm"
-                                                checked={isChildBulkSelected}
-                                                onToggle={() => toggleBulkItem(ch.id)}
-                                                label={`subtask "${ch.title}"`}
-                                                className="mt-0.5"
-                                              />
-                                            ) : (
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  void onToggleSubtaskChild(task, sub.id, ch.id)
-                                                }
-                                                aria-label={`Toggle subtask "${ch.title}"`}
-                                                className={`mt-0.5 w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                                                  ch.completed
-                                                    ? 'bg-[#149E73] border-[#149E73] text-white'
-                                                    : 'border-[#D5DCE6] dark:border-[#343A48] hover:border-[#149E73]'
-                                                }`}
-                                              >
-                                                {ch.completed && <Check className="w-2.5 h-2.5" />}
-                                              </button>
-                                            )}
-                                          <span
-                                            className={`text-[11px] break-words flex-1 min-w-0 ${
-                                              ch.completed
-                                                ? 'line-through text-[#5E6678] dark:text-[#8E97A6]'
-                                                : 'text-[#1A1D24] dark:text-[#E5E9F0]'
-                                            }`}
-                                          >
-                                            <span className="font-mono tabular-nums text-[#5E6678] dark:text-[#8E97A6] mr-1">
-                                              #{idx + 1}.{cIdx + 1}
-                                            </span>
-                                            {ch.title}
-                                          </span>
-                                          {onDeleteSubtaskChild && (
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                void onDeleteSubtaskChild(task, sub.id, ch.id)
-                                              }
-                                              aria-label={`Delete subtask "${ch.title}"`}
-                                              title="Delete subtask"
-                                              className="p-0.5 text-[#5E6678] hover:text-[#E13B44] dark:hover:text-[#FF6B72] shrink-0 cursor-pointer"
-                                            >
-                                              <Trash2 className="w-2.5 h-2.5" />
-                                            </button>
-                                          )}
-                                        </li>
-                                        );
-                                      })}
-                                    </ul>
-                                  )}
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        )}
-
-                        {onOpenTaskJournal && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenTaskJournal(task, null)}
-                            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#4772FA] dark:text-[#6C92FF] hover:underline cursor-pointer"
-                          >
-                            <BookOpen className="w-3.5 h-3.5" />
-                            <span>Open task window to add subtasks</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
                   </div>
                 );
               })}

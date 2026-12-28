@@ -32,6 +32,12 @@ import {
   useBulkSelect,
   useRegisterBulkVisibleIds,
 } from './BulkSelectContext';
+import {
+  DragGripHandle,
+  buildReorderMenuItems,
+  reorderIdsByIndex,
+  useDragReorderList,
+} from './DragReorder';
 
 const PRIORITY_TEXT_TONE: Record<TaskPriority, string> = {
   HIGH: 'text-[#E13B44] dark:text-[#FF6B72]',
@@ -56,6 +62,7 @@ export interface NestedTaskTreeProps {
   onScheduleTask?: (task: TaskItem) => void;
   onMoveTask?: (task: TaskItem) => void;
   onUnlinkTask?: (task: TaskItem) => void;
+  onReorderChildTasks?: (orderedIds: string[]) => Promise<void> | void;
   /** When true (root level inside full window), omit left guide border and let parent render bottom composer */
   isRoot?: boolean;
   /** Track visited IDs to guarantee cycle-safe rendering */
@@ -82,6 +89,7 @@ export function NestedTaskTree({
   onScheduleTask,
   onMoveTask,
   onUnlinkTask,
+  onReorderChildTasks,
   isRoot = false,
   visitedIds,
 }: NestedTaskTreeProps) {
@@ -95,9 +103,27 @@ export function NestedTaskTree({
 
   const safeVisited = visitedIds ?? new Set<string>([parentTask.id]);
   const children = (childrenMap.get(parentTask.id) ?? []).filter((c) => !safeVisited.has(c.id));
+  const childIds = children.map((c) => c.id);
+  const childById = new Map(children.map((c) => [c.id, c]));
+  const isChildDone = (t: TaskItem) =>
+    isGeneralTask(t) ? isTaskCompletedForDay(t, todayKey) : t.completed;
+  const siblingDrag = useDragReorderList(
+    childIds,
+    (fromIdx, toIdx) => {
+      if (!onReorderChildTasks) return;
+      void onReorderChildTasks(reorderIdsByIndex(childIds, fromIdx, toIdx));
+    },
+    !isBulkTasksActive && Boolean(onReorderChildTasks),
+    (fromId, toId) => {
+      const a = childById.get(fromId);
+      const b = childById.get(toId);
+      if (!a || !b) return false;
+      return isChildDone(a) === isChildDone(b);
+    },
+  );
   useRegisterBulkVisibleIds(
     'tasks',
-    children.map((c) => c.id),
+    childIds,
     null,
     null,
     isBulkTasksActive && children.length > 0,
@@ -143,7 +169,7 @@ export function NestedTaskTree({
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
     >
-      {children.map((child) => {
+      {children.map((child, childIdx) => {
         const progress = getTaskTreeProgress(child, childrenMap);
         const isExpanded = expandedIds.has(child.id);
         const isGeneral = isGeneralTask(child);
@@ -160,6 +186,19 @@ export function NestedTaskTree({
 
         const nextVisited = new Set(safeVisited);
         nextVisited.add(child.id);
+
+        const prevChild = childIdx > 0 ? children[childIdx - 1] : null;
+        const nextChild = childIdx < children.length - 1 ? children[childIdx + 1] : null;
+        const canMoveUp =
+          !isBulkTasksActive &&
+          Boolean(onReorderChildTasks) &&
+          prevChild !== null &&
+          isChildDone(prevChild) === isDone;
+        const canMoveDown =
+          !isBulkTasksActive &&
+          Boolean(onReorderChildTasks) &&
+          nextChild !== null &&
+          isChildDone(nextChild) === isDone;
 
         const menuItems: TaskRowActionItem[] = [
           {
@@ -190,6 +229,20 @@ export function NestedTaskTree({
                 } satisfies TaskRowActionItem,
               ]
             : []),
+          ...(onReorderChildTasks && !isBulkTasksActive && children.length > 1
+            ? buildReorderMenuItems({
+                canMoveUp,
+                canMoveDown,
+                onMoveUp: () => {
+                  if (!canMoveUp) return;
+                  void onReorderChildTasks(reorderIdsByIndex(childIds, childIdx, childIdx - 1));
+                },
+                onMoveDown: () => {
+                  if (!canMoveDown) return;
+                  void onReorderChildTasks(reorderIdsByIndex(childIds, childIdx, childIdx + 1));
+                },
+              })
+            : []),
           {
             key: 'edit',
             label: 'Edit',
@@ -210,11 +263,19 @@ export function NestedTaskTree({
         ];
 
         const isBulkChecked = isBulkTasksActive && isSelected('tasks', child.id);
+        const dragRow = siblingDrag.getRowProps(child.id, childIdx);
+        const dragHandle = siblingDrag.getHandleProps(child.id);
 
         return (
           <div
             key={child.id}
-            className={`rounded-xl border px-3 py-2.5 transition-colors ${
+            draggable={dragRow.draggable}
+            onDragStart={dragRow.onDragStart}
+            onDragOver={dragRow.onDragOver}
+            onDragLeave={dragRow.onDragLeave}
+            onDrop={dragRow.onDrop}
+            onDragEnd={dragRow.onDragEnd}
+            className={`rounded-xl border px-3 py-2.5 transition-colors ${dragRow.className} ${
               isBulkChecked
                 ? 'bg-[#EEF3FF] dark:bg-[#1E2A4A]/70 border-[#4772FA] dark:border-[#6C92FF]'
                 : isDone
@@ -222,7 +283,16 @@ export function NestedTaskTree({
                   : 'bg-white dark:bg-[#1A1E27] border-[#E3E8F0] dark:border-[#272D3B] hover:border-[#4772FA]/45 dark:hover:border-[#6C92FF]/45'
             }`}
           >
-            <div className="flex items-start gap-2.5">
+            <div className="flex items-start gap-2">
+              {siblingDrag.isEnabled && (
+                <div className="mt-0.5 -ml-1">
+                  <DragGripHandle
+                    size="sm"
+                    ariaLabel={`Reorder ${child.title}`}
+                    {...dragHandle}
+                  />
+                </div>
+              )}
               {/* Bulk select checkbox OR completion Checkbox / Lock */}
               {isBulkTasksActive ? (
                 <BulkSelectCheckbox
@@ -435,6 +505,7 @@ export function NestedTaskTree({
                 onScheduleTask={onScheduleTask}
                 onMoveTask={onMoveTask}
                 onUnlinkTask={onUnlinkTask}
+                onReorderChildTasks={onReorderChildTasks}
                 visitedIds={nextVisited}
               />
             )}

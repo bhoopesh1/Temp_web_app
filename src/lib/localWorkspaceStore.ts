@@ -344,6 +344,9 @@ export function toSyncPayload(
       aimId: t.aimId ?? null,
       milestoneId: t.milestoneId ?? null,
       parentTaskId: t.parentTaskId ?? null,
+      ...(typeof t.sortOrder === 'number' && Number.isFinite(t.sortOrder)
+        ? { sortOrder: Math.max(0, Math.min(1000000, Math.round(t.sortOrder))) }
+        : {}),
       ...(t.aimOnly !== undefined ? { aimOnly: Boolean(t.aimOnly) } : {}),
       ...(t.manualActive !== undefined ? { manualActive: Boolean(t.manualActive) } : {}),
       dueAtMillis: t.dueAtMillis ?? null,
@@ -541,6 +544,10 @@ export function fromSyncPayload(payload: SyncPayloadDto, userId = 'guest'): Loca
       aimId: t.aimId ?? null,
       milestoneId: t.milestoneId ?? null,
       parentTaskId: t.parentTaskId ?? null,
+      sortOrder:
+        typeof t.sortOrder === 'number' && Number.isFinite(t.sortOrder)
+          ? Math.max(0, Math.min(1000000, Math.round(t.sortOrder)))
+          : null,
       aimOnly: Boolean(t.aimOnly),
       manualActive: Boolean(t.manualActive),
       dueAtMillis: t.dueAtMillis ?? null,

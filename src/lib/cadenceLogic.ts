@@ -318,6 +318,13 @@ export function filterAndSortTasks(
       const aDone = isTaskCompletedForDay(a, todayKey);
       const bDone = isTaskCompletedForDay(b, todayKey);
       if (aDone !== bDone) return aDone ? 1 : -1;
+      const aHasOrder = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);
+      const bHasOrder = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder);
+      if (aHasOrder || bHasOrder) {
+        const ao = aHasOrder ? (a.sortOrder as number) : Number.MAX_SAFE_INTEGER;
+        const bo = bHasOrder ? (b.sortOrder as number) : Number.MAX_SAFE_INTEGER;
+        if (ao !== bo) return ao - bo;
+      }
       const aOver = isTaskOverdue(a, nowMillis) ? 0 : 1;
       const bOver = isTaskOverdue(b, nowMillis) ? 0 : 1;
       if (aOver !== bOver) return aOver - bOver;
@@ -335,6 +342,23 @@ export function filterAndSortTasks(
       const bDue = b.dueAtMillis ?? Number.MAX_SAFE_INTEGER;
       return aDue - bDue;
     });
+}
+
+export function sortTasksBySharedOrder(tasks: TaskItem[]): TaskItem[] {
+  return [...tasks].sort((a, b) => {
+    if (a.completed !== b.completed) return a.completed ? 1 : -1;
+    const aHasOrder = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);
+    const bHasOrder = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder);
+    if (aHasOrder || bHasOrder) {
+      const ao = aHasOrder ? (a.sortOrder as number) : Number.MAX_SAFE_INTEGER;
+      const bo = bHasOrder ? (b.sortOrder as number) : Number.MAX_SAFE_INTEGER;
+      if (ao !== bo) return ao - bo;
+    }
+    const aCreated = a.localCreatedAtMillis ?? a.createdAt?.toDate().getTime() ?? 0;
+    const bCreated = b.localCreatedAtMillis ?? b.createdAt?.toDate().getTime() ?? 0;
+    if (aCreated !== bCreated) return aCreated - bCreated;
+    return a.title.localeCompare(b.title);
+  });
 }
 
 export interface WeeklyBarPoint {
@@ -2729,6 +2753,19 @@ export function filterAndSortTaskEntries(
     const aDone = getCompleted(a);
     const bDone = getCompleted(b);
     if (aDone !== bDone) return aDone ? 1 : -1;
+    const aOrder =
+      a.kind === 'task' && typeof a.task.sortOrder === 'number' && Number.isFinite(a.task.sortOrder)
+        ? a.task.sortOrder
+        : null;
+    const bOrder =
+      b.kind === 'task' && typeof b.task.sortOrder === 'number' && Number.isFinite(b.task.sortOrder)
+        ? b.task.sortOrder
+        : null;
+    if (aOrder !== null || bOrder !== null) {
+      const ao = aOrder ?? Number.MAX_SAFE_INTEGER;
+      const bo = bOrder ?? Number.MAX_SAFE_INTEGER;
+      if (ao !== bo) return ao - bo;
+    }
     const aOver = getOverdue(a) ? 0 : 1;
     const bOver = getOverdue(b) ? 0 : 1;
     if (aOver !== bOver) return aOver - bOver;

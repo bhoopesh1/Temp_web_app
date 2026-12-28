@@ -273,6 +273,7 @@ export interface TaskPayloadInput {
   aimOnly?: boolean;
   manualActive?: boolean;
   parentTaskId?: string | null;
+  sortOrder?: number | null;
 }
 
 export async function createCadenceTask(
@@ -318,6 +319,9 @@ export async function createCadenceTask(
   }
   if (input.parentTaskId) {
     payload.parentTaskId = input.parentTaskId.slice(0, 128);
+  }
+  if (typeof input.sortOrder === 'number' && Number.isFinite(input.sortOrder)) {
+    payload.sortOrder = Math.max(0, Math.min(1000000, Math.round(input.sortOrder)));
   }
   if (input.dailyReminderEnabled !== undefined) {
     payload.dailyReminderEnabled = Boolean(input.dailyReminderEnabled);
@@ -446,6 +450,14 @@ export async function updateCadenceTask(
     ...(input.parentTaskId !== undefined
       ? { parentTaskId: input.parentTaskId ? input.parentTaskId.slice(0, 128) : null }
       : {}),
+    ...(input.sortOrder !== undefined
+      ? {
+          sortOrder:
+            typeof input.sortOrder === 'number' && Number.isFinite(input.sortOrder)
+              ? Math.max(0, Math.min(1000000, Math.round(input.sortOrder)))
+              : null,
+        }
+      : {}),
     updatedAt: serverTimestamp(),
   };
 
@@ -489,6 +501,9 @@ export async function restoreCadenceTask(userId: string, task: TaskItem): Promis
   if (task.aimOnly !== undefined) payload.aimOnly = Boolean(task.aimOnly);
   if (task.manualActive !== undefined) payload.manualActive = Boolean(task.manualActive);
   if (task.parentTaskId) payload.parentTaskId = task.parentTaskId.slice(0, 128);
+  if (typeof task.sortOrder === 'number' && Number.isFinite(task.sortOrder)) {
+    payload.sortOrder = Math.max(0, Math.min(1000000, Math.round(task.sortOrder)));
+  }
   if (task.dailyReminderEnabled !== undefined) {
     payload.dailyReminderEnabled = task.dailyReminderEnabled;
     payload.dailyReminderHour = task.dailyReminderHour ?? 9;
@@ -1393,6 +1408,29 @@ export async function reparentTasksBatch(
   }
 }
 
+export async function batchUpdateTaskSortOrders(
+  userId: string,
+  updates: Array<{ taskId: string; sortOrder: number }>,
+): Promise<void> {
+  if (updates.length === 0) return;
+  const path = `users/${userId}/tasks`;
+  const chunkSize = 400;
+  try {
+    for (let i = 0; i < updates.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      for (const u of updates.slice(i, i + chunkSize)) {
+        batch.update(doc(db, 'users', userId, 'tasks', u.taskId), {
+          sortOrder: Math.max(0, Math.min(1000000, Math.round(u.sortOrder))),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function commitLegacySubtaskMigrationBatch(
   userId: string,
   plan: {
@@ -1723,6 +1761,9 @@ export async function applyMergedLanPayloadToFirestore(
         ...(t.parentTaskId !== undefined
           ? { parentTaskId: t.parentTaskId ? t.parentTaskId.slice(0, 128) : null }
           : {}),
+        ...(typeof t.sortOrder === 'number' && Number.isFinite(t.sortOrder)
+          ? { sortOrder: Math.max(0, Math.min(1000000, Math.round(t.sortOrder))) }
+          : {}),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -1764,6 +1805,9 @@ export async function applyMergedLanPayloadToFirestore(
       if (t.aimOnly !== undefined) data.aimOnly = Boolean(t.aimOnly);
       if (t.manualActive !== undefined) data.manualActive = Boolean(t.manualActive);
       if (t.parentTaskId) data.parentTaskId = t.parentTaskId.slice(0, 128);
+      if (typeof t.sortOrder === 'number' && Number.isFinite(t.sortOrder)) {
+        data.sortOrder = Math.max(0, Math.min(1000000, Math.round(t.sortOrder)));
+      }
       batch.set(ref, data);
     }
     opCount += 1;

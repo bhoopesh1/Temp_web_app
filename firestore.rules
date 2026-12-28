@@ -197,6 +197,7 @@ service cloud.firestore {
                'aimOnly',
                'manualActive',
                'parentTaskId',
+               'sortOrder',
                'createdAt',
                'updatedAt'
              ]) &&
@@ -233,6 +234,7 @@ service cloud.firestore {
              (!('aimOnly' in data) || data.aimOnly is bool) &&
              (!('manualActive' in data) || data.manualActive is bool) &&
              (!('parentTaskId' in data) || data.parentTaskId == null || (data.parentTaskId is string && data.parentTaskId.size() <= 128)) &&
+             (!('sortOrder' in data) || data.sortOrder == null || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000000)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -271,6 +273,10 @@ service cloud.firestore {
                            'updatedAt'
                          ]) ||
                          incoming().diff(existing()).affectedKeys().hasOnly([
+                           'sortOrder',
+                           'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
                            'title',
                            'notes',
                            'priority',
@@ -295,6 +301,7 @@ service cloud.firestore {
                            'aimOnly',
                            'manualActive',
                            'parentTaskId',
+                           'sortOrder',
                            'updatedAt'
                          ])
                        );

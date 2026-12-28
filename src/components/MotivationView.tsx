@@ -16,6 +16,7 @@ import {
 
 interface MotivationViewProps {
   motivations: MotivationItem[];
+  label?: string;
   onBack: () => void;
   onCreate: (payload: MotivationDraftPayload) => Promise<void>;
   onUpdate: (motivationId: string, payload: MotivationDraftPayload) => Promise<void>;
@@ -24,11 +25,13 @@ interface MotivationViewProps {
 
 export function MotivationView({
   motivations,
+  label,
   onBack,
   onCreate,
   onUpdate,
   onDelete,
 }: MotivationViewProps) {
+  const resolvedLabel = label?.trim() || 'Motivation';
   const ordered = useMemo(
     () =>
       [...motivations]
@@ -146,8 +149,8 @@ export function MotivationView({
             <span>Dashboard</span>
           </button>
           <div className="min-w-0">
-            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#1A1D24] dark:text-[#F2F4F8] truncate">
-              Motivation
+            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#1A1D24] dark:text-[#F2F4F8] break-words">
+              {resolvedLabel}
             </h1>
             <p className="text-xs text-[#5E6678] dark:text-[#9CA5B4] tabular-nums">
               Driving forces · {ordered.length} of {CADENCE_LIMITS.MOTIVATIONS_MAX}
@@ -178,7 +181,7 @@ export function MotivationView({
               Anchor what moves you forward
             </h2>
             <p className="text-sm leading-relaxed text-[#5E6678] dark:text-[#9CA5B4]">
-              Add up to 3 driving forces with your own words and an optional photo. Double-tap Motivation on your Dashboard anytime to revisit them.
+              Add up to 3 driving forces with your own words and an optional photo. Open or double-tap {resolvedLabel} on your Dashboard anytime to revisit them.
             </p>
           </div>
           <div>
